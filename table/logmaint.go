@@ -127,8 +127,8 @@ type CleanLogResult struct {
 // retained version needs.
 //
 // It keeps every version whose commit is no older than the retention
-// period, and it keeps enough history below them that the table still
-// opens: the log always starts at a checkpoint, because a reader rebuilds
+// period and every tagged version (see CreateTag), and it keeps enough
+// history below them that the table still opens: the log always starts at a checkpoint, because a reader rebuilds
 // the live file set by reading backwards to one. So it deletes the entries
 // below the newest checkpoint that is at or below the oldest version
 // inside the window, and nothing else.
@@ -168,6 +168,19 @@ func CleanLog(ctx context.Context, location string, opts ...VacuumOption) (Clean
 	keepFrom, err := store.oldestKeptVersion(ctx, latest, result.Cutoff)
 	if err != nil {
 		return CleanLogResult{}, err
+	}
+	// A tagged version keeps its log entry and those a reader of it
+	// reads: back to the checkpoint at or below it.
+	latestCommit, err := store.mustReadCommit(ctx, latest)
+	if err != nil {
+		return CleanLogResult{}, err
+	}
+	pinned, err := store.pinned(ctx, latestCommit.TableID, latest)
+	if err != nil {
+		return CleanLogResult{}, err
+	}
+	if len(pinned) > 0 && pinned[0] < keepFrom {
+		keepFrom = pinned[0]
 	}
 	for version := keepFrom; version > oldest; version-- {
 		commit, err := store.readCommit(ctx, version)

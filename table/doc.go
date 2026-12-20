@@ -16,6 +16,7 @@
 //	_log/00000000000000000002.json   commit of version 2
 //	_log/_last                       hint: the latest version, as decimal text
 //	data/<version>-<random>.srb      a delta file (see rowblock.Extension)
+//	_tags/<name>.json                a tag: a name for one version (see CreateTag)
 //
 // Every data file is in the columnar block format of table/internal/rowblock: a
 // header, then blocks of changes, each a row and its weight. A weight is
@@ -58,6 +59,12 @@
 // count. Limit caps the number of copies returned. AtEpoch reads the
 // version a writer had reached by an epoch. ReadTyped returns a typed
 // table's weighted rows. Both report negative totals as corruption.
+//
+// AtVersion reads an older version by its number, and VersionAt finds the
+// version that was current at a time. RowsAt and ChangeRows are sources of
+// one version's rows and of a range of versions' changes, for time travel
+// in a query (see travel.go). A tag (CreateTag) names a version and keeps
+// it from clean-up.
 //
 // Changes, and Source as a stream.Source, return the change feed: the delta
 // of every commit after a given version, skipping commits whose dataChange is
@@ -126,5 +133,6 @@
 //   - The schema of the rows is the user's Go type; there is no schema
 //     evolution yet.
 //   - Reading a version older than the retention window fails once Vacuum or
-//     CleanLog has run: its files or its log entries are gone.
+//     CleanLog has run: its files or its log entries are gone. A tagged
+//     version is the exception: clean-up keeps what it needs.
 package table
