@@ -374,7 +374,8 @@ ON UPDATE SET
 A column with no rule takes `source.c`, as before. `IGNORE NULL UPDATES`
 gives every column with no rule the rule `COALESCE(source.c, target.c)`.
 In Go, use `stream.OnUpdate("best", "GREATEST(target.best, source.score)")`
-and `stream.IgnoreNullUpdates()`.
+and `stream.IgnoreNullUpdates()`. The typed API takes one function for
+the whole row: `typed.OnUpdate(func(target, source Player) Player { ... })`.
 
 What a rule means:
 
