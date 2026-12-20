@@ -555,7 +555,7 @@ func (srv *Server) handleSettingsPut(writer http.ResponseWriter, request *http.R
 	if !readBody(writer, request, &overrides) {
 		return
 	}
-	reason, valid := reasonOf(writer, request.URL.Query().Get("reason"))
+	reason, valid := srv.reasonOf(writer, request.URL.Query().Get("reason"))
 	if !valid {
 		return
 	}
@@ -564,7 +564,7 @@ func (srv *Server) handleSettingsPut(writer http.ResponseWriter, request *http.R
 
 func (srv *Server) handleSettingsDelete(writer http.ResponseWriter, request *http.Request) {
 	name := request.PathValue("p")
-	reason, valid := reasonOf(writer, request.URL.Query().Get("reason"))
+	reason, valid := srv.reasonOf(writer, request.URL.Query().Get("reason"))
 	if !valid {
 		return
 	}
@@ -624,9 +624,10 @@ type changeMeta struct {
 }
 
 // reasonOf checks the reason a change gives; it writes a 400 and returns
-// false for one that is too long.
-func reasonOf(writer http.ResponseWriter, reason string) (string, bool) {
-	reason = strings.TrimSpace(reason)
+// false for one that is too long. A secret's value in the reason is
+// masked, so the settings history never holds it.
+func (srv *Server) reasonOf(writer http.ResponseWriter, reason string) (string, bool) {
+	reason = srv.cfg.secrets.Redact(strings.TrimSpace(reason))
 	if len(reason) > maxReason {
 		writeError(writer, http.StatusBadRequest, fmt.Sprintf("reason: at most %d bytes, got %d", maxReason, len(reason)))
 		return "", false

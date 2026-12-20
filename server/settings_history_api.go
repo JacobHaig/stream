@@ -201,7 +201,7 @@ func (srv *Server) handleSettingsRollback(writer http.ResponseWriter, request *h
 		writeError(writer, http.StatusBadRequest, `the body needs the version to roll back to, such as {"version": 3}`)
 		return
 	}
-	reason, valid := reasonOf(writer, body.Reason)
+	reason, valid := srv.reasonOf(writer, body.Reason)
 	if !valid {
 		return
 	}

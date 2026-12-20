@@ -1008,7 +1008,9 @@ shape of a query (ADR-0027).
 secret is never in any answer of the API. A value that is the value of a
 known secret is refused with 400, on PUT and on a run: save the
 reference instead. The server masks every secret value it knows in every
-answer, event and log line, as `<secret:name>`.
+answer, event and log line, as `<secret:name>`. The settings history
+keeps the references, and a change's reason is saved with any secret
+value in it masked.
 
 `version` is the version of the saved layer; the `ETag` header gives the
 same value. While a change waits (see below), it is the version of that

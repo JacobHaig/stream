@@ -3,8 +3,12 @@ package server_test
 import (
 	"bytes"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -138,6 +142,64 @@ func TestSecretsNeverLeave(t *testing.T) {
 	if status := sendJSON(t, http.MethodPut, base+"/api/pipelines/shop/settings?dry_run=true",
 		map[string]any{"parameters": map[string]string{"token": "{{secret:api_token}}"}}, nil); status != http.StatusOK {
 		t.Errorf("a secret reference: %d", status)
+	}
+	settingsHistoryHidesSecrets(t, base, dir)
+}
+
+// settingsHistoryHidesSecrets saves, resets and rolls back the settings of
+// shop with reasons that quote the secret, then checks the history, a
+// diff and the files under _settings: each shows <secret:api_token>.
+func settingsHistoryHidesSecrets(t *testing.T, base, dir string) {
+	t.Helper()
+	settingsURL := base + "/api/pipelines/shop/settings"
+	reason := "?reason=" + url.QueryEscape("rotated "+secretValue)
+	change := func(method, address string, body any) {
+		waitFor(t, method+" "+address, func() bool {
+			var reply struct{ Error string }
+			status := sendJSON(t, method, address, body, &reply)
+			if status == http.StatusConflict && strings.Contains(reply.Error, "busy") {
+				return false
+			}
+			if status != http.StatusOK || strings.Contains(reply.Error, "tok-3f9a") {
+				t.Fatalf("%s %s: %d %q", method, address, status, reply.Error)
+			}
+			return true
+		})
+	}
+	change(http.MethodPut, settingsURL+reason, map[string]any{"parameters": map[string]string{"token": "{{secret:api_token}}"}})
+	change(http.MethodDelete, settingsURL+reason, nil)
+	change(http.MethodPost, settingsURL+"/rollback", map[string]any{"version": 1, "reason": "back to " + secretValue})
+	for _, path := range []string{"/history", "/history/1", "/history/3", "/diff?from=1&to=2", "/diff?from=2&to=3"} {
+		response, err := http.Get(settingsURL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK || strings.Contains(string(body), "tok-3f9a") {
+			t.Errorf("GET settings%s: %d %s", path, response.StatusCode, body)
+		}
+	}
+	files := 0
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.Contains(filepath.ToSlash(path), "/_settings/") {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files++
+		if strings.Contains(string(data), "tok-3f9a") {
+			t.Errorf("%s holds the secret:\n%s", path, data)
+		}
+		if strings.Contains(filepath.ToSlash(path), "/history/") && !strings.Contains(string(data), "rotated <secret:api_token>") {
+			t.Errorf("%s does not hold the masked reason:\n%s", path, data)
+		}
+		return nil
+	})
+	if err != nil || files == 0 {
+		t.Errorf("the files under _settings: %d, %v", files, err)
 	}
 }
 
