@@ -27,9 +27,13 @@ import (
 //     restore does not compute the keys again; AUTO CDC state is binary
 //     too (it was gob). Everything else is encoded as in version 1, and a
 //     reader of version 2 reads version 1.
+//   - 3: a DISTINCT group and an AUTO CDC tombstone carry the time a change
+//     last touched them, for a time to live (StateTTL); an AUTO CDC delta
+//     lists the keys it dropped, and says when it holds the whole state.
+//     A reader of version 3 reads versions 1 and 2.
 const (
 	stateMagic      = 0xB1
-	stateVersion    = 2
+	stateVersion    = 3
 	minStateVersion = 1
 )
 

@@ -259,8 +259,7 @@ func (comp *compiler) watermarkOp(table *Table, input *op) (*op, error) {
 	}
 	out := &op{rel: input.rel, schema: input.schema, inputs: []*op{input}}
 	out.rel.cols = slices.Clone(input.rel.cols)
-	out.rel.cols[position].floor = &timeFloor{parts: []floorPart{{table: table.Name, column: table.Name + "." + mark.Column,
-		lowest: func(watermark int64) row.Value { return row.TimestampMicros(watermark) }}}}
+	out.rel.cols[position].floor = &timeFloor{parts: []floorPart{watermarkPart(table.Name, mark.Column)}}
 	detail := mark.String()
 	out.explain = newExplain("watermark", detail, input.schema, input)
 	out.needIn = func(need []bool) [][]bool { return [][]bool{needWith(need, []int{position})} }

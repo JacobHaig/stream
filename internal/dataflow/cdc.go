@@ -22,9 +22,11 @@ import (
 // An event whose sequence is not greater than the one stored for its key is
 // ignored. A delete event (isDelete, which may be nil) removes the row but
 // keeps a tombstone with its sequence, so a late, older update cannot bring
-// the row back. Tombstones are kept forever.
-func SCD1Stage[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool) Stage[T, T] {
-	return newSCD1(key, seq, isDelete)
+// the row back. Tombstones are kept forever when tombstoneTTL is nil, and
+// otherwise until no event has touched them for its length: an older
+// update that comes after that is taken as a new row.
+func SCD1Stage[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, tombstoneTTL *StateTTL) Stage[T, T] {
+	return newSCD1(key, seq, isDelete, tombstoneTTL)
 }
 
 // SCD2Stage returns the stage of an SCD type 2 table: every version of every
@@ -310,7 +312,7 @@ func (s *scd2[T, K, O]) snapshot(w io.Writer) error {
 }
 
 // putSCD2 writes one key of an SCD type 2 state: its events in order. It
-// takes the key by pointer: see putSCD1.
+// takes the key by pointer: see scd1.putEntry.
 func putSCD2[T, K any](writer *stateWriter, key *K, evs []scd2Event[T], keyCodec codec[K], rowCodec codec[T]) {
 	keyCodec.put(writer, key)
 	writer.count(len(evs))

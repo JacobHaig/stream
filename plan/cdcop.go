@@ -7,7 +7,7 @@ import (
 )
 
 // cdcOp compiles an AUTO CDC table: q is the stream of change events.
-func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expectation[row.Row], gates *[]dataflow.Gate[row.Row]) (*op, error) {
+func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expectation[row.Row], gates *[]dataflow.Gate[row.Row], ttl *stateTTL) (*op, error) {
 	d := t.CDC
 	if len(d.Keys) == 0 {
 		return nil, bindErr("AUTO CDC needs at least one key column (KEYS)")
@@ -104,6 +104,9 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 	}
 	o := &op{rel: rel{cols: cols, live: live, retracts: "AUTO CDC table " + t.Name + " updates its rows"}.withEmpty(q.rel), inputs: []*op{in},
 		keeps: &stateNote{}}
+	if ttl != nil {
+		o.keeps.ttl = ttl.text()
+	}
 	// Lineage. A stored column is the event column it was taken from. The
 	// history columns are generated, and hold the sequence value. The
 	// keys, the sequence and the delete rule are indirect: they decide
@@ -171,7 +174,7 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD2Stage(key, seq, isDelete, version))
 			n.SetGates(*gates)
 		} else {
-			st := dataflow.SCD1Stage(key, seq, isDelete)
+			st := dataflow.SCD1Stage(key, seq, isDelete, ttl.tombstones(g))
 			if !identity || !live {
 				st = dataflow.Project(st, project)
 			}

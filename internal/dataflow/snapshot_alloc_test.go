@@ -17,7 +17,7 @@ import (
 // four times the allocations.
 func TestSnapshotAllocationsDoNotGrowWithKeys(t *testing.T) {
 	perKey := func(keys int) float64 {
-		operator := newSCD1(func(incoming row.Row) row.Row { return incoming }, func(row.Row) int64 { return 1 }, func(row.Row) bool { return false })
+		operator := newSCD1(func(incoming row.Row) row.Row { return incoming }, func(row.Row) int64 { return 1 }, func(row.Row) bool { return false }, nil)
 		operator.reset(keys)
 		var builder row.Builder
 		for i := range keys {
@@ -25,7 +25,7 @@ func TestSnapshotAllocationsDoNotGrowWithKeys(t *testing.T) {
 			builder.SetInt(0, int64(i))
 			builder.SetString(1, "a name long enough not to be free")
 			built := builder.Row()
-			operator.put(built, scd1Entry[row.Row]{Row: built, Seq: int64(i)})
+			operator.put(built, scd1Entry[row.Row]{Row: built, Seq: int64(i)}, lastTouch{})
 		}
 		allocs := testing.AllocsPerRun(3, func() {
 			if err := operator.snapshot(io.Discard); err != nil {

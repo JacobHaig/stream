@@ -275,6 +275,10 @@ type tableState struct {
 	out    rel // the table as a scan sees it
 	info   *TableInfo
 	reads  []string // inputs, in order of first use
+	// clock is the event time of the table: the watermarks of the table
+	// and of the tables it reads. ttl is the time to live of its state.
+	clock *timeFloor
+	ttl   *stateTTL
 }
 
 // order validates table names and returns the tables in topological order
@@ -482,7 +486,7 @@ func (c *compiler) compile(n Node) (*op, error) {
 		if err != nil {
 			return nil, err
 		}
-		return distinctOp(in), nil
+		return distinctOp(in, c.cur.ttl), nil
 	default:
 		return nil, bindErr("unsupported plan node %T", n)
 	}
@@ -628,6 +632,12 @@ func (c *compiler) table(ts *tableState) error {
 	default:
 		return bindErr("unknown table kind %d", t.Kind)
 	}
+	ts.clock = c.clockOf(t)
+	ttl, err := c.tableTTL(t, ts.clock)
+	if err != nil {
+		return err
+	}
+	ts.ttl = ttl
 	q, err := c.query(t)
 	if err != nil {
 		return err
@@ -663,7 +673,7 @@ func (c *compiler) table(ts *tableState) error {
 	gates := new([]dataflow.Gate[row.Row])
 	var root *op
 	if t.CDC != nil {
-		root, err = cdcOp(t, q, cfg, expects, gates)
+		root, err = cdcOp(t, q, cfg, expects, gates, ts.ttl)
 	} else {
 		root = plainTableOp(t, q, cfg, expects, gates)
 	}
@@ -796,6 +806,11 @@ func definition(t *Table) string {
 	fmt.Fprintf(&b, "%s %s\nAS %s\n", t.Kind, quoteIdent(t.Name), nodeString(t.Query))
 	if t.Watermark != nil {
 		fmt.Fprintf(&b, "%s\n", t.Watermark)
+	}
+	// A time to live decides which rows a DISTINCT lets through again and
+	// which deleted keys come back, so it is part of what the table holds.
+	if ttl, set := t.Properties[StateTTLProperty]; set {
+		fmt.Fprintf(&b, "%s = %s\n", StateTTLProperty, ttl)
 	}
 	for _, e := range t.Expectations {
 		fmt.Fprintf(&b, "EXPECT %s: %s ON VIOLATION %s\n", quoteIdent(e.Name), str(e.Cond), e.Policy)

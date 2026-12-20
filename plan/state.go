@@ -25,12 +25,19 @@ type State struct {
 	// "clicks.event_time": the operator drops what they have passed. It
 	// is set only on a compiled table (TableInfo.State).
 	BoundBy string `json:"bound_by,omitempty"`
+	// TTL says how long the state keeps an entry no change touches, and on
+	// which clock, such as "INTERVAL '1' HOUR of event time, on the
+	// watermark of clicks.event_time" (the table property
+	// pipelines.state.ttl). For an AUTO CDC table it is the deleted keys
+	// that expire. It is set only on a compiled table.
+	TTL string `json:"ttl,omitempty"`
 }
 
 // stateNote is what bounds the state of one op: the watermarks, or ""
-// when nothing does.
+// when none does, and the time to live, or "".
 type stateNote struct {
 	bound string
+	ttl   string
 }
 
 // boundState marks the states of a table (StateOf, outermost first) with
@@ -56,6 +63,10 @@ func boundState(states []State, root *op) []State {
 	for index, note := range notes {
 		if note.bound != "" {
 			out[index].BoundBy = note.bound
+			out[index].GrowsWithInput = false
+		}
+		if note.ttl != "" {
+			out[index].TTL = note.ttl
 			out[index].GrowsWithInput = false
 		}
 	}

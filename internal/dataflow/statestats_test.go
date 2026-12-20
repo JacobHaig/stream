@@ -175,7 +175,7 @@ func TestLookupAndSemiJoinStateStats(t *testing.T) {
 func TestAutoCDCStateStats(t *testing.T) {
 	graph := NewGraph("cdc", 1)
 	src := graph.Add(NewSource[ev]("s", nil, nil))
-	nodeID := graph.Add(NewCDCTable(AutoCDC, TableConfig{Name: "t"}, src, nil, SCD1Stage(evKey, evSeq, evDel)))
+	nodeID := graph.Add(NewCDCTable(AutoCDC, TableConfig{Name: "t"}, src, nil, SCD1Stage(evKey, evSeq, evDel, nil)))
 
 	got := stepState(t, graph, nodeID, map[NodeID]any{src: zset.Insert(ev{Key: "a", Seq: 1, Val: 10}, ev{Key: "b", Seq: 1, Val: 20})})
 	wantState(t, got, 2, 2, 0, "one event for each of two keys")

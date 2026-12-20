@@ -100,7 +100,7 @@ func newSplitGraph(appendOnly [3]bool, parallelism int) splitGraph {
 		view(group(looked))
 		view(semi(false, missing, looked))
 		isDelete := func(event splitEvent) bool { return event.Value%5 == 0 }
-		current := graph.Add(NewCDCTable(AutoCDC, TableConfig{Name: "current"}, orders, expects(), SCD1Stage(splitEventKey, splitEventSeq, isDelete)))
+		current := graph.Add(NewCDCTable(AutoCDC, TableConfig{Name: "current"}, orders, expects(), SCD1Stage(splitEventKey, splitEventSeq, isDelete, nil)))
 		history := graph.Add(NewCDCTable(AutoCDCHistory, TableConfig{Name: "history"}, orders, expects(),
 			SCD2Stage(splitEventKey, splitEventSeq, isDelete, func(event splitEvent, from, upto int64, latest bool) splitEvent {
 				if latest {

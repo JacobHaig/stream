@@ -119,3 +119,25 @@ func TestValidateShowsWatermarkBounds(t *testing.T) {
 		t.Errorf("clicks has %d rows, want 3: the row an hour and a half behind is late", got)
 	}
 }
+
+// validate says which state a time to live bounds, and gives it no warning.
+func TestValidateShowsStateTTL(t *testing.T) {
+	queries := strings.Replace(watermarkQueries, "CREATE MATERIALIZED VIEW pages AS",
+		"CREATE MATERIALIZED VIEW pages TBLPROPERTIES ('pipelines.state.ttl' = '2 hours') AS", 1)
+	dir := settingsProject(t, "pipelines: [{ name: web, sql: web }]\n", map[string]string{"web": queries})
+	land(t, dir, "1.json", `{"ts":"2026-12-01T10:30:00Z","page":"a"}`, `{"ts":"2026-12-01T11:30:00Z","page":"b"}`)
+
+	out := runCLI(t, "validate", dir)
+	want := "state     distinct SELECT DISTINCT over clicks: keeps every distinct row of its input " +
+		"(bounded by a time to live of INTERVAL '2' HOUR of event time, on the watermark of clicks.ts)"
+	if !strings.Contains(out, want) {
+		t.Errorf("validate output lacks %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "table pages keeps state") {
+		t.Errorf("state bounded by a time to live got a warning:\n%s", out)
+	}
+	runCLI(t, "run", dir, "--once")
+	if got := rowCount(t, dir, "pages"); got != 2 {
+		t.Errorf("pages has %d rows, want 2", got)
+	}
+}

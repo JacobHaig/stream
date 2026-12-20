@@ -35,6 +35,10 @@ type scd1Entry[T any] struct {
 	// fits in the padding after Deleted, so it costs no memory. Gob does
 	// not save it.
 	mark bool
+	// gone is set on a tombstone whose time to live has passed: the key is
+	// out of the state, and its place waits for the shard to be compacted.
+	// It fits in the same padding.
+	gone bool
 }
 
 // changedEntry reports whether e differs from o in what is saved.
@@ -51,10 +55,31 @@ type scd1[T, K comparable] struct {
 	stores   [scd1Shards]keyStore[K] // the keys each shard took from a batch
 	dirty    dirtyKeys[K]            // keys changed since the last snapshot
 	counts   stateCount              // what the last step did to the keys
+
+	// With a time to live for tombstones (ttl is not nil): the last touch
+	// of each tombstone of each shard, the places of each shard whose
+	// tombstone has expired, and the tombstones the last step dropped.
+	ttl     *StateTTL
+	touches [scd1Shards]map[K]lastTouch
+	gone    [scd1Shards]int
+	sweep   ttlSweep
+	expired int64
 }
 
-func newSCD1[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool) *scd1[T, K] {
-	return &scd1[T, K]{key: key, seq: seq, isDelete: isDelete, hash: hasher[K]()}
+func newSCD1[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, ttl *StateTTL) *scd1[T, K] {
+	stage := &scd1[T, K]{key: key, seq: seq, isDelete: isDelete, hash: hasher[K](), ttl: ttl}
+	stage.resetTouches()
+	return stage
+}
+
+// resetTouches empties the last touches of the tombstones.
+func (stage *scd1[T, K]) resetTouches() {
+	for shard := range stage.touches {
+		stage.gone[shard] = 0
+		if stage.ttl != nil {
+			stage.touches[shard] = map[K]lastTouch{}
+		}
+	}
 }
 
 // shardSeed seeds the hash that picks a key's shard. It is the same for
@@ -84,6 +109,7 @@ func (s *scd1[T, K]) reset(n int) {
 			s.state[i].reserve(n / scd1Shards)
 		}
 	}
+	s.resetTouches()
 }
 
 // shardOf returns the shard of a key with that hash. The low bits pick the
@@ -96,23 +122,59 @@ func (stage *scd1[T, K]) entry(key K) *scd1Entry[T] {
 	hash := stage.hash(key)
 	shard := &stage.state[shardOf(hash)]
 	place := shard.find(hash, key)
-	if place < 0 {
+	if place < 0 || shard.at(place).value.gone {
 		return nil
 	}
 	return &shard.at(place).value
 }
 
 // put sets the entry of a key.
-func (stage *scd1[T, K]) put(key K, entry scd1Entry[T]) {
+func (stage *scd1[T, K]) put(key K, entry scd1Entry[T], touch lastTouch) {
 	hash := stage.hash(key)
-	stage.state[shardOf(hash)].put(hash, key, entry)
+	stage.putIn(shardOf(hash), hash, key, entry, touch)
+}
+
+// putIn sets the entry of a key of a shard, and the last touch of a
+// tombstone. Only the shard's own goroutine may call it.
+func (stage *scd1[T, K]) putIn(shard int, hash uint64, key K, entry scd1Entry[T], touch lastTouch) {
+	table := &stage.state[shard]
+	if place := table.find(hash, key); place >= 0 {
+		if table.at(place).value.gone {
+			stage.gone[shard]--
+		}
+		table.at(place).value = entry
+	} else {
+		table.add(hash, key, entry)
+	}
+	if stage.ttl == nil {
+		return
+	}
+	if entry.Deleted {
+		stage.touches[shard][key] = touch
+	} else {
+		delete(stage.touches[shard], key)
+	}
+}
+
+// drop takes a key out of the state: its place is marked gone.
+func (stage *scd1[T, K]) drop(key K) {
+	hash := stage.hash(key)
+	shard := shardOf(hash)
+	table := &stage.state[shard]
+	if place := table.find(hash, key); place >= 0 && !table.at(place).value.gone {
+		table.at(place).value = scd1Entry[T]{gone: true}
+		stage.gone[shard]++
+	}
+	if stage.ttl != nil {
+		delete(stage.touches[shard], key)
+	}
 }
 
 // len returns the number of keys.
 func (s *scd1[T, K]) len() int {
 	n := 0
 	for i := range s.state {
-		n += s.state[i].size()
+		n += s.state[i].size() - s.gone[i]
 	}
 	return n
 }
@@ -172,7 +234,13 @@ const scd1Chunk = 1 << 15
 // changes are put together in the order of each key's first event, the
 // order a single map gives.
 func (s *scd1[T, K]) step(in zset.Batch[T]) (zset.Batch[T], error) {
-	return s.apply(in, scd1Chunk)
+	s.expired = 0
+	out, err := s.apply(in, scd1Chunk)
+	if err != nil {
+		return nil, err
+	}
+	s.dropTombstones()
+	return out, nil
 }
 
 // apply is step with the chunk size given, so that a test can vary it.
@@ -264,9 +332,11 @@ func (s *scd1[T, K]) apply(in zset.Batch[T], chunk int) (zset.Batch[T], error) {
 		nextKey[index]++
 		if shard.moved[key] {
 			s.counts.changed()
+			entry := s.state[index].at(int(shard.keys[key].place))
 			if remember {
-				s.dirty.keys = append(s.dirty.keys, s.state[index].at(int(shard.keys[key].place)).key)
+				s.dirty.keys = append(s.dirty.keys, entry.key)
 			}
+			s.noteTombstone(int(index), entry)
 		}
 		shard.at[key] = int32(size)
 		size += int(shard.emits[key])
@@ -292,7 +362,14 @@ func (stage *scd1[T, K]) applyShard(shard int, evs []scd1Event[K], in zset.Batch
 		event := &evs[index]
 		place := table.find(event.hash, event.key)
 		has := place >= 0
-		if !has {
+		if has && table.at(place).value.gone {
+			// The key's tombstone expired: the key is new again, in the
+			// place it had.
+			table.at(place).value = scd1Entry[T]{}
+			stage.gone[shard]--
+			has = false
+		}
+		if place < 0 {
 			place = table.add(event.hash, stage.stores[shard].add(event.key), scd1Entry[T]{})
 		}
 		current := &table.at(place).value
@@ -378,7 +455,9 @@ func (s *scd1[T, K]) all() map[K]scd1Entry[T] {
 	st := make(map[K]scd1Entry[T], s.len())
 	for i := range s.state {
 		for entry := range s.state[i].entries() {
-			st[entry.key] = entry.value
+			if !entry.value.gone {
+				st[entry.key] = entry.value
+			}
 		}
 	}
 	return st
@@ -391,23 +470,35 @@ func (s *scd1[T, K]) snapshot(w io.Writer) error {
 		return encodeState(w, s.all())
 	}
 	sw := newStateWriter(w)
+	sw.bool(true) // the whole state
+	sw.bool(s.ttl != nil)
 	sw.count(s.len())
 	// A codec's put takes a pointer through a function value, so whatever
 	// it points at escapes to the heap. The entries are there already.
 	for i := range s.state {
 		for entry := range s.state[i].entries() {
-			putSCD1(sw, &entry.key, &entry.value, kc, tc)
+			if !entry.value.gone {
+				s.putEntry(sw, i, &entry.key, &entry.value, kc, tc)
+			}
 		}
 	}
+	sw.count(0) // no keys dropped
 	return sw.close()
 }
 
-// putSCD1 writes one key of an SCD type 1 state. It takes pointers, so
-// that writing the entries of a table copies none of them to the heap.
-func putSCD1[T, K any](writer *stateWriter, key *K, entry *scd1Entry[T], keyCodec codec[K], rowCodec codec[T]) {
+// putEntry writes one key of the state, with the last touch of a
+// tombstone when the stage has a time to live.
+func (stage *scd1[T, K]) putEntry(writer *stateWriter, shard int, key *K, entry *scd1Entry[T], keyCodec codec[K], rowCodec codec[T]) {
 	keyCodec.put(writer, key)
 	writer.varint(entry.Seq)
 	writer.bool(entry.Deleted)
+	if stage.ttl != nil && entry.Deleted {
+		touch := stage.touches[shard][*key]
+		writer.bool(touch.known)
+		if touch.known {
+			writer.varint(touch.at)
+		}
+	}
 	rowCodec.put(writer, &entry.Row)
 }
 
@@ -424,7 +515,10 @@ func (s *scd1[T, K]) restore(r io.Reader) error {
 		if err = decodeState(bytes.NewReader(b), &st); err == nil {
 			s.reset(len(st))
 			for k, e := range st {
-				s.put(k, e)
+				s.put(k, e, lastTouch{})
+				if e.Deleted && s.ttl != nil {
+					s.sweep.unknowns = true
+				}
 			}
 		}
 	}
@@ -432,6 +526,7 @@ func (s *scd1[T, K]) restore(r io.Reader) error {
 		return err
 	}
 	s.dirty.clear()
+	s.sweep.looked = false
 	return nil
 }
 
@@ -440,6 +535,7 @@ type scd1Pair[T, K any] struct {
 	hash  uint64
 	key   K
 	entry scd1Entry[T]
+	touch lastTouch
 }
 
 // read reads a binary state or delta into the state; fresh says the state
@@ -456,25 +552,42 @@ func (s *scd1[T, K]) read(b []byte, fresh bool) error {
 	if err != nil {
 		return err
 	}
+	// Version 3 says whether the state is whole, which a delta may be,
+	// and whether tombstones carry their last touch.
+	touched := false
+	if sr.version >= 3 {
+		whole := sr.bool()
+		touched = sr.bool()
+		fresh = fresh || whole
+	}
 	n := sr.count()
 	if fresh {
 		s.reset(n)
 	}
-	parse := func() (K, scd1Entry[T], bool) {
+	parse := func() (K, scd1Entry[T], lastTouch, bool) {
 		k := kc.get(sr)
 		e := scd1Entry[T]{Seq: sr.varint(), Deleted: sr.bool()}
+		var touch lastTouch
+		if touched && e.Deleted {
+			if touch.known = sr.bool(); touch.known {
+				touch.at = sr.varint()
+			}
+		}
+		if e.Deleted && !touch.known && s.ttl != nil {
+			s.sweep.unknowns = true
+		}
 		e.Row = tc.get(sr)
-		return k, e, sr.err == nil
+		return k, e, touch, sr.err == nil
 	}
 	if n < minParallelSCD1 || runtime.GOMAXPROCS(0) == 1 {
 		for range n {
-			k, e, ok := parse()
+			k, e, touch, ok := parse()
 			if !ok {
 				break
 			}
-			s.put(k, e)
+			s.put(k, e, touch)
 		}
-		return sr.done()
+		return s.readDropped(sr, kc)
 	}
 	const chunk = 1024
 	var (
@@ -485,11 +598,10 @@ func (s *scd1[T, K]) read(b []byte, fresh bool) error {
 	)
 	for sh := range work {
 		work[sh] = make(chan []scd1Pair[T, K], 4)
-		table := &s.state[sh]
 		wg.Go(func() {
 			for ps := range work[sh] {
 				for _, p := range ps {
-					table.put(p.hash, p.key, p.entry)
+					s.putIn(sh, p.hash, p.key, p.entry, p.touch)
 				}
 				select {
 				case free <- ps[:0]:
@@ -499,7 +611,7 @@ func (s *scd1[T, K]) read(b []byte, fresh bool) error {
 		})
 	}
 	for range n {
-		k, e, ok := parse()
+		k, e, touch, ok := parse()
 		if !ok {
 			break
 		}
@@ -512,7 +624,7 @@ func (s *scd1[T, K]) read(b []byte, fresh bool) error {
 				bufs[sh] = make([]scd1Pair[T, K], 0, chunk)
 			}
 		}
-		bufs[sh] = append(bufs[sh], scd1Pair[T, K]{hash, k, e})
+		bufs[sh] = append(bufs[sh], scd1Pair[T, K]{hash, k, e, touch})
 		if len(bufs[sh]) == chunk {
 			work[sh] <- bufs[sh]
 			bufs[sh] = nil
@@ -525,7 +637,22 @@ func (s *scd1[T, K]) read(b []byte, fresh bool) error {
 		close(work[sh])
 	}
 	wg.Wait()
-	return sr.done()
+	return s.readDropped(sr, kc)
+}
+
+// readDropped reads the keys a delta of version 3 dropped, takes them out
+// of the state, and ends the read.
+func (stage *scd1[T, K]) readDropped(reader *stateReader, keyCodec codec[K]) error {
+	if reader.version >= 3 {
+		for range reader.count() {
+			key := keyCodec.get(reader)
+			if reader.err != nil {
+				break
+			}
+			stage.drop(key)
+		}
+	}
+	return reader.done()
 }
 
 // deltas implements deltaStage: AUTO CDC saves deltas when its types have
@@ -545,11 +672,24 @@ func (s *scd1[T, K]) snapshotDelta(w io.Writer) error {
 	}
 	kc, _ := codecOf[K]()
 	tc, _ := codecOf[T]()
-	keys := s.dirty.unique()
+	var kept, dropped []K
+	for _, key := range s.dirty.unique() {
+		if s.entry(key) != nil {
+			kept = append(kept, key)
+		} else {
+			dropped = append(dropped, key)
+		}
+	}
 	sw := newStateWriter(w)
-	sw.count(len(keys))
-	for i := range keys {
-		putSCD1(sw, &keys[i], s.entry(keys[i]), kc, tc)
+	sw.bool(false) // only the keys that changed
+	sw.bool(s.ttl != nil)
+	sw.count(len(kept))
+	for i := range kept {
+		s.putEntry(sw, shardOf(s.hash(kept[i])), &kept[i], s.entry(kept[i]), kc, tc)
+	}
+	sw.count(len(dropped))
+	for i := range dropped {
+		kc.put(sw, &dropped[i])
 	}
 	return sw.close()
 }

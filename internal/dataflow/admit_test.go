@@ -159,7 +159,7 @@ func TestAdmissionOfATableThatKeepsTheLatestRow(t *testing.T) {
 	build := func() (*Graph, NodeID, *RowTable) {
 		graph := NewGraph("admit", 1)
 		source := addOriginSource(graph, "events", true)
-		stage := SCD1Stage(func(values row.Row) int64 { return values.Get(0).Int() }, func(values row.Row) int64 { return values.Get(2).Int() }, nil)
+		stage := SCD1Stage(func(values row.Row) int64 { return values.Get(0).Int() }, func(values row.Row) int64 { return values.Get(2).Int() }, nil, nil)
 		inner := NewCDCTable[row.Row, row.Row](AutoCDC, TableConfig{Name: "latest"}, source, nil, stage)
 		table := NewRowTable(inner, []*row.Schema{originSchema}, originSchema, sameSchema, "")
 		graph.Add(table)

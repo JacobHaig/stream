@@ -79,7 +79,7 @@ func userDel(event row.Row) bool    { return event.Get(4).Int() == 0 }
 func TestSCD1ChunkBoundaries(t *testing.T) {
 	batches := cdcBatches()
 	run := func(chunk int) ([]zset.Batch[row.Row], *scd1[row.Row, row.Row]) {
-		state := newSCD1(userKey, userSeq, userDel)
+		state := newSCD1(userKey, userSeq, userDel, nil)
 		var outs []zset.Batch[row.Row]
 		for _, batch := range batches {
 			out, err := state.apply(batch, chunk)
@@ -121,7 +121,7 @@ func cdcBatches() []zset.Batch[row.Row] {
 // chunk or spread over several, still counts once.
 func TestSCD1StateChanges(t *testing.T) {
 	for _, chunk := range []int{1, 7, 1000, scd1Chunk, 1 << 30} {
-		state := newSCD1(userKey, userSeq, userDel)
+		state := newSCD1(userKey, userSeq, userDel, nil)
 		for i, batch := range cdcBatches() {
 			before := state.all()
 			if _, err := state.apply(batch, chunk); err != nil {
@@ -199,7 +199,7 @@ func benchSCD1(b *testing.B, warm []zset.Batch[row.Row], batch zset.Batch[row.Ro
 	var worst cost
 	for b.Loop() {
 		b.StopTimer()
-		state := newSCD1(userKey, userSeq, userDel)
+		state := newSCD1(userKey, userSeq, userDel, nil)
 		for _, before := range warm {
 			if _, err := state.step(before); err != nil {
 				b.Fatal(err)

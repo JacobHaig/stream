@@ -20,12 +20,15 @@ type DistinctNode[T, K comparable] struct {
 	dirty  map[K]struct{} // keys changed since the last snapshot
 	counts stateCount     // what the last Step did to the keys
 	expiry expiry[K]
+	ttl    *StateTTL // nil: keys live until no row is left (see ExpireAfter)
+	sweep  ttlSweep
 }
 
 type distinctGroup[T comparable] struct {
-	rows   bag[T]
-	rep    T
-	hasRep bool
+	rows    bag[T]
+	rep     T
+	hasRep  bool
+	touched lastTouch // with a time to live: when a Step last touched it
 }
 
 // NewDistinct returns a distinct-by-key node over input.
@@ -83,6 +86,7 @@ func (n *DistinctNode[T, K]) Step(_ context.Context, inputs []any) (any, error) 
 			continue
 		}
 		n.counts.changed()
+		n.touch(g)
 		if g.hasRep && g.rows.weight(g.rep) > 0 {
 			continue
 		}
@@ -100,6 +104,9 @@ func (n *DistinctNode[T, K]) Step(_ context.Context, inputs []any) (any, error) 
 		g.rep, g.hasRep = rep, true
 	}
 	for _, key := range dropExpired(n.state, &n.expiry) {
+		n.dirty[key] = struct{}{}
+	}
+	for _, key := range n.dropUntouched() {
 		n.dirty[key] = struct{}{}
 	}
 	return out, nil
@@ -120,6 +127,10 @@ type distinctEntry[T, K comparable] struct {
 	Rows   []zset.Change[T]
 	Rep    T
 	HasRep bool
+	// Touched and TouchKnown are the group's last touch, for a time to
+	// live. Binary states of version 2 and before have none.
+	Touched    int64
+	TouchKnown bool
 }
 
 // Snapshot implements Node.
@@ -140,7 +151,8 @@ func (n *DistinctNode[T, K]) write(w io.Writer, keys, del []K, delta bool) error
 		d := distinctDelta[T, K]{Del: del}
 		for _, k := range keys {
 			g := n.state[k]
-			d.Set = append(d.Set, distinctEntry[T, K]{Key: k, Rows: g.rows.rows, Rep: g.rep, HasRep: g.hasRep})
+			d.Set = append(d.Set, distinctEntry[T, K]{Key: k, Rows: g.rows.rows, Rep: g.rep, HasRep: g.hasRep,
+				Touched: g.touched.at, TouchKnown: g.touched.known})
 		}
 		if !delta {
 			return encodeState(w, d.Set) // the full form, as before
@@ -161,6 +173,10 @@ func (n *DistinctNode[T, K]) write(w io.Writer, keys, del []K, delta bool) error
 		if g.hasRep {
 			rep = g.rep
 			tc.put(sw, &rep)
+		}
+		sw.bool(g.touched.known)
+		if g.touched.known {
+			sw.varint(g.touched.at)
 		}
 	}
 	sw.count(len(del))
@@ -200,6 +216,11 @@ func (n *DistinctNode[T, K]) read(r io.Reader, full bool) (distinctDelta[T, K], 
 		if e.HasRep = sr.bool(); e.HasRep {
 			e.Rep = tc.get(sr)
 		}
+		if sr.version >= 3 {
+			if e.TouchKnown = sr.bool(); e.TouchKnown {
+				e.Touched = sr.varint()
+			}
+		}
 		if sr.err != nil {
 			break
 		}
@@ -223,12 +244,19 @@ func (n *DistinctNode[T, K]) apply(d distinctDelta[T, K]) {
 		delete(n.state, k)
 	}
 	for _, e := range d.Set {
-		g := &distinctGroup[T]{rep: e.Rep, hasRep: e.HasRep}
+		g := &distinctGroup[T]{rep: e.Rep, hasRep: e.HasRep, touched: lastTouch{at: e.Touched, known: e.TouchKnown}}
 		for _, c := range e.Rows {
 			g.rows.add(c.Row, c.Weight)
 		}
 		n.state[e.Key] = g
+		if !g.touched.known && n.ttl != nil {
+			// A group saved without a time (before the table had a time
+			// to live, or before the clock had a value) gets the clock's
+			// next value.
+			n.sweep.unknowns = true
+		}
 	}
+	n.sweep.looked = false
 }
 
 // Restore implements Node.

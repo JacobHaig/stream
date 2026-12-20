@@ -113,7 +113,7 @@ func TestStateMemoryMatchesTheHeap(t *testing.T) {
 		{"distinct", func() Node { return NewDistinct(0, rowKey) }, func() any { return rows(count, count, 40) }},
 		{"auto cdc", func() Node {
 			return NewCDCTable(AutoCDC, TableConfig{Name: "kept"}, 0, nil,
-				SCD1Stage(rowKey, func(value row.Row) int64 { return value.Get(1).Int() }, nil))
+				SCD1Stage(rowKey, func(value row.Row) int64 { return value.Get(1).Int() }, nil, nil))
 		}, func() any { return rows(count, count, 40) }},
 		{"distinct, typed rows", func() Node {
 			return NewDistinct(0, func(one order) string { return one.Customer })

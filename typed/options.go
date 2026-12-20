@@ -93,7 +93,7 @@ type cdcKey[T comparable] interface {
 func (o keyOption[T, K]) valid() bool { return o.key != nil }
 
 func (o keyOption[T, K]) scd1(seq func(T) int64, del func(T) bool) dataflow.Stage[T, T] {
-	return dataflow.SCD1Stage(o.key, seq, del)
+	return dataflow.SCD1Stage(o.key, seq, del, nil)
 }
 
 func (o keyOption[T, K]) scd2(seq func(T) int64, del func(T) bool) dataflow.Stage[T, Versioned[T]] {

@@ -74,9 +74,9 @@ func buildAll[T, K comparable](ks kinds[T, K]) func() allGraph {
 		g.Add(NewDistinct(joins[3], key))
 		seq := func(x T) int64 { return ks.v(x) }
 		del := func(x T) bool { return ks.v(x)%5 == 0 }
-		g.Add(NewCDCTable(AutoCDC, TableConfig{Name: "scd1"}, c, nil, SCD1Stage(key, seq, del)))
+		g.Add(NewCDCTable(AutoCDC, TableConfig{Name: "scd1"}, c, nil, SCD1Stage(key, seq, del, nil)))
 		g.Add(NewCDCTable(AutoCDC, TableConfig{Name: "scd1p"}, c, nil,
-			Project(SCD1Stage(key, seq, del), func(x T) T { return ks.mk(ks.k(x), 0) })))
+			Project(SCD1Stage(key, seq, del, nil), func(x T) T { return ks.mk(ks.k(x), 0) })))
 		g.Add(NewCDCTable(AutoCDCHistory, TableConfig{Name: "scd2"}, c, nil, SCD2Stage(key, seq, del, ks.version)))
 		if ks.sharedKey != nil {
 			for _, node := range g.Nodes() {

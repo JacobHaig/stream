@@ -217,7 +217,7 @@ func cdcGraph() (*Graph, NodeID, NodeID, NodeID) {
 	version := func(r row.Row, from, to int64, cur bool) row.Row {
 		return row.Make(r.Get(0), r.Get(2), row.Int(from), row.Int(to), row.Bool(cur))
 	}
-	s1 := g.Add(NewCDCTable(AutoCDC, TableConfig{Name: "s1"}, c, nil, SCD1Stage(firstCol, seq, del)))
+	s1 := g.Add(NewCDCTable(AutoCDC, TableConfig{Name: "s1"}, c, nil, SCD1Stage(firstCol, seq, del, nil)))
 	s2 := g.Add(NewCDCTable(AutoCDCHistory, TableConfig{Name: "s2"}, c, nil, SCD2Stage(firstCol, seq, del, version)))
 	return g, c, s1, s2
 }
@@ -319,7 +319,7 @@ func TestUnknownStateFormatIsTold(t *testing.T) {
 		graph := NewGraph("gated", 1)
 		source := graph.Add(NewSource[row.Row]("c", nil, nil))
 		node := NewCDCTable(AutoCDC, TableConfig{Name: "gated"}, source, nil,
-			SCD1Stage(firstCol, func(event row.Row) int64 { return event.Get(1).Int() }, nil))
+			SCD1Stage(firstCol, func(event row.Row) int64 { return event.Get(1).Int() }, nil, nil))
 		node.SetGates([]Gate[row.Row]{{Name: "unique", Kind: GateUnique, Policy: Warn, Key: func(kept row.Row) (string, bool) { return kept.Encoding(), true }}})
 		return graph, source, graph.Add(node)
 	}

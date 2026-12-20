@@ -475,14 +475,24 @@ func conform(r rel, cols []relCol) func(row.Row) row.Row {
 	}
 }
 
-// distinctOp removes duplicate rows.
-func distinctOp(in *op) *op {
+// distinctOp removes duplicate rows. A time to live applies when no
+// watermark bounds the rows.
+func distinctOp(in *op, ttl *stateTTL) *op {
 	o := &op{rel: in.rel, schema: in.schema, inputs: []*op{in}, keeps: &stateNote{bound: floorsText(in.rel.cols)}}
+	if o.keeps.bound != "" {
+		ttl = nil
+	}
+	if ttl != nil {
+		o.keeps.ttl = ttl.text()
+	}
 	o.explain = newExplain("distinct", "", in.schema, in)
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
 		d := dataflow.NewDistinct(ids[0], func(r row.Row) row.Row { return r })
 		if test := expiryTest(g, keyBounds(in.rel.cols)); test != nil {
 			d.ExpireWith(test)
+		}
+		if ttl != nil {
+			d.ExpireAfter(ttl.in(g))
 		}
 		return g.node(o.explain, rowNode(d, o.inputs, passThrough, ""))
 	}
