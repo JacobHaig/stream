@@ -2089,6 +2089,65 @@ compiler for the race detector (for example `scoop install mingw`).
 Without one, run `go test ./...`. The tests that send a stop signal use a
 Ctrl-Break event there (`e2e/stop_windows_test.go`).
 
+`make check` also runs the dashboard's test pages
+(`go run ./internal/tools/uipages`) and the editor walkthroughs in `e2e`
+in a headless Chromium. It uses `STREAM_CHROMIUM` if you set it, else the
+newest Playwright headless shell (`npx playwright install
+chromium-headless-shell`), else a `chromium` on `PATH`. Without a browser
+it prints `SKIPPED` and the other checks still run. The walkthroughs also
+need `node`.
+
+### Run the tests every night
+
+`scripts/nightly.sh` runs `test-linux.sh` and then `test-services.sh` on
+the latest `origin/main`, in a git worktree of its own, so your work in
+progress is not tested. Each run writes one log and prints one line:
+
+```text
+stream nightly 2026-12-20T030000 3afb572: PASS (linux pass 21m40s, services pass 3m10s) /Users/you/Library/Caches/stream/nightly/2026-12-20T030000-3afb572-pass.log
+```
+
+The logs are in `~/Library/Caches/stream/nightly` on macOS and
+`~/.cache/stream/nightly` on Linux (`STREAM_NIGHTLY_DIR` changes it), with
+every summary line in `history.txt`. The log of a failed run is kept; the
+log of a passed run is deleted after 30 days (`STREAM_NIGHTLY_KEEP_DAYS`).
+`STREAM_NIGHTLY_REF=.` tests the files of the clone as they are, and
+`STREAM_NIGHTLY_STEPS=services` runs one step. The script's header lists
+every setting.
+
+Run it every night on a machine that has podman or docker, Go and git.
+Use a clone that nobody works in. The units run it at 03:00.
+
+On macOS, with launchd:
+
+```sh
+repo="$(pwd)"   # the clone to test from
+sed -e "s#@REPO@#$repo#g" -e "s#@HOME@#$HOME#g" deploy/launchd/io.uhstray.stream.nightly.plist \
+  > ~/Library/LaunchAgents/io.uhstray.stream.nightly.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.uhstray.stream.nightly.plist
+launchctl kickstart gui/$(id -u)/io.uhstray.stream.nightly   # one run now, to try it
+# to remove it:
+launchctl bootout gui/$(id -u)/io.uhstray.stream.nightly
+```
+
+If podman's machine is stopped, the script starts it. Check that the `PATH`
+in the plist finds `go`, `git` and `podman`.
+
+On Linux, with systemd (a user unit):
+
+```sh
+repo="$(pwd)"
+mkdir -p ~/.config/systemd/user
+for unit in stream-nightly.service stream-nightly.timer; do
+  sed "s#@REPO@#$repo#g" deploy/systemd/$unit > ~/.config/systemd/user/$unit
+done
+systemctl --user daemon-reload
+systemctl --user enable --now stream-nightly.timer
+loginctl enable-linger "$USER"   # run when you are not logged in
+systemctl --user start stream-nightly.service   # one run now, to try it
+journalctl --user -u stream-nightly             # the summary lines
+```
+
 ## Where the code starts
 
 The `.go` files at the root are the package users import,

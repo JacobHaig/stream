@@ -79,7 +79,7 @@
     if (!location.search.includes('manual')) checkManualPaste();
     await import('./sources.js');
   } catch (error) {
-    document.querySelector('#result').textContent = error.message;
+    document.querySelector('#result').textContent = 'FAIL ' + error.message;
     throw error;
   }
 </script>

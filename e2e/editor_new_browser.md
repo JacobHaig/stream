@@ -1,6 +1,6 @@
 # Creating a pipeline in the Editor
 
-Run the walkthrough with Node on PATH and STREAM_CHROMIUM set to a Chromium executable.
+Run the walkthrough with Node on PATH and STREAM_CHROMIUM set to a Chromium executable. `make check` runs it when it finds a headless Chromium (see scripts/check.sh).
 
 ```sh
 GOMAXPROCS=2 GOMEMLIMIT=768MiB GOFLAGS=-p=1 \

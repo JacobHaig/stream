@@ -120,7 +120,7 @@ async function deploy(page, threshold) {
   await page.click('#ed-deploy-btn');
   await page.wait("find('#ed-changes')?.innerText.includes('Completed')");
   const link = await page.read("find('#ed-changes a').hash");
-  assert.match(link, /^#\/update\/medallion\/[1-9]\d*$/);
+  assert.match(link, /^#\/pipelines\/medallion\/updates\/[1-9]\d*$/);
   const requestId = responses.get(page.sessionId);
   const result = JSON.parse((await page.call('Network.getResponseBody', { requestId })).body);
   assert.equal(result.update_id, link.split('/').pop());
@@ -228,7 +228,7 @@ async function workflow() {
   await phone.field('name', 'taken');
   await phone.click('#ed-check-btn');
   await phone.click('#ed-deploy-btn:enabled');
-  await phone.wait("find('#ed-changes')?.innerText.includes('both write')");
+  await phone.wait("find('#ed-changes')?.innerText.includes('table names must be unique across pipelines')");
   assert.equal(await saved(800), deployments[1].revision);
 }
 

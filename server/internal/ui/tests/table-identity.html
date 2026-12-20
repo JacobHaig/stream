@@ -126,6 +126,6 @@ async function run() {
   await until(() => find('dialog[open] [aria-label="Focus output main.sales.orders"]'));
   reopened.destroy();
 }
-run().then(() => { find('#result').textContent = 'Passed'; })
-  .catch(error => { find('#result').textContent = error.message; throw error; });
+run().then(() => { find('#result').textContent = 'PASS'; })
+  .catch(error => { find('#result').textContent = 'FAIL ' + error.message; throw error; });
 </script>

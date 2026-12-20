@@ -152,11 +152,11 @@ async function deploy({ pipeline, table }, output, decision) {
   await click('#ed-deploy-btn:enabled');
   const result = await wait("find('#ed-changes .ed-breaking')?.innerText || (find('#ed-changes')?.innerText.includes('Completed') && 'Completed')");
   assert.equal(result, 'Completed');
-  const link = `#ed-changes a[href^="#/update/${pipeline}/"]`;
+  const link = `#ed-changes a[href^="#/pipelines/${pipeline}/updates/"]`;
   const update = await wait(`find('${link}')?.hash`);
   console.log(update, decision);
   await click(link);
-  await click(`a[href="#/table/${pipeline}/${table}"]`);
+  await click(`a[href="#/pipelines/${pipeline}/tables/${table}"]`);
   await wait("find('.tabs button:nth-child(2)')?.innerText === 'Data preview'");
   await click('.tabs button:nth-child(2)');
   await inspectRows('.preview-grid table', output, false);
