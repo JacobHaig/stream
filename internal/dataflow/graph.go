@@ -124,6 +124,7 @@ type StateStats struct {
 	Rows    int64 // entries the node holds now
 	Updated int64 // entries the Step added or changed
 	Removed int64 // entries the Step dropped
+	Expired int64 // entries the Step dropped because a watermark passed them
 }
 
 // NodeStats measures one node during one Exec.
@@ -132,6 +133,7 @@ type NodeStats struct {
 	RowsOut  int           // changes in its output
 	Duration time.Duration // time spent in Step
 	State    StateStats    // the node's state after the Step
+	Late     int64         // rows a watermark dropped as late (positive weights)
 	// AllocBytes and AllocObjects are the heap bytes and objects Step
 	// allocated. They are 0 unless MeasureAllocations was called.
 	AllocBytes, AllocObjects uint64
@@ -312,6 +314,12 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 	}
 	if changer, ok := n.(StateChanger); ok {
 		st.State.Updated, st.State.Removed = changer.StateChanges()
+	}
+	if expirer, ok := n.(StateExpirer); ok {
+		st.State.Expired = expirer.StateExpired()
+	}
+	if counter, ok := n.(LateCounter); ok {
+		st.Late = counter.LateRows()
 	}
 	res.stats[n.ID()] = st
 	return out, nil

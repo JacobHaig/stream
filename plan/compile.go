@@ -629,6 +629,11 @@ func (c *compiler) table(ts *tableState) error {
 	if err != nil {
 		return err
 	}
+	if t.Watermark != nil {
+		if q, err = c.watermarkOp(t, q); err != nil {
+			return err
+		}
+	}
 	if (t.Kind == AutoCDC || t.Kind == AutoCDCHistory) && q.rel.retracts != "" {
 		return bindErr("AUTO CDC reads a stream of change events, which must be append-only, but %s", q.rel.retracts)
 	}
@@ -785,6 +790,9 @@ func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.
 func definition(t *Table) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s %s\nAS %s\n", t.Kind, quoteIdent(t.Name), nodeString(t.Query))
+	if t.Watermark != nil {
+		fmt.Fprintf(&b, "%s\n", t.Watermark)
+	}
 	for _, e := range t.Expectations {
 		fmt.Fprintf(&b, "EXPECT %s: %s ON VIOLATION %s\n", quoteIdent(e.Name), str(e.Cond), e.Policy)
 	}

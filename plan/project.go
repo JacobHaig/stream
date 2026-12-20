@@ -97,7 +97,7 @@ func projectOp(p Project, in *op) (*op, error) {
 		if err != nil {
 			return nil, err
 		}
-		c := relCol{name: outName(it), kind: b.kind, decimal: b.decimal}
+		c := relCol{name: outName(it), kind: b.kind, decimal: b.decimal, floor: floorOf(it.Expr, b, in.rel)}
 		if b.col >= 0 && !b.konst {
 			c.table = in.rel.cols[b.col].table
 		} else {
@@ -305,7 +305,7 @@ func starItems(it Item, in rel, cols *[]relCol, exprs *[]bexpr, from *[]colFrom,
 		if err != nil {
 			return err
 		}
-		c := relCol{name: r.Name, kind: b.kind, decimal: b.decimal}
+		c := relCol{name: r.Name, kind: b.kind, decimal: b.decimal, floor: floorOf(r.Expr, b, in)}
 		if b.col >= 0 && !b.konst {
 			c.table = in.cols[b.col].table
 		} else {

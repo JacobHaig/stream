@@ -19,6 +19,7 @@ type DistinctNode[T, K comparable] struct {
 	state  map[K]*distinctGroup[T]
 	dirty  map[K]struct{} // keys changed since the last snapshot
 	counts stateCount     // what the last Step did to the keys
+	expiry expiry[K]
 }
 
 type distinctGroup[T comparable] struct {
@@ -46,6 +47,7 @@ func (node *DistinctNode[T, K]) StateChanges() (updated, removed int64) { return
 // Step implements Node.
 func (n *DistinctNode[T, K]) Step(_ context.Context, inputs []any) (any, error) {
 	n.counts.begin()
+	n.expiry.dropped = 0
 	in, err := batchOf[T](inputs[0])
 	if err != nil {
 		return nil, err
@@ -96,6 +98,9 @@ func (n *DistinctNode[T, K]) Step(_ context.Context, inputs []any) (any, error) 
 		}
 		out = append(out, zset.Change[T]{Row: rep, Weight: 1})
 		g.rep, g.hasRep = rep, true
+	}
+	for _, key := range dropExpired(n.state, &n.expiry) {
+		n.dirty[key] = struct{}{}
 	}
 	return out, nil
 }

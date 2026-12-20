@@ -95,6 +95,22 @@ func (node *RowNode) StateChanges() (updated, removed int64) {
 	return 0, 0
 }
 
+// StateExpired implements StateExpirer when the inner node does.
+func (node *RowNode) StateExpired() int64 {
+	if expirer, ok := node.inner.(StateExpirer); ok {
+		return expirer.StateExpired()
+	}
+	return 0
+}
+
+// LateRows implements LateCounter when the inner node does.
+func (node *RowNode) LateRows() int64 {
+	if counter, ok := node.inner.(LateCounter); ok {
+		return counter.LateRows()
+	}
+	return 0
+}
+
 // Step implements Node.
 func (n *RowNode) Step(ctx context.Context, inputs []any) (any, error) {
 	ins := make([]any, len(inputs))

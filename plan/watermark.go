@@ -1,0 +1,294 @@
+package plan
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/row"
+)
+
+// Watermark is a streaming table's watermark: WATERMARK FOR Column AS
+// Column - INTERVAL Delay. The watermark is the largest value of Column the
+// table has accepted, less Delay. A row below it, or with a NULL Column,
+// is late, and the table drops it. Operators downstream use it to drop
+// state that no later row can change. See ADR-0027.
+type Watermark struct {
+	Column string
+	Delay  time.Duration
+	Pos    Pos // where the declaration is written (zero when unknown)
+}
+
+// String returns the declaration as SQL.
+func (mark *Watermark) String() string {
+	text := "WATERMARK FOR " + quoteIdent(mark.Column) + " AS " + quoteIdent(mark.Column)
+	if mark.Delay > 0 {
+		text += " - " + Interval{Length: mark.Delay}.String()
+	}
+	return text
+}
+
+// timeFloor says that every change that can still reach a column from now
+// on has a value at or above a bound that follows one or more watermarks:
+// the least of the bounds of its parts. A column without one (nil) has no
+// bound.
+type timeFloor struct {
+	parts []floorPart
+}
+
+// floorPart is the bound one watermark gives a column.
+type floorPart struct {
+	table  string // the table that declares the watermark
+	column string // its column, such as "clicks.event_time", for messages
+	// lowest maps the watermark, in microseconds, to the smallest value
+	// the column can still take.
+	lowest func(watermark int64) row.Value
+}
+
+// source names the watermarks of a floor, for messages.
+func (floor *timeFloor) source() string {
+	var names []string
+	for _, part := range floor.parts {
+		if !slices.Contains(names, part.column) {
+			names = append(names, part.column)
+		}
+	}
+	return strings.Join(names, " and ")
+}
+
+// through returns the floor of a monotonic function of a column with this
+// floor: each part's bound goes through the same function.
+func (floor *timeFloor) through(apply func(row.Value) row.Value) *timeFloor {
+	out := &timeFloor{}
+	for _, part := range floor.parts {
+		lowest := part.lowest
+		out.parts = append(out.parts, floorPart{table: part.table, column: part.column,
+			lowest: func(watermark int64) row.Value { return apply(lowest(watermark)) }})
+	}
+	return out
+}
+
+// lowerOf is the floor of a column that takes values from either of two
+// columns: the least of both.
+func lowerOf(first, second *timeFloor) *timeFloor {
+	if first == nil || second == nil {
+		return nil
+	}
+	return &timeFloor{parts: append(slices.Clone(first.parts), second.parts...)}
+}
+
+// floorOf returns the floor of a bound expression over r: the floor of a
+// column, or of a monotonic function of one floored column, such as
+// date_trunc('hour', ts), to_date(ts), CAST(ts AS DATE) or ts - INTERVAL
+// '5' MINUTE. Anything else has none.
+func floorOf(expr Expr, bound bexpr, input rel) *timeFloor {
+	if bound.konst {
+		return nil
+	}
+	if bound.col >= 0 {
+		return input.cols[bound.col].floor
+	}
+	if !monotonic(expr) {
+		return nil
+	}
+	columns := exprCols(expr, input)
+	if len(columns) == 0 {
+		return nil
+	}
+	for _, column := range columns[1:] {
+		if column != columns[0] {
+			return nil
+		}
+	}
+	floor := input.cols[columns[0]].floor
+	if floor == nil {
+		return nil
+	}
+	position, width, eval := columns[0], input.width(), bound.eval
+	return floor.through(func(value row.Value) row.Value {
+		var builder row.Builder
+		for index := range width {
+			builder.SetNull(index)
+		}
+		builder.Set(position, value)
+		return eval(builder.Row())
+	})
+}
+
+// monotonic reports whether expr never gives a smaller value for a larger
+// time: a column, or one of the time functions that only round down or
+// shift, applied to such an expression.
+func monotonic(expr Expr) bool {
+	switch expr := expr.(type) {
+	case Col, *Col:
+		return true
+	case Cast:
+		return (expr.To == row.KindDate || expr.To == row.KindTimestamp) && monotonic(expr.X)
+	case Call:
+		switch strings.ToLower(expr.Name) {
+		case "date_trunc":
+			_, constant := expr.Args[0].(Lit)
+			return len(expr.Args) == 2 && constant && monotonic(expr.Args[1])
+		case "to_date", "to_timestamp":
+			return len(expr.Args) == 1 && monotonic(expr.Args[0])
+		}
+	case Binary:
+		if _, shifted := interval(expr.R); shifted && (expr.Op == OpAdd || expr.Op == OpSub) {
+			return monotonic(expr.L)
+		}
+		if _, shifted := interval(expr.L); shifted && expr.Op == OpAdd {
+			return monotonic(expr.R)
+		}
+	}
+	return false
+}
+
+// clearFloors returns cols without floors, for an operator whose output
+// can change rows that no watermark bounds.
+func clearFloors(cols []relCol) []relCol {
+	out := slices.Clone(cols)
+	for index := range out {
+		out[index].floor = nil
+	}
+	return out
+}
+
+// watermark returns the watermark of a table in the graph being built.
+func (build *gctx) watermark(table string) *dataflow.Watermark {
+	if build.marks == nil {
+		build.marks = map[string]*dataflow.Watermark{}
+	}
+	mark := build.marks[table]
+	if mark == nil {
+		mark = &dataflow.Watermark{}
+		build.marks[table] = mark
+	}
+	return mark
+}
+
+// in returns a function that gives the floor's bound in the graph being
+// built, and false while one of its watermarks has none.
+func (floor *timeFloor) in(build *gctx) func() (row.Value, bool) {
+	marks := make([]*dataflow.Watermark, len(floor.parts))
+	for index, part := range floor.parts {
+		marks[index] = build.watermark(part.table)
+	}
+	parts := floor.parts
+	return func() (row.Value, bool) {
+		var lowest row.Value
+		for index, mark := range marks {
+			micros, known := mark.Load()
+			if !known {
+				return row.Value{}, false
+			}
+			value := parts[index].lowest(micros)
+			if value.IsNull() {
+				return row.Value{}, false
+			}
+			if index == 0 || row.Compare(value, lowest) < 0 {
+				lowest = value
+			}
+		}
+		return lowest, true
+	}
+}
+
+// entryBound is one way an entry of an operator's state can be passed by
+// a watermark: the value it reads from the entry is below the floor.
+type entryBound struct {
+	value func(row.Row) row.Value
+	floor *timeFloor
+	// nullPassed says that an entry whose value is NULL is passed too: a
+	// join row with a NULL key or time matches nothing.
+	nullPassed bool
+}
+
+// expiryTest returns the test a dataflow node asks at the end of each
+// epoch: nil while no bound has moved since the last ask, else a test that
+// is true for an entry that some bound has passed. It must be called once
+// per graph.
+func expiryTest(build *gctx, bounds []entryBound) func() func(row.Row) bool {
+	if len(bounds) == 0 {
+		return nil
+	}
+	nows := make([]func() (row.Value, bool), len(bounds))
+	for index, bound := range bounds {
+		nows[index] = bound.floor.in(build)
+	}
+	var last []row.Value
+	return func() func(row.Row) bool {
+		current := make([]row.Value, len(bounds))
+		for index, now := range nows {
+			if value, known := now(); known {
+				current[index] = value
+			}
+		}
+		if slices.Equal(current, last) {
+			return nil
+		}
+		last = current
+		return func(entry row.Row) bool {
+			for index, bound := range bounds {
+				limit := current[index]
+				if limit.IsNull() {
+					continue
+				}
+				value := bound.value(entry)
+				if value.IsNull() {
+					if bound.nullPassed {
+						return true
+					}
+					continue
+				}
+				if row.Compare(value, limit) < 0 {
+					return true
+				}
+			}
+			return false
+		}
+	}
+}
+
+// watermarkOp is the node of a streaming table's watermark, between its
+// query and the table: it drops late rows and keeps the watermark. The
+// watermark column of its output gets the table's floor.
+func (comp *compiler) watermarkOp(table *Table, input *op) (*op, error) {
+	mark := table.Watermark
+	if table.Kind != StreamingTable {
+		return nil, bindErr("WATERMARK needs a streaming table, and %s is a %s: a watermark bounds an append-only input", quoteIdent(table.Name), table.Kind)
+	}
+	if mark.Delay < 0 {
+		return nil, bindErr("%s: the delay is negative", mark)
+	}
+	position, err := input.rel.lookup(Col{Name: mark.Column})
+	if err != nil {
+		return nil, at(prefixed("WATERMARK", err), mark.Pos)
+	}
+	if kind := input.rel.cols[position].kind; kind != row.KindTimestamp && kind != row.KindDate {
+		return nil, at(bindErr("WATERMARK FOR %s: the column is %s, want TIMESTAMP or DATE", quoteIdent(mark.Column), sqlType(kind)), mark.Pos)
+	}
+	out := &op{rel: input.rel, schema: input.schema, inputs: []*op{input}}
+	out.rel.cols = slices.Clone(input.rel.cols)
+	out.rel.cols[position].floor = &timeFloor{parts: []floorPart{{table: table.Name, column: table.Name + "." + mark.Column,
+		lowest: func(watermark int64) row.Value { return row.TimestampMicros(watermark) }}}}
+	detail := mark.String()
+	out.explain = newExplain("watermark", detail, input.schema, input)
+	out.needIn = func(need []bool) [][]bool { return [][]bool{needWith(need, []int{position})} }
+	name, delay := table.Name, int64(mark.Delay/time.Microsecond)
+	out.add = func(build *gctx, ids []dataflow.NodeID) dataflow.NodeID {
+		timeOf := func(input row.Row) (int64, bool) {
+			value := input.Get(position)
+			switch value.Kind() {
+			case row.KindTimestamp:
+				return value.Micros(), true
+			case row.KindDate:
+				return value.Time().UnixMicro(), true
+			}
+			return 0, false
+		}
+		node := dataflow.NewWatermark(ids[0], build.watermark(name), timeOf, delay)
+		return build.node(out.explain, rowNode(node, out.inputs, passThrough, detail))
+	}
+	return out, nil
+}

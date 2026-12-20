@@ -20,6 +20,9 @@ type relCol struct {
 	name    string
 	kind    row.Kind
 	decimal decimalType // for a decimal column
+	// floor, when it is set, bounds the values of the changes that can
+	// still reach the column: see timeFloor.
+	floor *timeFloor
 }
 
 // rel is the bound output of a node.

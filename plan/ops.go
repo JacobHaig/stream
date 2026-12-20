@@ -54,6 +54,9 @@ type gctx struct {
 	sources map[string]dataflow.NodeID
 	tables  map[string]dataflow.NodeID
 	record  bool // set Explain.NodeID (first build only)
+	// marks are the watermarks of the tables that declare one, in this
+	// graph; see watermark.
+	marks map[string]*dataflow.Watermark
 }
 
 func (g *gctx) node(e *Explain, n dataflow.Node) dataflow.NodeID {
@@ -397,6 +400,10 @@ func unionOp(ins []*op) (*op, error) {
 	}
 	for j := range cols {
 		cols[j].table = ""
+		// A column is bounded only where every input bounds it.
+		for _, input := range ins[1:] {
+			cols[j].floor = lowerOf(cols[j].floor, input.rel.cols[j].floor)
+		}
 	}
 	o := &op{rel: rel{cols: cols, retracts: retracts}, inputs: ins}
 	for _, in := range ins {
@@ -471,6 +478,9 @@ func distinctOp(in *op) *op {
 	o.explain = newExplain("distinct", "", in.schema, in)
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
 		d := dataflow.NewDistinct(ids[0], func(r row.Row) row.Row { return r })
+		if test := expiryTest(g, keyBounds(in.rel.cols)); test != nil {
+			d.ExpireWith(test)
+		}
 		return g.node(o.explain, rowNode(d, o.inputs, passThrough, ""))
 	}
 	return o

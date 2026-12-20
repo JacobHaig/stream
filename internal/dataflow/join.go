@@ -44,6 +44,7 @@ type JoinNode[L, R, K, O comparable] struct {
 	log       joinLog[K, L, R]              // changes integrated since the last snapshot
 	forks     *forks[JoinFuncs[L, R, K, O]] // nil: probes run on one goroutine
 	counts    stateCount                    // what the last Step did to the two indexes
+	expiry    joinExpiry[L, R]
 }
 
 // JoinFuncs are the row functions of a join: the keys, and the output rows
@@ -259,8 +260,11 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 	if err != nil {
 		return nil, err
 	}
+	n.expiry.dropped = 0
 	if n.match != nil {
-		return n.stepResidual(dl, dr), nil
+		out := n.stepResidual(dl, dr)
+		n.dropExpired()
+		return out, nil
 	}
 	var out zset.Batch[O]
 	emit := func(o O, w int64) {
@@ -352,6 +356,7 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 			}
 		}
 	}
+	n.dropExpired()
 	return out, nil
 }
 

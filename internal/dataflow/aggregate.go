@@ -50,10 +50,13 @@ type GroupNode[T any, K comparable, A, R any, O comparable] struct {
 	// groups it leaves without a result are in unsettled.
 	partial   bool
 	unsettled []K
+	expiry    expiry[K]
 }
 
-// stepsInParts is implemented by the nodes that gather and whose Step can
-// fail on a value the epoch only passes through.
+// stepsInParts is implemented by the nodes that must know the last Step of
+// an epoch: those that gather and whose Step can fail on a value the epoch
+// only passes through, and a watermark, which moves only when the epoch is
+// over.
 type stepsInParts interface {
 	// setPartial says whether the next Step is followed by another one in
 	// the same epoch.
@@ -102,6 +105,7 @@ func (group *GroupNode[T, K, A, R, O]) StateChanges() (updated, removed int64) {
 // Step implements Node.
 func (n *GroupNode[T, K, A, R, O]) Step(_ context.Context, inputs []any) (any, error) {
 	n.counts.begin()
+	n.expiry.dropped = 0
 	in, err := batchOf[T](inputs[0])
 	if err != nil {
 		return nil, err
@@ -168,6 +172,9 @@ func (n *GroupNode[T, K, A, R, O]) Step(_ context.Context, inputs []any) (any, e
 		}
 		out = append(out, zset.Change[O]{Row: o, Weight: 1})
 		st.out, st.hasOut = o, true
+	}
+	if !n.partial {
+		n.dirty.add(dropExpired(n.state, &n.expiry))
 	}
 	return out, nil
 }

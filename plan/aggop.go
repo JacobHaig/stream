@@ -53,7 +53,7 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 		if err != nil {
 			return nil, err
 		}
-		c := relCol{name: outName(it), kind: b.kind, decimal: b.decimal}
+		c := relCol{name: outName(it), kind: b.kind, decimal: b.decimal, floor: floorOf(it.Expr, b, in.rel)}
 		if b.col >= 0 {
 			c.table = in.rel.cols[b.col].table
 		}
@@ -135,6 +135,9 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 		}
 		n := dataflow.NewGroup(ids[0], keyFunc(keys), agg, out)
 		n.SharedKeys()
+		if test := expiryTest(g, keyBounds(cols[:nk])); test != nil {
+			n.ExpireWith(test)
+		}
 		return g.node(o.explain, rowNode(n, o.inputs, fixed(o.schema), detail))
 	}
 	return o, nil
@@ -184,4 +187,17 @@ func bindAgg(a Agg, r rel) (aggSpec, error) {
 	result := aggType(a.Func, sp.argument)
 	sp.kind, sp.decimal = result.kind, result.decimal
 	return sp, nil
+}
+
+// keyBounds returns the bounds of the floored columns of a key: an entry
+// is passed when any of them is below its floor, as every change that can
+// still come has all of them at or above theirs.
+func keyBounds(keys []relCol) []entryBound {
+	var bounds []entryBound
+	for index, key := range keys {
+		if key.floor != nil {
+			bounds = append(bounds, entryBound{value: func(entry row.Row) row.Value { return entry.Get(index) }, floor: key.floor})
+		}
+	}
+	return bounds
 }

@@ -378,6 +378,9 @@ type Table struct {
 	// needs from its inputs. A table without one is checked no differently
 	// than it was before contracts existed.
 	Contract *Contract
+	// Watermark, on a streaming table, drops late rows and bounds the
+	// state of the operators downstream. nil declares none.
+	Watermark *Watermark
 }
 
 // Pipeline is a set of table definitions. Tables may read each other by

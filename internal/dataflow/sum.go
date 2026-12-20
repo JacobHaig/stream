@@ -36,6 +36,8 @@ func SumResults(runs ...*Result) *Result {
 			sum.stats[i].Duration += r.stats[i].Duration
 			sum.stats[i].State.Updated += r.stats[i].State.Updated
 			sum.stats[i].State.Removed += r.stats[i].State.Removed
+			sum.stats[i].State.Expired += r.stats[i].State.Expired
+			sum.stats[i].Late += r.stats[i].Late
 			// Rows is a level, not a total: the last run to hold the node
 			// has the live number. Runs that did not hold it report 0, so
 			// take the last non-zero one and keep 0 only if none ran.

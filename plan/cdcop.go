@@ -82,6 +82,7 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 	for i, p := range pos {
 		cols[i] = q.rel.cols[p]
 		cols[i].table = ""
+		cols[i].floor = nil // a key's old row can change at any time
 		identity = identity && p == i
 	}
 	history := t.Kind == AutoCDCHistory

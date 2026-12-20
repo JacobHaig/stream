@@ -61,6 +61,9 @@ type joinPlan struct {
 	// becomes column i, the right side's columns counting from lw. The
 	// joined row is then never built.
 	pick []int
+	// leftBounds and rightBounds say when a row of each side can no longer
+	// match: see joinbound.go. An inner join only.
+	leftBounds, rightBounds []entryBound
 }
 
 // joinOp compiles j. above holds the conjuncts of a WHERE directly over the
@@ -142,6 +145,13 @@ func (c *compiler) joinOp(j Join, above []Expr) (*op, error) {
 			return nil, bindErr("ON %s: the condition is %s, want boolean", And(jp.resid...), sqlType(b.kind))
 		}
 		jp.residB = &b
+	}
+	if jp.kind == InnerJoin && !jp.lookup {
+		for _, condition := range append(conjuncts(j.On), rest...) {
+			for _, fact := range timeFacts(condition) {
+				jp.addBound(fact[0], fact[1])
+			}
+		}
 	}
 	o := jp.op(out)
 	if len(rest) > 0 {
@@ -248,6 +258,8 @@ func (jp *joinPlan) op(out rel) *op {
 	o := &op{rel: out, inputs: []*op{jp.l, jp.r}}
 	switch {
 	case semi:
+		// A match that arrives or leaves changes old left rows.
+		o.rel.cols = clearFloors(out.cols)
 		o.rel.live = jp.l.rel.live
 		switch {
 		case jp.kind == AntiJoin:
@@ -260,6 +272,7 @@ func (jp *joinPlan) op(out rel) *op {
 		o.schema = jp.l.schema
 	default:
 		o.rel.live = false
+		o.rel.cols = jp.joinFloors(out.cols)
 		switch {
 		case jp.lookup:
 			o.rel.retracts = jp.l.rel.retracts
@@ -325,7 +338,7 @@ func (jp *joinPlan) op(out rel) *op {
 		return true
 	}
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
-		n, after := jp.node(ids[0], ids[1])
+		n, after := jp.node(ids[0], ids[1], jp.expiry(g))
 		if after == nil {
 			return g.node(o.explain, rowNode(n, o.inputs, fixedOrPass(semi, o.schema), detail))
 		}
@@ -382,7 +395,7 @@ func fixedOrPass(semi bool, s *row.Schema) func([]*row.Schema) *row.Schema {
 
 // node returns the dataflow join node over the (possibly narrowed) inputs,
 // and for a lookup join with a residual, the filter to run after it.
-func (jp *joinPlan) node(li, ri dataflow.NodeID) (dataflow.Node, func(row.Row) bool) {
+func (jp *joinPlan) node(li, ri dataflow.NodeID, expire func() (func(row.Row) bool, func(row.Row) bool)) (dataflow.Node, func(row.Row) bool) {
 	lw, rw := jp.lw, jp.rw
 	tl, tr := truncator(lw), truncator(rw)
 	lk, rk := nullKeyFunc(jp.lkeys, 1), nullKeyFunc(jp.rkeys, 2)
@@ -439,6 +452,9 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID) (dataflow.Node, func(row.Row) b
 	mode := map[JoinKind]dataflow.JoinMode{InnerJoin: dataflow.InnerJoin, LeftJoin: dataflow.LeftJoin, FullJoin: dataflow.FullJoin}[jp.kind]
 	n := dataflow.NewJoin(mode, li, ri, lk, rk, pair, leftOnly, rightOnly)
 	n.SharedKeys()
+	if expire != nil {
+		n.ExpireWith(expire)
+	}
 	if resid != nil {
 		n.WithMatch(match)
 	}
