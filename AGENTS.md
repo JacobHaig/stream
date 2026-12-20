@@ -57,6 +57,12 @@ the owner works; "the handoff" below means that one. Then read the
   `git config core.hooksPath .githooks`).
 - Capture `scripts/check.sh`'s own exit code (`bash scripts/check.sh > /tmp/check.log
   2>&1; echo $?`): piping it through `tail` or `grep` hides a failure.
+- Dashboard test pages (`server/internal/ui/tests/*.html`): run them with
+  `go run ./internal/tools/uipages` (all) or `go run ./internal/tools/uipages
+  deploy canvas` (some). It needs a headless Chromium in `STREAM_CHROMIUM`;
+  `check.sh` finds the Playwright one itself and also runs the editor
+  walkthroughs (`go test ./e2e -run 'Browser$'`, which need `node`). A page
+  writes `PASS` or `FAIL <why>` into its `#result`.
 - Benchmarks: `go run ./bench/cmd/report` (1M rows; `-size small` for a quick
   run). Compare two commits with `bench/ab.py` (see the handoff, §6).
 
