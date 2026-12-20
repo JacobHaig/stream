@@ -47,6 +47,9 @@ const (
 	SourceExpectation = "expectation"
 	SourceGate        = "gate"
 	SourceFreshness   = "freshness"
+	// SourcePipeline is a freshness bound of the pipeline's own block in
+	// stream.yaml, for a table that declares none of its own.
+	SourcePipeline = "pipeline"
 )
 
 // Rule is one declared rule, under the dimension it measures.
@@ -54,8 +57,9 @@ type Rule struct {
 	// Name is the expectation or gate name; empty for a contract or
 	// freshness rule.
 	Name string `json:"name,omitempty"`
-	// Source is where the rule is declared: contract, expectation, gate or
-	// freshness (a freshness.* table property).
+	// Source is where the rule is declared: contract, expectation, gate,
+	// freshness (a freshness.* table property) or pipeline (the
+	// pipeline's freshness block).
 	Source string `json:"source"`
 	// Text is the rule, such as "customer IS NOT NULL".
 	Text string `json:"rule"`

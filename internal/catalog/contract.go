@@ -2,7 +2,9 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/uhstray-io/stream/lineage"
@@ -135,6 +137,35 @@ func (store *Store) ReadContracts(ctx context.Context, table lineage.Ref) (Contr
 		return ContractHistory{}, false, fmt.Errorf("catalog: read the contract versions of %s: %w", table, err)
 	}
 	return history, found, nil
+}
+
+// ContractTables returns the names of the tables of a schema (a pipeline)
+// that have a contract history, in name order. A lake that does not exist
+// yet has none.
+func (store *Store) ContractTables(ctx context.Context, schema string) ([]string, error) {
+	if !ValidName(schema) {
+		return nil, fmt.Errorf("catalog: %q cannot name a schema", schema)
+	}
+	bucket, err := store.bucket(ctx, storage.OpenReadOnly)
+	if errors.Is(err, storage.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	prefix := Dir + "/_contracts/" + schema + "/"
+	var names []string
+	for object, err := range bucket.List(ctx, prefix) {
+		if errors.Is(err, storage.ErrNotExist) {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("catalog: list the contracts of %s: %w", schema, err)
+		}
+		name, isJSON := strings.CutSuffix(strings.TrimPrefix(object.Key, prefix), ".json")
+		if isJSON && ValidName(name) {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // JoinContracts sets the Contract of each version of a table to the

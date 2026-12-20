@@ -133,6 +133,8 @@ type TableDiff struct {
 	// contract version: the new contract declares a VERSION whose major
 	// number is above the old one's. An announced break does not fail.
 	Announced bool `json:"announced,omitempty"`
+	// recorded is the old contract with its version, for Refusal.
+	recorded *plan.Contract
 }
 
 // Failing reports whether the table has a breaking change that its version
@@ -222,6 +224,7 @@ func DiffTable(old, new Promise) TableDiff {
 	}
 	diff.Breaking = slices.ContainsFunc(diff.Changes, func(change Change) bool { return change.Breaking })
 	diff.Announced = diff.Breaking && Announces(old.Contract, new.Contract)
+	diff.recorded = old.Contract
 	return diff
 }
 
@@ -552,12 +555,29 @@ func allowedValues(cond plan.Expr) (column string, values []string, isList bool)
 	return target.Name, values, true
 }
 
-// condText is a rule's condition as text.
+// condText is a rule's condition as text, without the parentheses that
+// wrap a whole condition.
 func condText(cond plan.Expr) string {
 	if cond == nil {
 		return ""
 	}
-	return cond.String()
+	text := cond.String()
+	if !strings.HasPrefix(text, "(") || !strings.HasSuffix(text, ")") {
+		return text
+	}
+	depth := 0
+	for index, char := range text {
+		switch char {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 && index != len(text)-1 {
+				return text // "(a) OR (b)": the parentheses are not one pair
+			}
+		}
+	}
+	return text[1 : len(text)-1]
 }
 
 // policyText is a policy as SQL writes it after ON VIOLATION.
