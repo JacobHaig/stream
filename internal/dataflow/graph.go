@@ -261,6 +261,10 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 	outputs := res.outputs
 	defer func() {
 		if p := recover(); p != nil {
+			if cause, isRaised := Raised(p); isRaised {
+				err = fmt.Errorf("%s: %w", n.Label(), cause)
+				return
+			}
 			err = fmt.Errorf("dataflow: %s: panic: %v\n%s", n.Label(), p, debug.Stack())
 		}
 	}()

@@ -25,7 +25,7 @@ const (
 	Null      Type = iota // the type of the NULL literal; it converts to any type
 	Bool                  // BOOLEAN
 	Int                   // a 64-bit integer: TINYINT, SMALLINT, INT, BIGINT
-	Float                 // a 64-bit float: FLOAT, DOUBLE
+	Float                 // a 64-bit float: DOUBLE (bare FLOAT and REAL are refused)
 	Decimal               // DECIMAL(p, s)
 	String                // STRING, VARCHAR, CHAR
 	Bytes                 // BINARY

@@ -512,7 +512,7 @@ func PlanText(e *plan.Explain) string {
 func Columns(s *row.Schema) []Column {
 	out := []Column{}
 	for _, c := range s.Columns() {
-		out = append(out, Column{Name: c.Name, Type: c.Kind.String(), Nullable: c.Nullable})
+		out = append(out, Column{Name: c.Name, Type: c.TypeName(), Nullable: c.Nullable})
 	}
 	return out
 }

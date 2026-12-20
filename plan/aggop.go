@@ -53,7 +53,7 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 		if err != nil {
 			return nil, err
 		}
-		c := relCol{name: outName(it), kind: b.kind}
+		c := relCol{name: outName(it), kind: b.kind, decimal: b.decimal}
 		if b.col >= 0 {
 			c.table = in.rel.cols[b.col].table
 		}
@@ -75,7 +75,7 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 		if name == "" {
 			name = ag.call()
 		}
-		cols = append(cols, relCol{name: name, kind: sp.kind})
+		cols = append(cols, relCol{name: name, kind: sp.kind, decimal: sp.decimal})
 		specs = append(specs, sp)
 		from = append(from, aggFrom(ag, in.rel, 0))
 		for _, x := range ag.Args {
@@ -163,7 +163,7 @@ func bindAgg(a Agg, r rel) (aggSpec, error) {
 			return sp, err
 		}
 		if i == 0 {
-			k = b.kind
+			k, sp.argument = b.kind, b.typ()
 		}
 		sp.args = append(sp.args, b.eval)
 	}
@@ -181,6 +181,7 @@ func bindAgg(a Agg, r rel) (aggSpec, error) {
 			return sp, bindErr("%s: DISTINCT is not valid for count_if", call)
 		}
 	}
-	sp.kind = aggKind(a.Func, k)
+	result := aggType(a.Func, sp.argument)
+	sp.kind, sp.decimal = result.kind, result.decimal
 	return sp, nil
 }

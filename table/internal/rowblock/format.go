@@ -119,7 +119,7 @@ func kindPayload(kind row.Kind) payloadKind {
 		return payloadInt
 	case row.KindFloat:
 		return payloadFloat
-	case row.KindString, row.KindBytes:
+	case row.KindString, row.KindBytes, row.KindDecimal:
 		return payloadText
 	}
 	return payloadNone

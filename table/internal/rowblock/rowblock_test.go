@@ -37,6 +37,32 @@ func roundTrip(t *testing.T, changes zset.Batch[row.Row]) zset.Batch[row.Row] {
 	return back
 }
 
+// TestRoundTripDecimals: a column of decimals, with NULLs, repeats and
+// numbers beyond an int64, reads back as written in every mode.
+func TestRoundTripDecimals(t *testing.T) {
+	random := rand.New(rand.NewPCG(7, 8))
+	var changes zset.Batch[row.Row]
+	for index := range 3000 {
+		var value row.Value
+		switch random.IntN(4) {
+		case 0:
+		case 1:
+			value = row.Decimal(0, uint64(random.IntN(5)), 2) // repeats: a dictionary
+		case 2:
+			value = row.Decimal(int64(random.IntN(1000))-500, random.Uint64(), 4)
+		default:
+			value = row.Decimal(0, random.Uint64()>>1, 2)
+		}
+		changes = append(changes, zset.Change[row.Row]{Row: row.Make(row.Int(int64(index)), value), Weight: 1})
+	}
+	roundTrip(t, changes)
+	// One kind and no NULLs, and mixed with other kinds.
+	uniform := zset.Batch[row.Row]{{Row: row.Make(row.Decimal(0, 1, 0)), Weight: 1}, {Row: row.Make(row.Decimal(0, 2, 0)), Weight: -1}}
+	roundTrip(t, uniform)
+	mixed := zset.Batch[row.Row]{{Row: row.Make(row.Decimal(0, 1, 0)), Weight: 1}, {Row: row.Make(row.Int(2)), Weight: 1}, {Row: row.Make(row.String("x")), Weight: 1}}
+	roundTrip(t, mixed)
+}
+
 func TestRoundTripKinds(t *testing.T) {
 	builder := &row.Builder{}
 	values := []row.Value{
@@ -46,6 +72,7 @@ func TestRoundTripKinds(t *testing.T) {
 		row.String(""), row.String("hello"), row.String("\x00\xff not utf8"),
 		row.Bytes(nil), row.Bytes([]byte{0, 1, 2}),
 		row.TimestampMicros(math.MinInt64), row.TimestampMicros(0), row.Date(-19000), row.Date(0),
+		row.Decimal(0, 1250, 2), row.Decimal(-1, math.MaxUint64, 0), row.Decimal(0, 1<<63, 10), row.Decimal(-5, 7, 38),
 	}
 	var changes zset.Batch[row.Row]
 	for index, value := range values {

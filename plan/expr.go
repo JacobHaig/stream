@@ -60,6 +60,9 @@ type Call struct {
 type Cast struct {
 	X  Expr
 	To row.Kind
+	// Precision and Scale make a cast to row.KindDecimal one to
+	// DECIMAL(Precision, Scale). They are 0 for the other kinds.
+	Precision, Scale int
 }
 
 // When is one WHEN cond THEN result branch of a Case.

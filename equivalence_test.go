@@ -90,6 +90,7 @@ func TestGoAndSQLExpressionsMatch(t *testing.T) {
 		{"like", src.Where(col("page").Like("/p/%")), "SELECT * FROM t WHERE page LIKE '/p/%'"},
 		{"arith", src.Select(col("a").Add(1).Mul(col("b")).As("c")), "SELECT (a + 1) * b AS c FROM t"},
 		{"cast", src.Select(col("a").Cast(stream.Float).As("a")), "SELECT CAST(a AS DOUBLE) AS a FROM t"},
+		{"cast decimal", src.Select(col("a").CastDecimal(10, 2).As("a")), "SELECT CAST(a AS DECIMAL(10, 2)) AS a FROM t"},
 		{"function", src.Select(stream.F("lower", col("page")).As("page"), "day"), "SELECT lower(page) AS page, day FROM t"},
 		{"select expr", src.SelectExpr("lower(page) AS page", "day"), "SELECT lower(page) AS page, day FROM t"},
 		{"case", src.Select(stream.When(col("a").Gt(0), "pos").Else("neg").As("s")), "SELECT CASE WHEN a > 0 THEN 'pos' ELSE 'neg' END AS s FROM t"},

@@ -161,11 +161,12 @@ func policy(v ast.Violation) plan.Policy {
 func (b *binder) castColumns(n plan.Node, cols []*ast.ColumnDef) plan.Node {
 	p := plan.Project{Input: n}
 	for _, c := range cols {
-		k, ok := b.kind(c.Type)
+		typ, ok := b.typeOf(c.Type)
 		if !ok {
 			continue
 		}
-		p.Items = append(p.Items, plan.Item{Expr: plan.Cast{X: plan.Col{Name: c.Name.Name}, To: k}, Name: c.Name.Name})
+		cast := plan.Cast{X: plan.Col{Name: c.Name.Name}, To: typ.kind, Precision: typ.precision, Scale: typ.scale}
+		p.Items = append(p.Items, plan.Item{Expr: cast, Name: c.Name.Name})
 	}
 	return p
 }

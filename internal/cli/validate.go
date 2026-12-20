@@ -377,7 +377,7 @@ func tableOf(sp *sqlPipeline, pr *project, t *plan.Table) tableReport {
 func setSchema(tr *tableReport, s *row.Schema) {
 	tr.SchemaKnown = s.Len() > 0
 	for _, c := range s.Columns() {
-		tr.Schema = append(tr.Schema, columnReport{Name: c.Name, Type: c.Kind.String()})
+		tr.Schema = append(tr.Schema, columnReport{Name: c.Name, Type: c.TypeName()})
 	}
 }
 

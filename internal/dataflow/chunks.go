@@ -59,6 +59,9 @@ func forChunks(n, parts int, f func(part, lo, hi int)) {
 	}
 	wg.Wait()
 	if first != nil {
+		if _, isRaised := Raised(first.value); isRaised {
+			panic(first.value) // an error in the data, not a bug: see Raise
+		}
 		panic(first.String())
 	}
 }

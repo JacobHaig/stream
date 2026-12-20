@@ -1,6 +1,9 @@
 package plan
 
-import "github.com/uhstray-io/stream/row"
+import (
+	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/row"
+)
 
 // Check is one condition an operator applies to each row that reaches it,
 // with the text the user wrote for it. A data preview runs the checks of the
@@ -25,8 +28,19 @@ type Check struct {
 
 // Holds reports whether value passes the check. It follows SQL three-valued
 // logic: a condition that is NULL for a row does not hold, which is why the
-// row was kept out.
-func (check Check) Holds(value row.Row) bool { return check.holds(value) }
+// row was kept out. A condition whose arithmetic is out of range for the row
+// does not hold either.
+func (check Check) Holds(value row.Row) (holds bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if _, raised := dataflow.Raised(recovered); !raised {
+				panic(recovered)
+			}
+			holds = false
+		}
+	}()
+	return check.holds(value)
+}
 
 // Checks returns the conditions this operator applies to the rows that reach
 // it, in the order the user wrote them. It is empty for an operator that

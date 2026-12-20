@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/uhstray-io/stream/internal/decimal"
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/internal/sql/funcs"
 	"github.com/uhstray-io/stream/plan"
@@ -114,11 +115,11 @@ func (c *exprCtx) node(e ast.Expr) plan.Expr {
 		if e.Try {
 			b.fail(e.CastPos, "TRY_CAST is not supported", "use CAST")
 		}
-		k, ok := b.kind(e.Type)
+		typ, ok := b.typeOf(e.Type)
 		if !ok {
 			return null
 		}
-		return plan.Cast{X: c.expr(e.X), To: k}
+		return plan.Cast{X: c.expr(e.X), To: typ.kind, Precision: typ.precision, Scale: typ.scale}
 	case *ast.FuncCall:
 		return c.call(e)
 	case *ast.NamedArg:
@@ -157,6 +158,10 @@ func negate(e plan.Expr) plan.Expr {
 		return plan.Lit{Value: row.Int(-l.Value.Int())}
 	case row.KindFloat:
 		return plan.Lit{Value: row.Float(-l.Value.Float())}
+	case row.KindDecimal:
+		high, low, scale := l.Value.Decimal()
+		negated := decimal.Int128{High: high, Low: low}.Neg()
+		return plan.Lit{Value: row.Decimal(negated.High, negated.Low, scale)}
 	}
 	return plan.Unary{Op: plan.OpNeg, X: e}
 }
@@ -180,11 +185,31 @@ func literalValue(l *ast.Literal) (row.Value, error) {
 	case ast.LitInt:
 		s := strings.TrimRight(l.Value, "LSY")
 		n, err := strconv.ParseInt(s, 10, 64)
-		if err != nil {
-			return row.Value{}, fmt.Errorf("integer %s is out of range", l.Value)
+		if err == nil {
+			return row.Int(n), nil
 		}
-		return row.Int(n), nil
-	case ast.LitDecimal, ast.LitFloat:
+		// A whole number beyond BIGINT is a DECIMAL, as in Spark.
+		if value, err := row.ParseDecimal(s, row.MaxDecimalPrecision, 0); err == nil && s == l.Value {
+			return value, nil
+		}
+		return row.Value{}, fmt.Errorf("integer %s is out of range", l.Value)
+	case ast.LitDecimal:
+		// 12.50 is DECIMAL(4, 2): the digits as written. One of more than
+		// 38 digits is a DOUBLE, as in Spark.
+		text := strings.TrimSuffix(l.Value, "BD")
+		whole, scale, err := decimal.Parse(text)
+		if err != nil {
+			return row.Value{}, fmt.Errorf("bad number %s", l.Value)
+		}
+		if number, fits := decimal.Round(whole, scale, scale, row.MaxDecimalPrecision); fits && scale <= row.MaxDecimalPrecision {
+			return row.Decimal(number.High, number.Low, scale), nil
+		}
+		f, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			return row.Value{}, fmt.Errorf("bad number %s", l.Value)
+		}
+		return row.Float(f), nil
+	case ast.LitFloat:
 		s := strings.TrimSuffix(l.Value, "BD")
 		s = strings.TrimRight(s, "DF")
 		f, err := strconv.ParseFloat(s, 64)
@@ -211,12 +236,15 @@ func literalValue(l *ast.Literal) (row.Value, error) {
 }
 
 // KindOf returns the row kind for a SQL type name such as BIGINT or STRING.
+// FLOAT is not one: its size differs between dialects (see typeOf).
 func KindOf(name string) (row.Kind, bool) {
 	switch strings.ToUpper(name) {
 	case "TINYINT", "SMALLINT", "INT", "BIGINT":
 		return row.KindInt, true
-	case "FLOAT", "DOUBLE", "DECIMAL":
+	case "DOUBLE":
 		return row.KindFloat, true
+	case "DECIMAL":
+		return row.KindDecimal, true
 	case "STRING", "VARCHAR", "CHAR":
 		return row.KindString, true
 	case "BINARY":
@@ -231,12 +259,32 @@ func KindOf(name string) (row.Kind, bool) {
 	return 0, false
 }
 
-func (b *binder) kind(t *ast.DataType) (row.Kind, bool) {
+// sqlType is a type a SQL statement names: a kind, and for DECIMAL its
+// precision and scale.
+type sqlType struct {
+	kind             row.Kind
+	precision, scale int
+}
+
+// typeOf returns the type a SQL type names. It refuses FLOAT and REAL:
+// Spark reads them as a 4-byte float and other dialects as 8 bytes, and
+// reading one as a DOUBLE would quietly change a ported pipeline's numbers.
+func (b *binder) typeOf(t *ast.DataType) (sqlType, bool) {
+	if t.Name == "FLOAT" {
+		b.fail(t.Pos(), "type FLOAT (or REAL) is not supported: Spark reads it as a 4-byte float and other SQL dialects as 8 bytes",
+			"write DOUBLE for an 8-byte float, or DECIMAL(p, s) for exact numbers")
+		return sqlType{}, false
+	}
 	k, ok := KindOf(t.Name)
 	if !ok {
-		b.fail(t.Pos(), "type "+t.Name+" is not supported", "use BIGINT, DOUBLE, STRING, BOOLEAN, BINARY, DATE or TIMESTAMP")
+		b.fail(t.Pos(), "type "+t.Name+" is not supported", "use BIGINT, DOUBLE, DECIMAL(p, s), STRING, BOOLEAN, BINARY, DATE or TIMESTAMP")
+		return sqlType{}, false
 	}
-	return k, ok
+	typ := sqlType{kind: k}
+	if k == row.KindDecimal {
+		typ.precision, typ.scale = t.Params[0], t.Params[1]
+	}
+	return typ, true
 }
 
 // call binds a function call.

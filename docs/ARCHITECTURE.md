@@ -134,6 +134,14 @@ integers that does not fit `BIGINT` at the end of an epoch fails that epoch.
 The error names the group and the total. State that an older build saved for
 these two aggregates is refused and needs a full refresh.
 
+`DECIMAL(p, s)` is exact (ADR-0026). A value is a 128-bit integer of units
+of 10^-s; the column's schema holds the precision and scale, so a row holds
+only the number. Arithmetic follows the Spark type rules and cuts results to
+38 digits. `SUM` and `AVG` of a decimal keep an exact total in a newer state
+format that an older build refuses. Every overflow, of a decimal or of a
+`BIGINT` expression, fails the run with an error that wraps
+`dataflow.ErrOverflow`. The runner does not retry it.
+
 Each table stores a definition fingerprint and its schema. At each start the
 engine compares them with the code (ADR-0008) and gives each table a
 decision: `new`, `unchanged`, `schema_grew` (no work), `recompute` (evaluate

@@ -235,7 +235,7 @@ func showRows(ctx context.Context, env *Env, name, loc string, o *showOptions) e
 func columnsOf(s *row.Schema) []columnReport {
 	out := []columnReport{}
 	for _, c := range s.Columns() {
-		out = append(out, columnReport{Name: c.Name, Type: c.Kind.String()})
+		out = append(out, columnReport{Name: c.Name, Type: c.TypeName()})
 	}
 	return out
 }
@@ -262,7 +262,7 @@ func showSchema(ctx context.Context, env *Env, name, loc string, version int64, 
 	fmt.Fprintf(env.Stdout, "%s  %s\n\n", env.style(ansiBold, name), env.style(ansiDim, fmt.Sprintf("schema version %d, table version %d", sv, version)))
 	g := &grid{header: []string{"#", "column", "type"}, right: []bool{true}}
 	for i, c := range cur.Columns() {
-		g.add(fmt.Sprint(i+1), c.Name, c.Kind.String())
+		g.add(fmt.Sprint(i+1), c.Name, c.TypeName())
 	}
 	g.write(env.Stdout, env, "")
 	return nil

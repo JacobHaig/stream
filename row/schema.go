@@ -19,9 +19,30 @@ type Column struct {
 	Name string `json:"name"`
 	// Kind is the column type. A column of KindNull has seen only NULLs.
 	Kind Kind `json:"type"`
+	// Precision and Scale make a KindDecimal column DECIMAL(Precision,
+	// Scale): 1 <= Precision <= MaxDecimalPrecision and 0 <= Scale <=
+	// Precision. Every value of the column has this scale. Both are 0 for
+	// the other kinds.
+	Precision int `json:"precision,omitzero"`
+	Scale     int `json:"scale,omitzero"`
 	// Nullable is informational: inferred columns are always nullable, and
 	// readers do not enforce it (use an expectation for NOT NULL checks).
 	Nullable bool `json:"nullable"`
+}
+
+// TypeName returns the column's type as text: the kind name, such as "int",
+// or "decimal(10,2)" for a decimal.
+func (column Column) TypeName() string {
+	if column.Kind == KindDecimal {
+		return fmt.Sprintf("decimal(%d,%d)", column.Precision, column.Scale)
+	}
+	return column.Kind.String()
+}
+
+// SameType reports whether two columns have the same type: the same kind,
+// and for decimals the same precision and scale.
+func (column Column) SameType(other Column) bool {
+	return column.Kind == other.Kind && column.Precision == other.Precision && column.Scale == other.Scale
 }
 
 // RescuedColumn is the name of the String column that holds, as a JSON
@@ -86,6 +107,10 @@ func build(cols []Column, nextID int) (*Schema, error) {
 			return nil, fmt.Errorf("row: schema: column %q has invalid ID %d", c.Name, c.ID)
 		case !c.Kind.Valid():
 			return nil, fmt.Errorf("row: schema: column %q has invalid kind %d", c.Name, c.Kind)
+		case c.Kind == KindDecimal && (c.Precision < 1 || c.Precision > MaxDecimalPrecision || c.Scale < 0 || c.Scale > c.Precision):
+			return nil, fmt.Errorf("row: schema: column %q is DECIMAL(%d, %d): the precision must be 1 to %d and the scale 0 to the precision", c.Name, c.Precision, c.Scale, MaxDecimalPrecision)
+		case c.Kind != KindDecimal && (c.Precision != 0 || c.Scale != 0):
+			return nil, fmt.Errorf("row: schema: column %q is %s and has a precision or a scale", c.Name, c.Kind)
 		case ids[c.ID]:
 			return nil, fmt.Errorf("row: schema: duplicate column ID %d", c.ID)
 		}
@@ -111,7 +136,7 @@ func fingerprint(cols []Column) string {
 		b = append(b, ' ')
 		b = strconv.AppendQuote(b, c.Name)
 		b = append(b, ' ')
-		b = append(b, c.Kind.String()...)
+		b = append(b, c.TypeName()...)
 		if !c.Nullable {
 			b = append(b, " not null"...)
 		}
@@ -202,7 +227,7 @@ func (s *Schema) String() string {
 		}
 		b.WriteString(c.Name)
 		b.WriteByte(' ')
-		b.WriteString(c.Kind.String())
+		b.WriteString(c.TypeName())
 		if !c.Nullable {
 			b.WriteString(" NOT NULL")
 		}

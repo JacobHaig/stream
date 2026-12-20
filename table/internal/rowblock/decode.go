@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"unsafe"
 
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/zset"
@@ -377,6 +378,15 @@ func (decoder *Decoder) build(body []byte, into zset.Batch[row.Row], count, colu
 			case row.KindBytes:
 				text := column.texts[index]
 				decoder.builder.SetBytes(position, body[text.start:text.start+text.length])
+			case row.KindDecimal:
+				text := column.texts[index]
+				payload := body[text.start : text.start+text.length]
+				// The builder copies the value, so it may share the body.
+				value, err := row.DecimalFromPayload(unsafe.String(unsafe.SliceData(payload), len(payload)))
+				if err != nil {
+					return into, fmt.Errorf("%w: %w", ErrFormat, err)
+				}
+				decoder.builder.Set(position, value)
 			default:
 				return into, fmt.Errorf("%w: kind %d", ErrFormat, kind)
 			}
