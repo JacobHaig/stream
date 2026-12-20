@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,11 @@ type summary struct {
 	waiting map[string]string // pipeline -> last waiting reason printed
 	failed  map[string]bool   // pipeline -> a failed epoch was printed
 	width   int               // width of the pipeline column
+	// failures are the failed epochs, for the failure view at the end.
+	failures []engine.Event
+	// gates are the tables with gates, as each update measured them, for
+	// --fail-on.
+	gates []engine.TableEvent
 }
 
 func newSummary(env *Env, verbose bool, pipelines []string) *summary {
@@ -96,6 +102,7 @@ func (s *summary) event(ev engine.Event) {
 		s.line(ev, "%s", env.style(ansiYellow, ev.Message))
 	case engine.EventEpochCommitted:
 		s.updates[ev.Pipeline]++
+		s.keepGates(ev)
 		s.update(ev)
 	case engine.EventEpochSkipped:
 		if s.verbose {
@@ -105,7 +112,11 @@ func (s *summary) event(ev engine.Event) {
 		s.line(ev, "%s epoch %d attempt %d failed, retrying: %s", env.style(ansiYellow, "retry:"), ev.Epoch, ev.Attempt, ev.Error)
 	case engine.EventEpochFailed:
 		s.failed[ev.Pipeline] = true
+		s.failures = append(s.failures, ev)
+		s.keepGates(ev)
 		s.line(ev, "%s epoch %d: %s", env.style(ansiRed, "failed:"), ev.Epoch, ev.Error)
+	case engine.EventGatePaused:
+		s.line(ev, "%s %s", env.style(ansiYellow, "paused by a gate:"), ev.Message)
 	case engine.EventBudgetWarned, engine.EventBudgetThrottled, engine.EventBudgetPaused:
 		s.line(ev, "%s %s", env.style(ansiYellow, "budget:"), budgetText(ev))
 	case engine.EventBudgetFailed:
@@ -149,6 +160,7 @@ func (s *summary) update(ev engine.Event) {
 			}
 			notes = append(notes, fmt.Sprintf("%s %s (%s)", verb, plural(x.Failed, "row", "rows"), x.Name))
 		}
+		notes = append(notes, gateNotes(t.Gates)...)
 		if t.Recomputed {
 			notes = append(notes, fmt.Sprintf("recomputed: %s, wrote only the difference", plural(int64(t.RowsComputed), "row", "rows")))
 		}
@@ -209,6 +221,45 @@ func (s *summary) final(st []engine.Status, d time.Duration) {
 			fmt.Fprintf(env.Stdout, "  %s %s\n", env.style(ansiYellow, p.Pipeline+":"), p.Waiting)
 		}
 	}
+}
+
+// keepGates keeps the gates of an event's tables, for --fail-on.
+func (s *summary) keepGates(ev engine.Event) {
+	for _, measured := range ev.Tables {
+		if len(measured.Gates) > 0 {
+			s.gates = append(s.gates, measured)
+		}
+	}
+}
+
+// failuresAndGates returns the failed epochs and the measured gates of the
+// run so far.
+func (s *summary) failuresAndGates() ([]engine.Event, []engine.TableEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.failures), slices.Clone(s.gates)
+}
+
+// gateNotes says which gates of a table reached a level, or could not be
+// measured: "gate amounts: warn, 3 of 100 failing".
+func gateNotes(gates []engine.GateEvent) []string {
+	var notes []string
+	for _, gate := range gates {
+		switch {
+		case gate.Error != "":
+			notes = append(notes, fmt.Sprintf("gate %s: not measured", gate.Name))
+		case gate.Severity != "":
+			note := fmt.Sprintf("gate %s: %s", gate.Name, gate.Severity)
+			if gate.Units > 1 {
+				note += fmt.Sprintf(", %d of %d failing", gate.Failing, gate.Units)
+			}
+			if gate.Quarantined > 0 {
+				note += fmt.Sprintf(", %s quarantined", plural(gate.Quarantined, "row", "rows"))
+			}
+			notes = append(notes, note)
+		}
+	}
+	return notes
 }
 
 // budgetText says what a limit measured and what happens next.
