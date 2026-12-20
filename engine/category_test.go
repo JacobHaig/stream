@@ -311,3 +311,36 @@ func TestPlanCategoriesOfASource(t *testing.T) {
 		}
 	}
 }
+
+// TestPlanCategoriesWithoutAStoredShape: a commit written before shapes
+// were stored cannot tell which change keeps rows, so every change counts
+// as breaking and nothing is kept.
+func TestPlanCategoriesWithoutAStoredShape(t *testing.T) {
+	lake := newLake(t)
+	lake.drop(`{"id":1,"region":"eu","amount":10}`)
+	const orders = `CREATE STREAMING TABLE orders AS SELECT * FROM STREAM read_files('{landing}', format => 'json');`
+	const totals = `CREATE MATERIALIZED VIEW totals AS SELECT region, SUM(amount) AS total FROM silver GROUP BY region;`
+	before, err := sqlPipeline(lake, orders, `CREATE MATERIALIZED VIEW silver AS SELECT id, region, amount FROM orders;`, totals).Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := map[string]tableMeta{}
+	for _, table := range before.Tables() {
+		stored[table.Name] = tableMeta{Fingerprint: table.Fingerprint, Definition: table.Definition, Schema: table.Schema}
+	}
+	after, err := sqlPipeline(lake, orders, `CREATE MATERIALIZED VIEW silver AS SELECT id, region, amount, 1 AS one FROM orders;`, totals).Compile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, plan, err := decide(&program{tables: after.Tables()}, stored, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	categories := map[string]Category{}
+	for _, change := range changes {
+		categories[change.Table] = change.Category
+	}
+	if categories["silver"] != CategoryDirectlyBreaking || categories["totals"] != CategoryIndirectlyBreaking || len(plan.Keep) > 0 {
+		t.Fatalf("categories %v, kept %v", categories, plan.Keep)
+	}
+}
