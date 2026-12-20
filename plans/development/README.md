@@ -12,6 +12,7 @@ The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-
 
 - [Editor: open the SQL people write](2026-12-19-editor-sql-coverage.md)
 - [Dashboard information architecture: an overview of jobs, and clear levels](2026-12-19-dashboard-information-architecture.md)
+- [Platform tests: Linux, real services, and a clean stop on SIGTERM](2026-12-19-platform-tests.md)
 
 ## December 18
 

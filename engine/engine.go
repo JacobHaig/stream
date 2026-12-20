@@ -46,6 +46,8 @@ type Engine struct {
 	memory atomic.Pointer[nodeMemory]
 
 	warnedDrives sync.Map // of warnedDrive: the drive warnings given so far
+
+	drain drainSignal // see Drain
 }
 
 // config holds the engine options.

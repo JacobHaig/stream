@@ -103,6 +103,8 @@ type live struct {
 
 	stop       context.Context // canceled by Stop
 	stopCancel context.CancelCauseFunc
+	cut        context.Context // canceled when Stop gives up waiting for a drain: the updates stop between steps
+	cutCancel  context.CancelCauseFunc
 	hard       context.Context // canceled when Stop gives up waiting
 	hardCancel context.CancelFunc
 	stopped    bool
@@ -171,12 +173,19 @@ func (e *Engine) RunPipeline(ctx context.Context, name string, opts RunOptions) 
 		return res, err
 	}
 	defer e.leave()
-	// The update stops when ctx is canceled or the engine is stopped.
+	// The update stops between steps when ctx is canceled or Stop cuts
+	// it. Stop drains first: the update finishes its epoch.
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	defer context.AfterFunc(l.stop, func() { cancel(context.Cause(l.stop)) })()
+	defer context.AfterFunc(l.cut, func() { cancel(context.Cause(l.cut)) })()
 
-	held, topo, err := e.updateTurns(ctx, l, name, opts.FullRefresh)
+	// An update that still waits for its turn has not started: Stop ends
+	// the wait at once.
+	turnCtx, cancelTurn := context.WithCancelCause(ctx)
+	defer cancelTurn(nil)
+	stopTurnWait := context.AfterFunc(l.stop, func() { cancelTurn(context.Cause(l.stop)) })
+	held, topo, err := e.updateTurns(turnCtx, l, name, opts.FullRefresh)
+	stopTurnWait()
 	if err != nil {
 		return e.notRun(res, err)
 	}
@@ -381,6 +390,7 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, []driveUse, error) {
 	topo := &topology{defs: defs, upstreams: upstreams, buckets: map[string]storage.Bucket{}, runners: map[string]*liveRunner{}}
 	l := &live{topo: topo, root: root, runID: newRunID(), hold: hold}
 	l.stop, l.stopCancel = context.WithCancelCause(context.Background())
+	l.cut, l.cutCancel = context.WithCancelCause(context.Background())
 	l.hard, l.hardCancel = context.WithCancel(context.Background())
 	if e.cfg.maxConcurrent > 0 {
 		l.sem = make(chan struct{}, e.cfg.maxConcurrent)
@@ -420,6 +430,7 @@ func (e *Engine) prepareLive(ctx context.Context) (*live, []driveUse, error) {
 		l.lost, l.stopped = err, true
 		e.mu.Unlock()
 		l.stopCancel(err)
+		l.cutCancel(err)
 	})
 	return l, uses, nil
 }
@@ -460,6 +471,9 @@ func (e *Engine) update(ctx context.Context, l *live, lr *liveRunner, opts RunOp
 		defer cancel()
 	}
 	err := func() error {
+		if r.draining() {
+			return ErrStopped // Stop came while this update waited for its turn
+		}
 		r.setState(StateWaiting)
 		if err := r.acquire(ctx); err != nil {
 			return err
@@ -536,13 +550,15 @@ func (e *Engine) statusOf(d *pipelineDef) Status {
 }
 
 // Stop ends the updates of an engine that runs them with RunPipeline. It
-// stops the running updates between steps, as a cancel of their context
-// does, and waits until they return: an epoch being committed finishes
-// first. If ctx ends before they return, Stop cancels the commits too
-// (which is safe: the epochs are replayed) and returns ctx's error once
-// they return. Then it releases the checkpoint lease taken by Start or
-// the first update. After Stop, Start and RunPipeline return ErrStopped.
-// Stop of an engine that never started does nothing.
+// drains the engine (see Drain): each running update finishes and commits
+// the epoch it is in, starts no other, and returns ErrStopped, so the next
+// start has nothing to replay. Stop waits until they return. If ctx ends
+// first, Stop cuts the updates short: it stops them between steps, as a
+// cancel of their context does, and cancels their commits too (which is
+// safe: the epochs are replayed), and returns ctx's error once they
+// return. Then it releases the checkpoint lease taken by Start or the
+// first update. After Stop, Start and RunPipeline return ErrStopped. Stop
+// of an engine that never started does nothing.
 func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Lock()
 	l := e.live
@@ -559,7 +575,9 @@ func (e *Engine) Stop(ctx context.Context) error {
 		idle = l.idle
 	}
 	e.mu.Unlock()
-	l.stopCancel(ErrStopped)
+	e.Drain()
+	l.stopCancel(ErrStopped) // ends the waits of Create, Replace and of updates for their turn
+	defer l.cutCancel(ErrStopped)
 	if idle == nil {
 		l.finish(ctx)
 		return nil
@@ -569,6 +587,7 @@ func (e *Engine) Stop(ctx context.Context) error {
 		l.finish(ctx)
 		return nil
 	case <-ctx.Done():
+		l.cutCancel(ErrStopped)
 		l.hardCancel()
 		<-idle
 		l.finish(ctx)

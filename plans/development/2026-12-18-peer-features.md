@@ -103,7 +103,7 @@ These map onto the [settings roadmap](2026-12-18-pipeline-settings-roadmap.md).
 | 19 | **Keyed diff of two versions**: match, changed, missing, extra and duplicate-key counts by primary key. **Done** (PR #31). | pointblank, Duckle | The data inspector; review of one-off runs |
 | 20 | **Contract diff between two files** that fails on a breaking change, and quality dimensions (completeness, uniqueness, timeliness...). | datacontract-cli | Extends stream's existing contracts to consumers |
 | 21 | **Support bundle**: one command collects logs, config, metrics and the graph, with flags to leave out the SQL and the graph, and with secrets redacted. | Feldera | Support and bug reports |
-| 22 | **Checkpoint on SIGTERM**, so a normal stop resumes with no replay. | Feldera | Restart time |
+| 22 | **Checkpoint on SIGTERM**, so a normal stop resumes with no replay. Done on `feat/platform-tests` (PR #29): `Engine.Drain` finishes the epoch in progress. | Feldera | Restart time |
 | 23 | **Failure view with the compiled SQL** and the engine error side by side. | Duckle | Debugging, especially with parameters |
 | 24 | **An agent interface** (MCP tools over the existing HTTP API). | RisingWave | Cheap; the API already exists |
 

@@ -48,3 +48,25 @@ func TestListOfSomethingThatIsNotAListingFails(t *testing.T) {
 		t.Fatalf("List of a reply that is not a listing yielded %d objects and no error: an empty folder is not the truth", objects)
 	}
 }
+
+// TestListOfAPrefixNoKeyCanHaveSendsNothing: no valid key starts with "../"
+// or "a//", so the listing is empty, and it is empty without a request.
+// MinIO answers 400 to a prefix with a ".." segment, which made an empty
+// listing an error.
+func TestListOfAPrefixNoKeyCanHaveSendsNothing(t *testing.T) {
+	bucket := oddServer(t, http.StatusBadRequest, `<?xml version="1.0"?><Error><Code>XMinioInvalidResourceName</Code></Error>`)
+	for _, prefix := range []string{"../", "a/../", "./", "/a", "a//", "a\\b", "a\x00"} {
+		for info, err := range bucket.List(t.Context(), prefix) {
+			t.Errorf("List(%q) yielded %+v, %v; want nothing", prefix, info, err)
+		}
+	}
+	for _, prefix := range []string{"a/.", "a/..b", ".hidden"} {
+		requested := false
+		for _, err := range bucket.List(t.Context(), prefix) {
+			requested = err != nil
+		}
+		if !requested {
+			t.Errorf("List(%q) sent no request, but a valid key can start with it", prefix)
+		}
+	}
+}
