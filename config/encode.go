@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,7 +15,7 @@ import (
 // format Parse reads. Secrets are written as "<redacted>", which Parse
 // rejects, so the output is for display; everything else round-trips. Pipelines found from the
 // folder layout are written as a pipelines list.
-func (c *Config) YAML() []byte {
+func (cfg *Config) YAML() []byte {
 	var b strings.Builder
 	w := func(indent int, key, value string) {
 		fmt.Fprintf(&b, "%s%s: %s\n", strings.Repeat("  ", indent), key, value)
@@ -21,47 +23,61 @@ func (c *Config) YAML() []byte {
 	section := func(key string) { fmt.Fprintf(&b, "%s:\n", key) }
 	secret := func(s Secret) string { return quote(s.String()) }
 
-	if c.Name != "" {
-		w(0, "name", quote(c.Name))
+	if cfg.Name != "" {
+		w(0, "name", quote(cfg.Name))
 	}
-	w(0, "storage", quote(c.Storage))
-	w(0, "checkpoints", quote(c.Checkpoints))
-	w(0, "memory_limit", strconv.FormatInt(c.MemoryLimit, 10))
-	if !c.S3.IsZero() {
+	w(0, "storage", quote(cfg.Storage))
+	w(0, "checkpoints", quote(cfg.Checkpoints))
+	w(0, "memory_limit", strconv.FormatInt(cfg.MemoryLimit, 10))
+	if !cfg.S3.IsZero() {
 		section("s3")
-		w(1, "endpoint", quote(c.S3.Endpoint))
-		w(1, "region", quote(c.S3.Region))
-		w(1, "path_style", strconv.FormatBool(c.S3.PathStyle))
-		w(1, "access_key_id", quote(c.S3.AccessKeyID))
-		if c.S3.SecretAccessKey != "" {
-			w(1, "secret_access_key", secret(c.S3.SecretAccessKey))
+		w(1, "endpoint", quote(cfg.S3.Endpoint))
+		w(1, "region", quote(cfg.S3.Region))
+		w(1, "path_style", strconv.FormatBool(cfg.S3.PathStyle))
+		w(1, "access_key_id", quote(cfg.S3.AccessKeyID))
+		if cfg.S3.SecretAccessKey != "" {
+			w(1, "secret_access_key", secret(cfg.S3.SecretAccessKey))
 		}
-		if c.S3.SessionToken != "" {
-			w(1, "session_token", secret(c.S3.SessionToken))
+		if cfg.S3.SessionToken != "" {
+			w(1, "session_token", secret(cfg.S3.SessionToken))
 		}
 	}
 	section("server")
-	w(1, "address", quote(c.Server.Address))
-	w(1, "dashboard", strconv.FormatBool(c.Server.Dashboard))
-	w(1, "metrics", strconv.FormatBool(c.Server.Metrics))
-	w(1, "auth_token", secret(c.Server.AuthToken))
-	w(1, "allow_unauthenticated", strconv.FormatBool(c.Server.AllowUnauthenticated))
+	w(1, "address", quote(cfg.Server.Address))
+	w(1, "dashboard", strconv.FormatBool(cfg.Server.Dashboard))
+	w(1, "metrics", strconv.FormatBool(cfg.Server.Metrics))
+	w(1, "auth_token", secret(cfg.Server.AuthToken))
+	w(1, "allow_unauthenticated", strconv.FormatBool(cfg.Server.AllowUnauthenticated))
 	section("history")
-	w(1, "max_updates", strconv.Itoa(c.History.MaxUpdates))
-	w(1, "retention", formatDuration(c.History.Retention))
+	w(1, "max_updates", strconv.Itoa(cfg.History.MaxUpdates))
+	w(1, "retention", formatDuration(cfg.History.Retention))
 	section("log")
-	w(1, "level", c.Log.Level)
-	w(1, "format", c.Log.Format)
+	w(1, "level", cfg.Log.Level)
+	w(1, "format", cfg.Log.Format)
 	section("freshness")
-	w(1, "check", formatDuration(c.Freshness.Check))
-	if c.Freshness.Webhook != "" {
-		w(1, "webhook", quote(c.Freshness.Webhook))
+	w(1, "check", formatDuration(cfg.Freshness.Check))
+	if cfg.Freshness.Webhook != "" {
+		w(1, "webhook", quote(cfg.Freshness.Webhook))
+	}
+	if len(cfg.Compute) > 0 {
+		section("compute")
+		for _, pool := range cfg.Compute {
+			fmt.Fprintf(&b, "  %s:\n", pool.Name)
+			if pool.Description != "" {
+				w(2, "description", quote(pool.Description))
+			}
+			w(2, "parallelism", strconv.Itoa(pool.Parallelism))
+			if pool.MemoryBound != 0 {
+				w(2, "memory_bound", strconv.FormatInt(pool.MemoryBound, 10))
+			}
+			w(2, "max_concurrent_updates", strconv.Itoa(pool.MaxConcurrentUpdates))
+		}
 	}
 	section("defaults")
-	writeSettings(&b, 1, c.Defaults)
-	if len(c.Pipelines) > 0 {
+	writeSettings(&b, 1, cfg.Defaults)
+	if len(cfg.Pipelines) > 0 {
 		section("pipelines")
-		for _, p := range c.Pipelines {
+		for _, p := range cfg.Pipelines {
 			fmt.Fprintf(&b, "  - name: %s\n", quote(p.Name))
 			sql := make([]string, len(p.SQL))
 			for i, s := range p.SQL {
@@ -94,6 +110,15 @@ func writeSettings(b *strings.Builder, indent int, s Settings) {
 		trig += " }"
 	default:
 		trig = string(s.Trigger.Kind)
+	}
+	if s.Compute != "" {
+		fmt.Fprintf(b, "%scompute: %s\n", pad, s.Compute)
+	}
+	if len(s.Parameters) > 0 {
+		fmt.Fprintf(b, "%sparameters:\n", pad)
+		for _, name := range slices.Sorted(maps.Keys(s.Parameters)) {
+			fmt.Fprintf(b, "%s  %s: %s\n", pad, name, quote(s.Parameters[name]))
+		}
 	}
 	fmt.Fprintf(b, "%strigger: %s\n", pad, trig)
 	fmt.Fprintf(b, "%sparallelism: %d\n", pad, s.Parallelism)

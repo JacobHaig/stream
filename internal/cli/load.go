@@ -61,6 +61,11 @@ type loadOptions struct {
 	storage     string // default <root>/_lake
 	checkpoints string // default <storage>/_checkpoints when storage is the default
 	parallelism int
+	// overrides are settings given for this run (--param, --compute), on
+	// top of stream.yaml and the settings `stream serve` saved.
+	overrides config.Overrides
+	// saved makes the run read the settings `stream serve` saved.
+	saved bool
 	// configure, when set, is called on each pipeline before its SQL files
 	// are added, so Go code can add tables, functions and sources (a hook
 	// for programs that embed the CLI, and for tests).
@@ -140,8 +145,11 @@ func loadProject(dir string, o loadOptions) (*project, error) {
 			continue
 		}
 		byName[name] = d
-		specs = append(specs, sqlproject.Spec{Name: name, Files: d.files})
+		specs = append(specs, sqlproject.Spec{Name: name, Files: d.files, Parameters: o.overrides.Parameters})
 		folders = append(folders, d.dir)
+	}
+	if o.overrides.Compute != nil && *o.overrides.Compute != config.DefaultPool {
+		errs = append(errs, fmt.Errorf("--compute %s: compute pools are declared in stream.yaml, and %s has none", *o.overrides.Compute, dir))
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)

@@ -7,6 +7,7 @@ import { hideTip } from './charts.js';
 import { pageError } from './components.js';
 import * as pipelinesPage from './pages/pipelines.js';
 import * as pipelinePage from './pages/pipeline.js';
+import * as settingsPage from './pages/settings.js';
 import * as updatePage from './pages/update.js';
 import * as tablePage from './pages/table.js';
 import * as catalogPage from './pages/catalog.js';
@@ -36,6 +37,7 @@ const ROUTES = [
   [/^\/?$/, () => ({ page: pipelinesPage, nav: 'pipelines' })],
   [/^\/pipelines$/, () => ({ page: pipelinesPage, nav: 'pipelines' })],
   [/^\/pipeline\/([^/]+)$/, (m) => ({ page: pipelinePage, nav: 'pipelines', args: { pipeline: m[1] } })],
+  [/^\/pipeline\/([^/]+)\/settings$/, (m) => ({ page: settingsPage, nav: 'pipelines', args: { pipeline: m[1] } })],
   [/^\/update\/([^/]+)\/([^/]+)$/, (m) => ({ page: updatePage, nav: 'pipelines', args: { pipeline: m[1], id: m[2] } })],
   [/^\/update\/([^/]+)$/, (m) => ({ page: updatePage, nav: 'pipelines', args: { id: m[1] } })],
   [/^\/table\/([^/]+)\/([^/]+)$/, (m) => ({ page: tablePage, nav: 'pipelines', args: { pipeline: m[1], table: m[2] } })],

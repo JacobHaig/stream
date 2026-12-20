@@ -1,7 +1,7 @@
 // #/compute — one snapshot of the machine running this server.
 import { h, fmtBytes, fmtDur, fmtInt, fmtTime, toMs } from '../util.js';
 import * as api from '../api.js';
-import { card, kpi } from '../components.js';
+import { card, kpi, table } from '../components.js';
 import { liveReloader } from './live.js';
 
 export async function mount(ctx) {
@@ -57,6 +57,7 @@ function overview(data, info) {
         ['Go soft limit (GOMEMLIMIT)', target(data.memory_limit_bytes)],
         ['Engine memory target', target(data.engine_limit_bytes)],
       ], 'The engine shares its memory target across pipelines. Both targets can be exceeded.')),
+    data.pools ? pools(data.pools) : null,
   ];
 }
 
@@ -66,4 +67,19 @@ function details(title, rows, note) {
       h('div', null, h('dt', null, label), h('dd', null, value || '—')))),
     note && h('p', null, note),
   ], { class: 'fill' });
+}
+
+// pools lists the compute pools of stream.yaml and the pipelines in each.
+function pools(list) {
+  const cols = [
+    { label: 'Pool', render: (pool) => h('div', null, h('div', { class: 'name' }, pool.name), pool.description ? h('div', { class: 'sub' }, pool.description) : null) },
+    { label: 'Parallelism', num: true, render: (pool) => pool.parallelism || h('span', { class: 'muted' }, 'engine default') },
+    { label: 'Memory per source', num: true, render: (pool) => pool.memory_bound || h('span', { class: 'muted' }, 'automatic') },
+    { label: 'Running', num: true, render: (pool) => `${pool.running} / ${pool.max_concurrent_updates || 'no limit'}` },
+    { label: 'Pipelines', render: (pool) => pool.pipelines.length
+      ? pool.pipelines.flatMap((name, index) => [index ? ', ' : '', h('a', { href: '#/pipeline/' + encodeURIComponent(name) + '/settings' }, name)])
+      : h('span', { class: 'muted' }, 'none') },
+  ];
+  return card('Compute pools', table(cols, list, { records: true, empty: 'No pools.' }), { flush: true,
+    hint: 'declared under compute: in stream.yaml; a pipeline picks its pool in its settings' });
 }

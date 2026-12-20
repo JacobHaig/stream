@@ -320,6 +320,82 @@ func TestConfigParallelismApplies(t *testing.T) {
 	}
 }
 
+// parameters fill the {{name}} references of the SQL before it is parsed,
+// for both commands, and a pipeline's own value wins over the defaults.
+func TestConfigParametersApply(t *testing.T) {
+	bothCommands(t, func(t *testing.T, update func(dir, table string, rows int)) {
+		dir := settingsProject(t, `defaults:
+  trigger: { every: 50ms }
+  parameters: { folder: elsewhere, smallest: "100" }
+pipelines: [{ name: picked, sql: picked, parameters: { folder: landing } }]
+`, map[string]string{"picked": "-- reads {{folder}}, keeps ids over {{smallest}}\n" +
+			"CREATE STREAMING TABLE picked AS SELECT * FROM STREAM read_files('{{ folder }}/', format => 'json') WHERE id > {{smallest}};\n"})
+		land(t, dir, "1.json", `{"id":1}`, `{"id":200}`, `{"id":300}`)
+		update(dir, "picked", 2)
+		if got := rowCount(t, dir, "picked"); got != 2 {
+			t.Errorf("picked has %d rows, want 2: the ids over 100 from landing/", got)
+		}
+	})
+}
+
+// --param sets a parameter for one `stream run`, over stream.yaml; a
+// reference to a parameter nobody set is an error that names its place.
+func TestRunParamFlag(t *testing.T) {
+	dir := settingsProject(t, "pipelines: [{ name: picked, sql: picked, parameters: { smallest: \"100\" } }]\n",
+		map[string]string{"picked": "CREATE STREAMING TABLE picked AS SELECT * FROM STREAM read_files('landing/', format => 'json') WHERE id > {{smallest}};\n"})
+	land(t, dir, "1.json", `{"id":1}`, `{"id":200}`, `{"id":300}`)
+	var stdout, stderr syncBuffer
+	if code := Main(t.Context(), []string{"run", dir, "--once", "--param", "smallest=250"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("run exited %d\n%s", code, &stderr)
+	}
+	if got := rowCount(t, dir, "picked"); got != 1 {
+		t.Errorf("picked has %d rows, want 1: --param smallest=250 keeps only 300", got)
+	}
+
+	missing := settingsProject(t, "pipelines: [{ name: lost, sql: lost }]\n",
+		map[string]string{"lost": "CREATE STREAMING TABLE lost AS\nSELECT * FROM STREAM read_files('landing/', format => 'json') WHERE id > {{ nowhere }};\n"})
+	var problems syncBuffer
+	if code := Main(t.Context(), []string{"run", missing, "--once"}, &stdout, &problems); code == 0 ||
+		!strings.Contains(problems.String(), "lost/lost.sql:2:") || !strings.Contains(problems.String(), "{{nowhere}} is not set") {
+		t.Errorf("run with an unset parameter exited %d, stderr:\n%s", code, &problems)
+	}
+}
+
+// compute names a pool that fills the parallelism of its pipelines that
+// set none; --compute moves every pipeline of a run to another pool, and
+// serve shows each pipeline's pool.
+func TestConfigComputeApplies(t *testing.T) {
+	dir := settingsProject(t, `compute:
+  small: { parallelism: 2 }
+  large: { parallelism: 6, max_concurrent_updates: 1 }
+defaults: { trigger: { every: 50ms }, compute: small }
+pipelines: [{ name: one, sql: one }, { name: two, sql: two, compute: large }, { name: three, sql: three, compute: large, parallelism: 3 }]
+`, map[string]string{"one": copyOf("one"), "two": copyOf("two"), "three": copyOf("three")})
+	large := "large"
+	for _, testCase := range []struct {
+		overrides config.Overrides
+		want      []int
+	}{{config.Overrides{}, []int{2, 6, 3}}, {config.Overrides{Compute: &large}, []int{6, 6, 3}}} {
+		loaded, err := loadProjectConfig(dir, loadOptions{overrides: testCase.overrides})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index, pipeline := range loaded.pipelines {
+			planned, err := pipeline.p.Plan()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if planned.Parallelism != testCase.want[index] {
+				t.Errorf("%+v: %s has parallelism %d, want %d", testCase.overrides, pipeline.name, planned.Parallelism, testCase.want[index])
+			}
+		}
+	}
+	land(t, dir, "1.json", `{"id":1}`)
+	serveUntil(t, dir, "its compute pool", func(snapshot observe.Pipeline) bool {
+		return snapshot.Compute == "large" && snapshot.LastUpdate != nil
+	}, "two")
+}
+
 // freshness is watched by the service. `stream run` has no service to watch
 // with, and `stream validate` checks the declaration.
 func TestServeAppliesTheConfigFreshness(t *testing.T) {
@@ -346,6 +422,8 @@ func TestEverySettingIsCovered(t *testing.T) {
 		"Budget",          // TestRunEnforcesTheConfigBudget, TestServeEnforcesTheConfigBudget
 		"Freshness",       // serve only: TestServeAppliesTheConfigFreshness
 		"Lineage",         // TestRunTakesCaptureFromTheConfig, server.TestLineageCaptureFromConfig
+		"Compute",         // TestConfigComputeApplies
+		"Parameters",      // TestConfigParametersApply, TestRunParamFlag
 	}
 	for _, field := range reflect.VisibleFields(reflect.TypeFor[config.Settings]()) {
 		if !slices.Contains(covered, field.Name) {

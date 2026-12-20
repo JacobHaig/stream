@@ -42,7 +42,17 @@
 //	  level: info                      # debug, info, warn or error
 //	  format: text                     # text or json
 //
+//	compute:                           # named compute pools; "default" always exists
+//	  large:
+//	    description: the 16-core host  # shown in the dashboard
+//	    parallelism: 8                 # default parallelism of its pipelines
+//	    memory_bound: 512MiB           # default ingestion.memory_bound of its pipelines
+//	    max_concurrent_updates: 2      # updates the pool runs at once; 0: no pool limit
+//
 //	defaults:                          # settings every pipeline inherits
+//	  compute: default                 # the compute pool the pipeline runs in
+//	  parameters:                      # values for {{name}} in the pipeline's SQL
+//	    region: us                     # a pipeline's own parameters add to these
 //	  trigger: { every: 10s }          # or on_arrival, continuous, manual,
 //	                                   # { on_arrival: 250ms, settle: 1s },
 //	                                   # { cron: "0 * * * *" },
@@ -90,6 +100,21 @@
 //	    sql: pipelines/ingest          # a folder, a .sql file, a glob, or a list of them
 //	    trigger: { every: 30s }        # and any other key of defaults
 //
+// A pipeline's SQL refers to a parameter as {{name}} (spaces inside the
+// braces are allowed): the value replaces the reference as text before
+// the SQL is parsed, so a string value is written in quotes,
+// WHERE region = '{{region}}'. References in comments are left alone,
+// \{{ writes a literal {{, and a reference to a parameter that is not
+// set is an error. {{pipeline.name}} is the pipeline's own name. See
+// package internal/sqlproject.
+//
+// A compute pool fills parallelism and ingestion.memory_bound for the
+// pipelines in it that do not set them, and limits how many of their
+// updates run at once. Settings changed while `stream serve` runs (from the
+// dashboard or the API) are saved apart from this file, under
+// <checkpoints>/_settings/, and win over it until they are reset; see
+// Overrides.
+//
 // Paths are relative to the folder of the config file. Scalars may use
 // ${VAR} and ${VAR:-default}: an unset VAR with no default is an error, and
 // $${ writes a literal ${. Durations are written like 500ms, 10s, 5m, 2h,
@@ -113,6 +138,8 @@ package config
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,6 +192,11 @@ type Config struct {
 	Log       Log
 	Freshness FreshnessService
 	Defaults  Settings
+
+	// Compute are the named compute pools, in the file's order. The pool
+	// DefaultPool always exists, with no limits, unless the file defines
+	// it.
+	Compute []*ComputePool
 
 	// Pipelines are the pipelines to run, in the file's order. If the
 	// pipelines key is missing, Resolve finds them from the folder layout.
@@ -235,9 +267,66 @@ type Log struct {
 	Format string // text or json. Default text.
 }
 
+// DefaultPool is the compute pool of a pipeline that names none.
+const DefaultPool = "default"
+
+// ComputePool is a named group of pipelines that share compute: a size
+// that pipelines pick by name instead of setting each knob. Today every
+// pool runs in the one engine of the process; the pool decides the
+// defaults of its pipelines and how many of their updates run at once.
+type ComputePool struct {
+	Name        string
+	Description string
+	// Parallelism is the parallelism of the pool's pipelines that set
+	// none. 0 leaves the engine's default.
+	Parallelism int
+	// MemoryBound is the ingestion.memory_bound of the pool's pipelines
+	// that set none, in bytes. 0 leaves automatic sizing.
+	MemoryBound int64
+	// MaxConcurrentUpdates is how many updates of the pool's pipelines run
+	// at once. 0 sets no limit beyond the service's own.
+	MaxConcurrentUpdates int
+	// Line is the line of the pool in the config file, or 0.
+	Line int
+}
+
+// Pool returns the compute pool named name, or nil. The name "" and
+// DefaultPool always find a pool: the file's own "default", or an empty
+// one.
+func (cfg *Config) Pool(name string) *ComputePool {
+	if name == "" {
+		name = DefaultPool
+	}
+	for _, pool := range cfg.Compute {
+		if pool.Name == name {
+			return pool
+		}
+	}
+	if name == DefaultPool {
+		return &ComputePool{Name: DefaultPool}
+	}
+	return nil
+}
+
+// Pools returns every compute pool, DefaultPool first when the file does
+// not define it.
+func (cfg *Config) Pools() []*ComputePool {
+	if slices.ContainsFunc(cfg.Compute, func(pool *ComputePool) bool { return pool.Name == DefaultPool }) {
+		return slices.Clone(cfg.Compute)
+	}
+	return append([]*ComputePool{{Name: DefaultPool}}, cfg.Compute...)
+}
+
 // Settings are the settings a pipeline has, which it can also inherit from
 // the defaults key.
 type Settings struct {
+	// Compute names the compute pool the pipeline runs in. Empty means
+	// DefaultPool.
+	Compute string
+	// Parameters are the values of the {{name}} references in the
+	// pipeline's SQL. A pipeline's own parameters are added to the
+	// defaults' parameters key by key.
+	Parameters map[string]string
 	// Trigger says when the pipeline runs. Default: every 10s.
 	Trigger Trigger
 	// Parallelism is how many workers run the pipeline's operators. 0 means
@@ -301,6 +390,7 @@ type Ingestion struct {
 // change the project's defaults, nor another pipeline that inherited them.
 func (settings Settings) inherit() Settings {
 	settings.Budget = settings.Budget.Clone()
+	settings.Parameters = maps.Clone(settings.Parameters)
 	if count := settings.Ingestion.ChunkRetries; count != nil {
 		settings.Ingestion.ChunkRetries = new(*count)
 	}
@@ -374,23 +464,23 @@ type Trigger struct {
 	Timezone string
 }
 
-func (t Trigger) String() string {
-	switch t.Kind {
+func (trigger Trigger) String() string {
+	switch trigger.Kind {
 	case TriggerEvery:
-		return "every " + formatDuration(t.Every)
+		return "every " + formatDuration(trigger.Every)
 	case TriggerOnArrival:
-		out := "on_arrival " + formatDuration(t.Every)
-		if t.Settle > 0 {
-			out += " settle " + formatDuration(t.Settle)
+		out := "on_arrival " + formatDuration(trigger.Every)
+		if trigger.Settle > 0 {
+			out += " settle " + formatDuration(trigger.Settle)
 		}
 		return out
 	case TriggerCron:
-		if t.Timezone != "" {
-			return fmt.Sprintf("cron %q in %s", t.Cron, t.Timezone)
+		if trigger.Timezone != "" {
+			return fmt.Sprintf("cron %q in %s", trigger.Cron, trigger.Timezone)
 		}
-		return fmt.Sprintf("cron %q", t.Cron)
+		return fmt.Sprintf("cron %q", trigger.Cron)
 	}
-	return string(t.Kind)
+	return string(trigger.Kind)
 }
 
 // Pipeline is one pipeline: a set of SQL files.
@@ -452,8 +542,8 @@ func defaultSettings() Settings {
 }
 
 // Pipeline returns the pipeline named name, or nil.
-func (c *Config) Pipeline(name string) *Pipeline {
-	for _, p := range c.Pipelines {
+func (cfg *Config) Pipeline(name string) *Pipeline {
+	for _, p := range cfg.Pipelines {
 		if p.Name == name {
 			return p
 		}

@@ -60,8 +60,12 @@ func LoadDir(dir string, opts ...stream.PipelineOption) ([]*stream.Pipeline, err
 		storage = cfg.Storage
 		opts = append(slices.Clone(opts), stream.Storage(storage))
 	}
+	specs, err := project.SpecsOf(cfg, nil)
+	if err != nil {
+		return nil, err
+	}
 	pr, err := project.Load(project.Options{Root: cfg.Dir, Storage: storage,
-		Opener: given.Opener(), PipelineOptions: opts}, project.SpecsOf(cfg))
+		Opener: given.Opener(), PipelineOptions: opts}, specs)
 	if err != nil {
 		return nil, err
 	}

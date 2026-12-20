@@ -37,6 +37,8 @@ step "approved connector dependencies"
 bash scripts/check-modules.sh
 
 step "tests with the race detector"
-go test -race ./...
+# The engine suite alone takes about ten minutes under -race, past Go's
+# default timeout of ten minutes.
+go test -race -timeout 40m ./...
 
 printf '\nAll checks passed.\n'
