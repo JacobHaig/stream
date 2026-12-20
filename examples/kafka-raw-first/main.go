@@ -91,7 +91,7 @@ var (
 )
 
 type order struct {
-	ID       int    `json:"order_id"`
+	OrderID  int    `json:"order_id"`
 	Customer string `json:"customer"`
 	Amount   string `json:"amount"`
 	Channel  string `json:"channel"`
