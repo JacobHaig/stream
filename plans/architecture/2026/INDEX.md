@@ -49,7 +49,8 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0040 | 2026-12-20 | Free the checkpoint lease of a stopped process on the same machine at once, and make the shutdown grace a server setting | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0041 | 2026-12-20 | Carry a streaming table's watermark in each commit, so a pipeline that reads the table bounds its state with it | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0045 | 2026-12-20 | Size a Kafka epoch by records and bytes set in read_kafka, give each record its broker timestamp, and read a long range in pieces | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0046 | 2026-12-20 | From 1.0, keep the public surface and the stored formats compatible within a major version, and deprecate before removing | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0045
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0046
