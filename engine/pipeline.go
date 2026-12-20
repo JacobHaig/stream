@@ -7,6 +7,7 @@ import (
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/table"
 )
 
 // Pipeline is a pipeline definition that Engine.Add runs. Two kinds are
@@ -143,6 +144,9 @@ type shapeTable struct {
 	// protected is true when the table sets pipelines.reset.allowed to
 	// false: a full refresh must not drop it.
 	protected bool
+	// history is how much history the table keeps, from its
+	// pipelines.retention.* properties; zero when it sets none.
+	history table.History
 }
 
 type shapeSink struct {
@@ -191,8 +195,9 @@ func shapeOfPlan(pp *plan.Pipeline) shape {
 		if loc == "" {
 			loc = plan.TableLocation(pp.Storage, t.Name)
 		}
-		allowed, _ := plan.ResetAllowed(t.Properties) // a bad value fails check
-		st := shapeTable{name: t.Name, location: loc, protected: !allowed}
+		allowed, _ := plan.ResetAllowed(t.Properties)    // a bad value fails check
+		maintenance, _ := plan.Maintenance(t.Properties) // and so does this one
+		st := shapeTable{name: t.Name, location: loc, protected: !allowed, history: maintenance.History}
 		for _, k := range t.Sinks {
 			st.sinks = append(st.sinks, sinkOf(k.Name(), k))
 		}

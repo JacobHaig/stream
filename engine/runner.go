@@ -404,8 +404,8 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 // loop is the body of run.
 func (r *runner) loop(ctx context.Context) error {
 	r.setState(StateWaiting)
-	if r.managesAnyTable() {
-		r.maint = newMaintainer(ctx, r)
+	if history := r.tableHistories(); r.managesAnyTable() || len(history) > 0 {
+		r.maint = newMaintainer(ctx, r, history)
 	}
 	if r.refresh != nil {
 		if err := r.waitRefreshes(ctx); err != nil {

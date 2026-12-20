@@ -33,6 +33,13 @@ import (
 // ManageTable for one table. Two reasons: a vacuum deletes data, and the
 // order of the rows in a snapshot depends on the order of the live files,
 // which maintenance changes.
+//
+// A table that sets the pipelines.retention.* properties drops its old
+// history after its writes, at most once per HistoryInterval, whatever
+// the policy: it expires the versions the properties no longer keep and
+// deletes the data files no kept version reads (table.RunTier with
+// TierExpireSnapshots and TierRemoveOrphans). A tag still pins its
+// version.
 
 // maintainer runs table maintenance for one pipeline, off the commit path.
 // One goroutine does the work, so two tables are never maintained at the
@@ -43,19 +50,41 @@ type maintainer struct {
 	// epoch that queued it, and stops when the run does.
 	ctx context.Context
 
-	lock    sync.Mutex
-	cond    *sync.Cond
-	pending map[string]string    // table name -> location
-	last    map[string]time.Time // when each table was last maintained
-	busy    bool
-	closed  bool
-	working bool
+	// history is the history each table's properties keep, for the
+	// tables that set one.
+	history map[string]table.History
+
+	lock     sync.Mutex
+	cond     *sync.Cond
+	pending  map[string]string    // table name -> location
+	last     map[string]time.Time // when each table was last maintained
+	lastDrop map[string]time.Time // when each table last dropped its old history
+	busy     bool
+	closed   bool
+	working  bool
 }
 
-func newMaintainer(ctx context.Context, run *runner) *maintainer {
-	maint := &maintainer{run: run, ctx: ctx, pending: map[string]string{}, last: map[string]time.Time{}}
+func newMaintainer(ctx context.Context, run *runner, history map[string]table.History) *maintainer {
+	maint := &maintainer{run: run, ctx: ctx, history: history, pending: map[string]string{},
+		last: map[string]time.Time{}, lastDrop: map[string]time.Time{}}
 	maint.cond = sync.NewCond(&maint.lock)
 	return maint
+}
+
+// tableHistories returns the history that each table of the pipeline
+// keeps, for the tables whose properties set one.
+func (run *runner) tableHistories() map[string]table.History {
+	shape, err := shapeOf(run.def.p)
+	if err != nil {
+		return nil // the run reports the error itself
+	}
+	out := map[string]table.History{}
+	for _, one := range shape.tables {
+		if !one.history.IsZero() {
+			out[one.name] = one.history
+		}
+	}
+	return out
 }
 
 // managesAnyTable reports whether a policy is on for any table the
@@ -88,7 +117,7 @@ func (maint *maintainer) after(tables []dataflow.Table) {
 	queued := false
 	maint.lock.Lock()
 	for _, writtenTable := range tables {
-		if !maint.policyFor(writtenTable.Name()).Enabled || writtenTable.Location() == "" {
+		if !maint.policyFor(writtenTable.Name()).Enabled && maint.history[writtenTable.Name()].IsZero() || writtenTable.Location() == "" {
 			continue
 		}
 		maint.pending[writtenTable.Name()] = writtenTable.Location()
@@ -121,20 +150,36 @@ func (maint *maintainer) work() {
 		name := slices.Min(slices.Collect(maps.Keys(maint.pending)))
 		location := maint.pending[name]
 		delete(maint.pending, name)
+		// Too soon since the last run: the measurement costs a listing,
+		// so it stays off the path of a pipeline that commits often.
 		policy := maint.policyFor(name)
-		if wait := policy.MinInterval; wait > 0 && time.Since(maint.last[name]) < wait {
-			// Too soon since the last run: the measurement costs a
-			// listing, so it stays off the path of a pipeline that
-			// commits often.
+		if wait := policy.MinInterval; !policy.Enabled || wait > 0 && time.Since(maint.last[name]) < wait {
+			policy = table.Policy{}
+		}
+		history := maint.history[name]
+		if history.IsZero() || time.Since(maint.lastDrop[name]) < maint.run.e.cfg.historyEvery {
+			history = table.History{}
+		}
+		if !policy.Enabled && history.IsZero() {
 			maint.cond.Broadcast()
 			maint.lock.Unlock()
 			continue
 		}
-		maint.last[name] = time.Now()
+		if policy.Enabled {
+			maint.last[name] = time.Now()
+		}
+		if !history.IsZero() {
+			maint.lastDrop[name] = time.Now()
+		}
 		maint.busy = true
 		maint.lock.Unlock()
 
-		maint.maintain(name, location, policy)
+		if policy.Enabled {
+			maint.maintain(name, location, policy)
+		}
+		if !history.IsZero() {
+			maint.dropHistory(name, location, history)
+		}
 
 		maint.lock.Lock()
 		maint.busy = false
@@ -171,6 +216,29 @@ func (maint *maintainer) maintain(name, location string, policy table.Policy) {
 		done.DurationMS += action.Duration.Milliseconds()
 	}
 	maint.run.ev.emit(done)
+}
+
+// dropHistory expires the versions that history no longer keeps and
+// deletes the data files no kept version reads, and records what it did.
+// A failure never fails the pipeline, as for maintain.
+func (maint *maintainer) dropHistory(name, location string, history table.History) {
+	for _, tier := range []table.Tier{table.TierExpireSnapshots, table.TierRemoveOrphans} {
+		run, err := table.RunTier(maint.ctx, location, tier, history)
+		if err != nil && maint.ctx.Err() != nil {
+			return // the run stopped; the next one picks it up
+		}
+		event := Event{Type: EventTableMaintenance, Table: name, Message: string(tier) + ": " + run.Summary,
+			DurationMS: run.Ended.Sub(run.Started).Milliseconds(),
+			Maintenance: []MaintenanceEvent{{Action: string(tier), Version: run.Version, Files: run.FilesDeleted,
+				Bytes: run.BytesFreed, Entries: run.EntriesDeleted, DurationMS: run.Ended.Sub(run.Started).Milliseconds()}}}
+		if err != nil {
+			maint.run.log.Warn("engine: drop old table history", "pipeline", maint.run.def.name, "table", name, "error", err)
+			event.Error = err.Error()
+			maint.run.ev.emit(event)
+			return
+		}
+		maint.run.ev.emit(event)
+	}
 }
 
 // maintenanceMessage sums up a run in one line.

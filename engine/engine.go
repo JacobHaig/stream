@@ -64,6 +64,7 @@ type config struct {
 	opener        storage.Opener
 	measureAlloc  bool
 	tablePolicy   table.Policy
+	historyEvery  time.Duration // how often at most a table drops its old history
 	taps          *Taps
 	memoryLimit   int64
 	stateScratch  string
@@ -195,6 +196,19 @@ func ManagedTables(policy table.Policy) Option {
 	return func(cfg *config) { cfg.tablePolicy = policy }
 }
 
+// DefaultHistoryInterval is how often at most the engine drops the old
+// history of a table that sets the pipelines.retention.* properties.
+const DefaultHistoryInterval = time.Minute
+
+// HistoryInterval sets how often at most the engine drops the old history
+// of a table that sets the pipelines.retention.* properties: after a
+// write, once this long has passed since the last time. Each time costs
+// a listing of the table's log and data files. The default is
+// DefaultHistoryInterval; 0 drops it after every write.
+func HistoryInterval(interval time.Duration) Option {
+	return func(cfg *config) { cfg.historyEvery = max(interval, 0) }
+}
+
 // Opener makes the engine open storage with o instead of the process
 // default (storage.Open): the checkpoint location, and the storage of every
 // pipeline (its tables, files and table feeds) that does not set its own
@@ -240,6 +254,8 @@ func New(opts ...Option) *Engine {
 		keep:       10,
 		tables:     defaultTables,
 		leaseTTL:   defaultLeaseTTL,
+
+		historyEvery: DefaultHistoryInterval,
 
 		eventRetention: defaultEventRetention,
 	}

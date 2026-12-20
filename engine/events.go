@@ -202,7 +202,9 @@ type BudgetEvent struct {
 
 // MaintenanceEvent is what one maintenance action did.
 type MaintenanceEvent struct {
-	// Action is a table.Action: optimize, checkpoint, clean_log or vacuum.
+	// Action is a table.Action (optimize, checkpoint, clean_log or
+	// vacuum), or the table.Tier that dropped old history
+	// (expire_snapshots or remove_orphans).
 	Action string `json:"action"`
 	// Version is the version the action wrote, 0 when it wrote none.
 	Version int64 `json:"version,omitempty"`
