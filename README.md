@@ -605,6 +605,30 @@ Ctrl-C to stop.
   cancel, full refresh, deploy and settings change records the name of
   the token used, and the dashboard shows it in the event log and the
   settings history.
+- **Roles:** each token has a role. A **viewer** reads everything (no
+  role ever sees a secret's value). An **operator** also runs, pauses,
+  resumes and cancels pipelines, and runs once on another compute pool.
+  An **editor** also changes, resets and rolls back settings, asks for a
+  full refresh, saves and deploys from the editor, and runs once with
+  other parameters. An **admin** can do everything. Give a role with the
+  long form of a token, and optionally the pipelines it applies to (the
+  token is a viewer on the others):
+
+  ```yaml
+  server:
+    address: 0.0.0.0:8081
+    tokens:
+      alice: {token: ${ALICE_TOKEN}, role: editor}
+      bob: {token: ${BOB_TOKEN}, role: operator, pipelines: [ingest, reports]}
+      ci: ${CI_TOKEN}          # the short form: admin
+  ```
+
+  The short form, `ci: ${CI_TOKEN}`, and `STREAM_TOKEN` are **admin**, so
+  a config written before roles keeps working. A request the role does
+  not allow gets 403 with the role it needs; the dashboard turns those
+  controls off and says why in their tooltip, and `stream settings` and
+  `stream mcp` say which role to ask for. `server/API.md` ("Roles") lists
+  every route with its role.
 - **Stop:** Ctrl-C or SIGTERM stops cleanly. Running updates resume from
   their checkpoints at the next start.
 
@@ -1395,7 +1419,10 @@ The tools read: `server_info`, `list_pipelines`, `get_pipeline`,
 would do to each table and saves nothing. The tools that change the
 service, `run_pipeline`, `pause_pipeline` and `resume_pipeline`, are
 offered only when you start it with `stream mcp --allow-writes`. Put the
-server's token in `STREAM_TOKEN` when it has one.
+server's token in `STREAM_TOKEN` when it has one. The tools also follow
+the token's role: a viewer gets no tool that changes things, and
+`dry_run_settings` needs an editor, because the server takes it as a
+settings change.
 
 ## Examples
 

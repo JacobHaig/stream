@@ -36,6 +36,7 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0027 | 2026-12-19 | Bind each parameter value as one literal of its declared type | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0028 | 2026-12-19 | Resolve {{secret:name}} from the environment or a secrets file, and mask secret values by their text | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0029 | 2026-12-19 | Bound operator state with a watermark declared on a streaming table | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0030 | 2026-12-19 | Give each bearer token one of four ordered roles, checked per route from one table | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0032 | 2026-12-19 | Describe each environment as a target that overlays stream.yaml, and let a target refuse saved settings | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months

@@ -41,7 +41,7 @@ streams are listed with their branch; each opens its own PR.
 | The check script's engine timeout; epochs regression test counts allocations | On main | #20, `221e8ae` |
 | Backfills over parameter values (Phase 2 item 4) | Wave 3 | `feat/backfills` |
 | Environments (targets), drift and promotion, `saved_settings: refuse` (Phase 3 items 1, 2; decision 2) | Wave 3; ADR-0032 Proposed | `feat/environments`, #33 |
-| Roles and permissions (Phase 3 item 3) | Wave 3 | `feat/roles` |
+| Roles and permissions (Phase 3 item 3): viewer, operator, editor, admin per token, optional pipeline scopes, one route table with a completeness test, role-aware dashboard, CLI and `stream mcp` | Wave 3, ADR-0030 Proposed | `feat/roles`, #30 |
 | State bounds part 2: state TTL, outer, semi and anti joins, late-row quarantine, joins on disk | Wave 3 | `feat/state-ttl` |
 | Time travel in SQL, keyed diff of two versions, retention tags (peer items 4, 7, 19) | Wave 3 | `feat/time-travel` |
 | Quality checks: blocking and graded checks, a check library, checks-only re-run, failure view with compiled SQL (peer items 14, 17, 18, 23) | Wave 3 | `feat/quality-checks` |
