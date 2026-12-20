@@ -575,6 +575,8 @@ stream run DIR --once           # process available input and stop
 stream show TABLE --dir DIR     # print a table's rows, schema, or version history
 stream tag create T NAME        # pin a version of a table so clean-up keeps it
 stream diff T --from N --to M   # compare two versions of a table by key
+stream contract diff OLD NEW    # what a contract change breaks for readers (exit 1 on a break)
+stream contract quality DIR     # each table's completeness, uniqueness, timeliness and validity rules
 stream serve DIR                # run as a service, with a dashboard, an API and metrics
 stream lineage DIR              # where every column comes from, and the files behind a version
 stream config show DIR          # the effective stream.yaml, every default filled in
@@ -791,8 +793,11 @@ Ctrl-C to stop.
   controls off and says why in their tooltip, and `stream settings` and
   `stream mcp` say which role to ask for. `server/API.md` ("Roles") lists
   every route with its role.
-- **Stop:** Ctrl-C or SIGTERM stops cleanly. Running updates resume from
-  their checkpoints at the next start.
+- **Stop:** Ctrl-C or SIGTERM stops cleanly. Each running update finishes
+  the epoch it is in, saves it and starts no other, so the next start has
+  nothing to do again. An epoch that is not done within 10 seconds is
+  cut, and the next start does it again. A second Ctrl-C quits at once;
+  that is safe too. `stream run` stops the same way, with no time limit.
 
 ### Change settings from the command line
 
@@ -1451,6 +1456,34 @@ is still correct data, so a breach is reported and the table keeps
 committing. Tightening a bound costs no recompute either, because nothing
 in it can change a row.
 
+**Changes that break readers.** `stream validate` also compares each
+contract with the newest version in the catalog from the side of the
+tables and people that read the table. Removing a column, key, freshness
+bound or enforced rule, narrowing or changing a type, letting a column be
+NULL, or removing a value from an `x IN (...)` expectation that drops or
+fails breaks a reader. Adding a column, widening a type, making a column
+NOT NULL and adding a rule do not. A breaking change fails validate, and a
+deploy from the editor, unless the contract declares a new major version
+(`VERSION '2.0'` after 1.x); then it is announced and goes through.
+
+```sh
+stream contract diff old/orders.sql orders.sql   # two files or folders; exit 1 on an unannounced break
+stream contract diff . --json                    # the code against the versions the catalog recorded
+stream contract quality .                        # completeness, uniqueness, timeliness, validity per table
+stream contract quality shop --server http://127.0.0.1:8081   # with the status of the last update
+```
+
+In CI, compare the file before and after the change, for example with
+`git show origin/main:shop/orders.sql > /tmp/orders.sql`. A single file
+must stand on its own; when it reads a table of another file, compare the
+folders. The quality report sorts what a table declares into four
+dimensions: completeness (`NOT NULL` columns, `x IS NOT NULL`
+expectations, `row_count()` gates), uniqueness (`KEYS`, `unique()` gates),
+timeliness (the freshness bound) and validity (column types and every
+other rule). The server adds a status from the last update and the
+freshness reading. See
+[ADR-0038](plans/architecture/2026/2026-12.md#adr-0038--compare-contracts-from-the-readers-side-refuse-an-unannounced-break-and-sort-declared-rules-into-four-quality-dimensions).
+
 A table that declares no contract behaves exactly as it did before
 contracts existed. See [examples/contracts](examples/contracts/README.md)
 and [ADR-0019](plans/architecture/2026/2026-12.md#adr-0019--declare-a-nodes-schema-as-a-contract-checked-at-plan-time-and-before-every-commit).
@@ -1682,6 +1715,42 @@ Kafka and database CDC connectors, distributed execution. See
 for the full state and the open work.
 
 Requires Go 1.27. The Kafka and Parquet readers use the [approved connector modules](plans/development/2026-12-17-source-modules.txt). The core uses the standard library and the build needs no C code (ADR-0015).
+
+### Test on Linux, Windows and real services
+
+`make check` (`scripts/check.sh`) runs every test on your own machine. It
+also builds and vets the code for Windows and Linux, but that does not run
+anything there. Two scripts run the rest. Both need podman or docker.
+
+```sh
+bash scripts/test-linux.sh            # the checks and go test -race ./... in a golang Linux container
+bash scripts/test-linux.sh ./engine/  # the checks, then some packages only
+bash scripts/test-services.sh         # the connector tests against MinIO, Azurite and Redpanda
+```
+
+`test-linux.sh` mounts the repository read-only, runs the tests as a user
+that is not root, and keeps the Go caches in the volumes
+`stream-linux-gomod` and `stream-linux-gocache`. The whole run takes about
+15 minutes on a laptop.
+
+`test-services.sh` starts MinIO (S3), Azurite (Azure Blob storage) and
+Redpanda (the Kafka API) in containers on `127.0.0.1`, runs the
+`TestService*` tests (build tag `integration`), and removes the containers.
+Choose services with `STREAM_SERVICES=minio,redpanda`. The tests check the
+storage contract, conditional writes and a lost answer to a commit write on
+MinIO; reads, ranges and errors of the ADLS client on Azurite; epochs,
+replays, the epoch limit and a replaced topic on Redpanda; and the engine's
+crash and restart cases with tables and checkpoints in MinIO and input from
+Redpanda. Azurite has no Data Lake (DFS) endpoint, so the ADLS listing is
+not tested on it. Without the containers, `go test -tags integration`
+skips these tests.
+
+No script runs the tests on Windows yet. A Windows run needs a Windows
+machine or virtual machine with Go 1.27 and Git for Windows (for `bash` and
+the Unix tools of `make`), then `go test -race ./...`, which needs a C
+compiler for the race detector (for example `scoop install mingw`).
+Without one, run `go test ./...`. The tests that send a stop signal use a
+Ctrl-Break event there (`e2e/stop_windows_test.go`).
 
 ## Where the code starts
 

@@ -103,7 +103,7 @@ These map onto the [settings roadmap](2026-12-18-pipeline-settings-roadmap.md).
 | 19 | **Keyed diff of two versions**: match, changed, missing, extra and duplicate-key counts by primary key. **Done** (PR #31). | pointblank, Duckle | The data inspector; review of one-off runs |
 | 20 | **Contract diff between two files** that fails on a breaking change, and quality dimensions (completeness, uniqueness, timeliness...). | datacontract-cli | Extends stream's existing contracts to consumers |
 | 21 | **Support bundle**: one command collects logs, config, metrics and the graph, with flags to leave out the SQL and the graph, and with secrets redacted. | Feldera | Support and bug reports |
-| 22 | **Checkpoint on SIGTERM**, so a normal stop resumes with no replay. | Feldera | Restart time |
+| 22 | **Checkpoint on SIGTERM**, so a normal stop resumes with no replay. Done on `feat/platform-tests` (PR #29): `Engine.Drain` finishes the epoch in progress. | Feldera | Restart time |
 | 23 | **Failure view with the compiled SQL** and the engine error side by side. | Duckle | Debugging, especially with parameters |
 | 24 | **An agent interface** (MCP tools over the existing HTTP API). | RisingWave | Cheap; the API already exists |
 
@@ -176,6 +176,17 @@ Wave 3 built items 4, 7 and 19 on branch `feat/time-travel` (PR #31):
 - **Keyed diff** (item 19). `stream diff`, `GET .../diff` and **Compare
   two versions** on the Versions tab. The key is the one given, else the
   contract key, else the AUTO CDC keys, else the whole row.
+
+Wave 4 built item 20 on branch `feat/contract-diff`:
+
+- **Contract diff and quality dimensions** (item 20). `stream contract
+  diff OLD NEW` (and `DIR` against the catalog) classifies each change as
+  breaking or compatible for readers and exits 1 on a break that no new
+  major `VERSION` announces; validate and a deploy make the same check.
+  `stream contract quality`, `GET /api/pipelines/{p}/quality` and the
+  table page sort declared rules into completeness, uniqueness, timeliness
+  and validity. See ADR-0038 (Proposed) and
+  [the plan](2026-12-20-contract-diff.md).
 
 ## 7. Recommended next steps
 

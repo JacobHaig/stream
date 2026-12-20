@@ -45,10 +45,15 @@ Storage
 Modes
   --once processes the data that is there and stops. Without it, stream
   runs until SIGINT (Ctrl-C) or SIGTERM, checking the sources every
-  interval (--continuous=30s to change it), and then stops cleanly: the
-  update in progress finishes or is discarded, and the next run continues
-  from the checkpoints. A table whose input has no data yet waits; it is
-  not an error.
+  interval (--continuous=30s to change it). A table whose input has no
+  data yet waits; it is not an error.
+
+Stopping
+  SIGINT (Ctrl-C) or SIGTERM stops stream cleanly, with or without
+  --once: the update in progress finishes and is saved, no other starts,
+  and the next run continues after it with nothing to do again. A second
+  Ctrl-C quits at once; that is safe too, and the next run does the cut
+  update again.
 
 Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
@@ -161,7 +166,9 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 		return &ExitError{Code: 2, Err: err}
 	}
 
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	// The first signal drains the engine (see below); ctx itself is not
+	// canceled by it, so the epoch in progress can finish and commit.
+	signaled, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	names := make([]string, len(pr.pipelines))
@@ -224,13 +231,20 @@ func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 
 	printHeld(ctx, env, pr)
 
-	// After the first signal, a second one stops the process at once.
+	// The first signal drains the engine: the update in progress
+	// finishes and is committed, no other starts, and the next run
+	// continues after it with nothing to replay. stop gives the signals
+	// back to Go, so a second one ends the process at once, which is safe
+	// too: the next run replays the update that was cut.
 	runDone := make(chan struct{})
 	go func() {
 		select {
-		case <-ctx.Done():
+		case <-signaled.Done():
 			stop()
-			fmt.Fprintln(env.Stderr, "stream: stopping after the current step (press Ctrl-C again to quit at once)")
+			if ctx.Err() == nil {
+				e.Drain()
+				fmt.Fprintln(env.Stderr, "stream: stopping: the update in progress finishes and is saved (press Ctrl-C again to quit at once)")
+			}
 		case <-runDone:
 		}
 	}()

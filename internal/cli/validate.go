@@ -46,6 +46,11 @@ it is breaking when the rows the table holds can change and non-breaking
 when they stay. An indirectly non-breaking table is kept: it is not
 computed again. It implies --changes.
 
+A table's contract is compared with the newest version the catalog
+recorded, from the side of the table's readers (see 'stream contract -h').
+A change that breaks its readers fails validation unless the contract
+declares a new major VERSION.
+
 Exit status: 0 when valid, 1 on validation or checkpoint read errors.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
 			var opts validateOptions
@@ -170,6 +175,14 @@ type contractReport struct {
 	Compatibility string `json:"compatibility"`
 	// Changes are the changes from the recorded version, one line each.
 	Changes []string `json:"changes,omitempty"`
+	// Readers says how the change from the newest recorded version looks
+	// to the table's readers (ADR-0038): "unchanged", "compatible",
+	// "breaking, announced by a new major version" or "breaking". A
+	// breaking change that is not announced fails validate. Empty when
+	// the catalog holds no version.
+	Readers string `json:"readers,omitempty"`
+	// ReaderChanges are the changes as readers see them, one line each.
+	ReaderChanges []string `json:"reader_changes,omitempty"`
 	// Freshness is the service level the contract declares, empty when it
 	// declares none. It is a promise about lateness, which is reported and
 	// never failed, so it carries no violation mode.
@@ -318,6 +331,11 @@ func describe(ctx context.Context, pr *project, changes bool) report {
 				tr.Location = ti.Location
 				tr.Plan = explainOf(ti.Explain)
 				tr.Contract = contractOf(ctx, pr, sp.name, ti)
+				if problem := readerBreak(ctx, pr, sp.name, ti); problem != "" {
+					p.Errors = append(p.Errors, problem)
+					p.carets = append(p.carets, problem)
+					rep.OK = false
+				}
 				tr.Lineage = ti.Lineage
 				if ti.State != nil {
 					tr.State = ti.State // with what bounds each operator
