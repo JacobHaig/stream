@@ -165,6 +165,11 @@ type Overrides struct {
 	LineageCapture  *bool               `json:"lineage_capture,omitempty"`
 	Ingestion       *IngestionOverrides `json:"ingestion,omitempty"`
 	Parameters      map[string]string   `json:"parameters,omitempty"`
+	// Timeout is the update timeout as text ("30m"); "" or "0" sets none.
+	Timeout *string `json:"timeout,omitempty"`
+	// Retries replaces the retry policy whole.
+	Retries  *RetrySpec `json:"retries,omitempty"`
+	Priority *int       `json:"priority,omitempty"`
 }
 
 // IngestionOverrides change the ingestion defaults of a pipeline's
@@ -186,7 +191,7 @@ var (
 	SkipModes         = []string{"record", "segment", "file"}
 	SchemaPolicies    = []string{"evolve", "growOnce", "locked"}
 	OverridableFields = []string{"trigger", "compute", "parallelism", "refresh_policy", "schema_evolution",
-		"on_violation", "lineage_capture", "ingestion", "parameters"}
+		"on_violation", "lineage_capture", "ingestion", "parameters", "timeout", "retries", "priority"}
 )
 
 // IsZero reports whether the overrides change nothing.
@@ -194,7 +199,7 @@ func (overrides Overrides) IsZero() bool {
 	return overrides.Trigger == nil && overrides.Compute == nil && overrides.Parallelism == nil &&
 		overrides.RefreshPolicy == nil && overrides.SchemaEvolution == nil && overrides.OnViolation == nil &&
 		overrides.LineageCapture == nil && (overrides.Ingestion == nil || *overrides.Ingestion == IngestionOverrides{}) &&
-		len(overrides.Parameters) == 0
+		len(overrides.Parameters) == 0 && overrides.Timeout == nil && overrides.Retries == nil && overrides.Priority == nil
 }
 
 // On returns the overrides with next on top: each field next sets
@@ -222,6 +227,15 @@ func (overrides Overrides) On(next Overrides) Overrides {
 	}
 	if next.LineageCapture != nil {
 		out.LineageCapture = next.LineageCapture
+	}
+	if next.Timeout != nil {
+		out.Timeout = next.Timeout
+	}
+	if next.Retries != nil {
+		out.Retries = next.Retries
+	}
+	if next.Priority != nil {
+		out.Priority = next.Priority
 	}
 	if next.Ingestion != nil {
 		merged := IngestionOverrides{}
@@ -295,6 +309,14 @@ func (cfg *Config) CheckOverrides(overrides Overrides) error {
 			add("ingestion.memory_bound", err)
 		}
 	}
+	if overrides.Timeout != nil {
+		_, err := ParseTimeout(*overrides.Timeout)
+		add("timeout", err)
+	}
+	if overrides.Retries != nil {
+		_, err := overrides.Retries.Retries()
+		add("retries", err)
+	}
 	for _, name := range slices.Sorted(maps.Keys(overrides.Parameters)) {
 		add("parameters", CheckParameterName(name))
 		add("parameters."+name, CheckParameterValue(overrides.Parameters[name]))
@@ -355,6 +377,15 @@ func (overrides Overrides) apply(settings *Settings) {
 	}
 	if overrides.LineageCapture != nil {
 		settings.Lineage = Lineage{Capture: *overrides.LineageCapture, Set: true}
+	}
+	if overrides.Timeout != nil {
+		settings.Timeout, _ = ParseTimeout(*overrides.Timeout)
+	}
+	if overrides.Retries != nil {
+		settings.Retries, _ = overrides.Retries.Retries()
+	}
+	if overrides.Priority != nil {
+		settings.Priority = *overrides.Priority
 	}
 	if ingestion := overrides.Ingestion; ingestion != nil {
 		if ingestion.Mode != nil {

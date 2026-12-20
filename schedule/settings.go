@@ -59,6 +59,9 @@ type Change struct {
 	// queued update keeps the slot it holds; the next one waits for a slot
 	// of the new pool.
 	Compute string
+	// Policy is the pipeline's new update timeout, retries and priority.
+	// A running update keeps the timeout it started with.
+	Policy *Policy
 	// Definition replaces the pipeline's definition, as Replace does,
 	// and queues one update with Reason, a full refresh with FullRefresh.
 	// It needs the pipeline idle: see Wait.
@@ -136,6 +139,8 @@ func (service *Service) Change(ctx context.Context, name string, change Change) 
 	if change.Compute != "" {
 		target.compute = change.Compute
 	}
+	policyChanged := service.changePolicy(target, change.Policy)
+	target.gaveUp = "" // a settings change starts a pipeline that stopped retrying
 	if change.Settings != "" {
 		target.settings = change.Settings
 	}
@@ -146,7 +151,7 @@ func (service *Service) Change(ctx context.Context, name string, change Change) 
 	updateID := service.queueReserved(target, reason, change.FullRefresh, change.Actor)
 	service.rec.Register(target.info, target.trig.String())
 	service.mu.Unlock()
-	service.changed(name, change, moved)
+	service.changed(name, change, moved, policyChanged)
 	return updateID, nil
 }
 
@@ -233,22 +238,37 @@ func (service *Service) changeSettings(name string, change Change) error {
 	if change.Compute != "" {
 		target.compute = change.Compute
 	}
+	policyChanged := service.changePolicy(target, change.Policy)
+	target.gaveUp = "" // a settings change starts a pipeline that stopped retrying
 	if change.Settings != "" {
 		target.settings = change.Settings
 	}
 	service.wakeLocked(target)
 	service.mu.Unlock()
-	service.changed(name, change, moved)
+	service.changed(name, change, moved, policyChanged)
 	return nil
 }
 
+// changePolicy gives the pipeline a new policy (with Service.mu held) and
+// reports whether it changed.
+func (service *Service) changePolicy(target *pipe, policy *Policy) bool {
+	if policy == nil || target.policy.Equal(*policy) {
+		return false
+	}
+	target.policy = policy.clone()
+	return true
+}
+
 // changed records the events of a change.
-func (service *Service) changed(name string, change Change, moved bool) {
+func (service *Service) changed(name string, change Change, moved, policyChanged bool) {
 	if change.Trigger != nil {
 		service.rec.ActionEvent(name, change.Actor, "settings_changed", "info", "trigger set to "+change.Trigger.String())
 	}
 	if moved {
 		service.rec.ActionEvent(name, change.Actor, "settings_changed", "info", "compute pool set to "+change.Compute)
+	}
+	if policyChanged {
+		service.rec.ServiceEvent(name, "settings_changed", "info", "policy set to "+change.Policy.String())
 	}
 }
 

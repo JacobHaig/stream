@@ -50,6 +50,12 @@ func orKind(kind string, err error) error {
 	return &kindError{kind: kind, err: err}
 }
 
+// ErrorKindOf returns the ErrorKind of an error that RunPipeline or Run
+// returned: the step it failed in (ErrorKindSource, ErrorKindCompute ...),
+// ErrorKindOther when nothing says, and "" for nil. A scheduler uses it
+// to decide whether to try the update again.
+func ErrorKindOf(err error) string { return kindOf(err) }
+
 // kindOf returns the ErrorKind of err: the step it was marked with, else
 // the kind its type or sentinel says. It returns "" for nil.
 func kindOf(err error) string {
@@ -65,7 +71,10 @@ func kindOf(err error) string {
 	var waitingErr *waitingError
 	var restoreErr *restoreFailed
 	var budgetErr *BudgetError
+	var timeoutErr *TimeoutError
 	switch {
+	case errors.As(err, &timeoutErr):
+		return ErrorKindTimeout
 	case errors.As(err, &budgetErr):
 		return ErrorKindBudget
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

@@ -510,6 +510,13 @@ type Pipeline struct {
 	// single run (a run with its own parameters or compute). The next
 	// update goes back to the pipeline's saved settings first.
 	RunOverride *RunOverride `json:"run_override,omitempty"`
+	// Priority orders the pipeline's updates among those that wait for a
+	// slot of its compute pool: higher first.
+	Priority int `json:"priority,omitempty"`
+	// RetriesStopped says why the pipeline stopped trying a failed update
+	// by itself (its retry policy). A run, a full refresh, Resume or a
+	// settings change starts it again.
+	RetriesStopped string `json:"retries_stopped,omitempty"`
 }
 
 // RunOverride describes a definition given for one run.

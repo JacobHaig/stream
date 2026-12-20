@@ -151,6 +151,7 @@ func writeSettings(b *strings.Builder, indent int, s Settings) {
 	if s.Lineage.Set {
 		fmt.Fprintf(b, "%slineage: { capture: %t }\n", pad, s.Lineage.Capture)
 	}
+	writeOperations(b, pad, s)
 }
 
 func writeIngestion(out *strings.Builder, pad string, options Ingestion) {

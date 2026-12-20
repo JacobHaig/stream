@@ -48,6 +48,12 @@ type settingsView struct {
 	LineageCapture *bool             `json:"lineage_capture"`
 	Ingestion      ingestionView     `json:"ingestion"`
 	Parameters     map[string]string `json:"parameters"`
+	// Timeout, Retries and Priority are left out when they are the
+	// defaults, so that they do not change the hash of settings that do
+	// not use them.
+	Timeout  string            `json:"timeout,omitempty"`
+	Retries  *config.RetrySpec `json:"retries,omitempty"`
+	Priority int               `json:"priority,omitempty"`
 }
 
 type ingestionView struct {
@@ -147,6 +153,9 @@ type changeResult struct {
 	DefinitionChanged bool   `json:"definition_changed"`
 	TriggerChanged    bool   `json:"trigger_changed,omitempty"`
 	ComputeChanged    bool   `json:"compute_changed"`
+	// PolicyChanged says that the timeout, the retries or the priority
+	// change. They apply at once, with no update.
+	PolicyChanged bool `json:"policy_changed,omitempty"`
 	// Changes are the decisions per table for the new definition. They
 	// are absent when the definition does not change, and when it cannot
 	// be compiled yet (no input): ChangesUnknown then says why.
@@ -276,6 +285,7 @@ func (srv *Server) settingsLocked(name string) (*settingsResponse, error) {
 			"ingestion.skip":   config.SkipModes,
 			"ingestion.schema": config.SchemaPolicies,
 			"parameter_type":   config.ParameterTypes,
+			"retries.on":       config.FailureKinds,
 		}}
 	if savedAt, dated := srv.settings.updatedAt(name); dated {
 		out.UpdatedAt = &savedAt
@@ -461,6 +471,11 @@ func viewOf(pipeline *config.Pipeline) settingsView {
 	if pipeline.Ingestion.MemoryBound > 0 {
 		out.Ingestion.MemoryBound = formatSize(pipeline.Ingestion.MemoryBound)
 	}
+	out.Timeout, out.Priority = config.FormatTimeout(pipeline.Timeout), pipeline.Priority
+	if !pipeline.Retries.IsZero() {
+		spec := pipeline.Retries.Spec()
+		out.Retries = &spec
+	}
 	return out
 }
 
@@ -499,6 +514,9 @@ func sourcesOf(source *config.Config, declared *config.Pipeline, saved config.Ov
 		"ingestion.chunk_retries": pick(ingestion.ChunkRetries != nil, raw.Ingestion.ChunkRetries != nil),
 		"ingestion.schema_policy": pick(ingestion.SchemaPolicy != nil, raw.Ingestion.SchemaPolicy != ""),
 		"ingestion.memory_bound":  pick(ingestion.MemoryBound != nil, raw.Ingestion.MemoryBound != 0),
+		"timeout":                 pick(saved.Timeout != nil, raw.Timeout != 0),
+		"retries":                 pick(saved.Retries != nil, !raw.Retries.IsZero()),
+		"priority":                pick(saved.Priority != nil, raw.Priority != 0),
 	}
 	if out["parallelism"] == fromDefault && pool != nil && pool.Parallelism != 0 {
 		out["parallelism"] = fromPool
@@ -669,11 +687,12 @@ type settingsPlan struct {
 	name                string
 	previous, overrides config.Overrides
 	fullRefresh         bool
-	// trigger and compute are the new trigger and pool; nil and "" keep
-	// them. candidate is the new definition when it changes, built from
-	// spec.
+	// trigger, compute and policy are the new trigger, pool and policy;
+	// nil and "" keep them. candidate is the new definition when it
+	// changes, built from spec.
 	trigger   *schedule.Trigger
 	compute   string
+	policy    *schedule.Policy
 	candidate *sqlproject.Pipeline
 	spec      sqlproject.Spec
 	record    settingsRecord
@@ -857,6 +876,9 @@ func (srv *Server) planSettings(ctx context.Context, name string, overrides conf
 		result.DefinitionChanged = specChanged(before, plan.spec)
 		beforeEffective, _ := source.Effective(declared, plan.previous)
 		afterEffective, _ := source.Effective(declared, overrides)
+		if before, after := PolicyOf(beforeEffective.Settings), PolicyOf(afterEffective.Settings); !before.Equal(after) {
+			plan.policy, result.PolicyChanged = &after, true
+		}
 		if beforeEffective.Trigger != afterEffective.Trigger {
 			converted, err := Trigger(afterEffective.Trigger)
 			if err != nil {
@@ -931,7 +953,7 @@ func (srv *Server) commitSettings(ctx context.Context, plan *settingsPlan) error
 func (srv *Server) applyNow(ctx context.Context, plan *settingsPlan) settingsOutcome {
 	committed := false
 	_, err := srv.svc.Change(ctx, plan.name, schedule.Change{Trigger: plan.trigger, Compute: plan.compute,
-		Settings: plan.result.SettingsHash, Actor: plan.meta.actor, Commit: func() error {
+		Policy: plan.policy, Settings: plan.result.SettingsHash, Actor: plan.meta.actor, Commit: func() error {
 			if err := srv.commitSettings(ctx, plan); err != nil {
 				return err
 			}
@@ -960,7 +982,7 @@ func (srv *Server) applyPending(ctx context.Context, pending *pendingChange) {
 	name := plan.name
 	defer pending.cancel()
 	updateID, err := srv.svc.Change(ctx, name, schedule.Change{Trigger: plan.trigger, Compute: plan.compute,
-		Definition: plan.candidate, Reason: "settings changed", FullRefresh: plan.fullRefresh,
+		Policy: plan.policy, Definition: plan.candidate, Reason: "settings changed", FullRefresh: plan.fullRefresh,
 		Settings: plan.result.SettingsHash, Actor: plan.meta.actor, Wait: true, Commit: func() error {
 			if err := srv.settings.check("commit"); err != nil {
 				return &commitError{err}
@@ -1279,6 +1301,10 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 	ctx := request.Context()
 	if body.Trigger != nil {
 		writeError(writer, http.StatusBadRequest, "trigger: a run has no trigger of its own; change the pipeline's settings instead")
+		return
+	}
+	if body.Timeout != nil || body.Retries != nil || body.Priority != nil {
+		writeError(writer, http.StatusBadRequest, "timeout, retries and priority are settings of the pipeline, not of one run; change the pipeline's settings instead")
 		return
 	}
 	if err := srv.pools().CheckOverrides(body); err != nil {

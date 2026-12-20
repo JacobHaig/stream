@@ -83,7 +83,7 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 			return nil, fmt.Errorf("pipeline %s: %w", declared.Name, err)
 		}
 		options := []schedule.PipelineOption{schedule.Origin("sql", originPath(cfg.Dir, declared)), schedule.Freshness(declared.Freshness),
-			schedule.Compute(specs[i].Compute)}
+			schedule.Compute(specs[i].Compute), schedule.WithPolicy(PolicyOf(effective.Settings))}
 		if store.refreshPending(declared.Name) {
 			options = append(options, schedule.RefreshAtStart("a full refresh for saved settings that the service stopped before"))
 		}
@@ -283,6 +283,17 @@ func Trigger(t config.Trigger) (schedule.Trigger, error) {
 		return schedule.CronTrigger(c), nil
 	}
 	return schedule.Trigger{}, fmt.Errorf("unknown trigger %q", t.Kind)
+}
+
+// PolicyOf converts the timeout, retries and priority of a pipeline's
+// settings to a scheduler policy.
+func PolicyOf(settings config.Settings) schedule.Policy {
+	retries := schedule.Retries{Backoff: settings.Retries.Backoff, MaxBackoff: settings.Retries.MaxBackoff,
+		Kinds: slices.Clone(settings.Retries.Kinds)}
+	if settings.Retries.Count != nil {
+		retries.Limited, retries.Count = true, *settings.Retries.Count
+	}
+	return schedule.Policy{Timeout: settings.Timeout, Retries: retries, Priority: settings.Priority}
 }
 
 // configLogger returns a logger to stderr with the config's level and

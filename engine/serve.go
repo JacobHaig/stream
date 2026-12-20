@@ -53,6 +53,24 @@ type RunOptions struct {
 	// from there. A scheduler closes it to get the pipeline idle, such as
 	// for a settings change, without waiting for the input to stop.
 	Yield <-chan struct{}
+	// Timeout, when more than 0, is how long the update may run. An update
+	// that runs longer stops between two steps, as a canceled one does
+	// (a commit that has started finishes first), but it ends as failed:
+	// its error is a *TimeoutError and its run_failed event has the error
+	// kind ErrorKindTimeout. The next update continues from the last
+	// checkpoint.
+	Timeout time.Duration
+}
+
+// TimeoutError is the error of an update that ran longer than its
+// RunOptions.Timeout.
+type TimeoutError struct {
+	Pipeline string
+	Timeout  time.Duration
+}
+
+func (timeout *TimeoutError) Error() string {
+	return fmt.Sprintf("the update of %s ran longer than its timeout of %s and was stopped", timeout.Pipeline, timeout.Timeout)
 }
 
 // UpdateResult is the outcome of one update.
@@ -436,6 +454,11 @@ func (e *Engine) update(ctx context.Context, l *live, lr *liveRunner, opts RunOp
 	before := e.statusOf(r.def)
 	res := UpdateResult{Pipeline: r.def.name}
 	r.updateFirst = 0
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, opts.Timeout, &TimeoutError{Pipeline: r.def.name, Timeout: opts.Timeout})
+		defer cancel()
+	}
 	err := func() error {
 		r.setState(StateWaiting)
 		if err := r.acquire(ctx); err != nil {

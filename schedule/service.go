@@ -306,6 +306,13 @@ type pipe struct {
 	// freshness is the state of each table of the pipeline that declared
 	// a freshness bound (empty when none did).
 	freshness []observe.FreshnessStatus
+
+	// policy is the pipeline's update timeout, retries and priority.
+	// gaveUp, when set, says why the pipeline stopped trying a failed
+	// update by itself: only a person's run, a full refresh, Resume or a
+	// settings change starts it again.
+	policy Policy
+	gaveUp string
 }
 
 // request is an update asked for by a person, an upstream or the start.
@@ -850,10 +857,10 @@ func (p *pipe) loop(ctx, hard context.Context, firstClosed bool) {
 			p.next = budgetWake
 			t = time.NewTimer(time.Until(budgetWake))
 			timer = t.C
-		case p.request == nil && !p.paused && p.wanted == 0:
+		case p.request == nil && !p.paused && p.wanted == 0 && p.gaveUp == "":
 			if next, ok := p.trig.next(lastCheck, s.cfg.idle); ok {
 				if p.failures > 0 {
-					next = laterOf(next, p.lastFail.Add(backoff(s.cfg.failBackoff, p.failures)))
+					next = laterOf(next, p.lastFail.Add(p.retryDelay(s.cfg.failBackoff)))
 				}
 				if p.throttled {
 					// Over a limit whose action is throttle: the same work,
@@ -946,23 +953,20 @@ func laterOf(a, b time.Time) time.Time {
 	return a
 }
 
-func backoff(base time.Duration, failures int) time.Duration {
-	d := base
-	for i := 1; i < failures && d < 10*time.Minute; i++ {
-		d *= 2
-	}
-	return min(d, 10*time.Minute)
-}
-
 func stopTimer(t *time.Timer) {
 	if t != nil {
 		t.Stop()
 	}
 }
 
-// held reports whether pause holds the current request (with s.mu held).
+// held reports whether the current request waits (with s.mu held): for
+// Resume, or for a person after the pipeline stopped retrying a failure.
+// A person's run and a full refresh are never held.
 func (pipeline *pipe) held() bool {
-	return pipeline.paused && (pipeline.request == nil || pipeline.request.cause != observe.CauseManual && !pipeline.request.fullRefresh)
+	if pipeline.request != nil && (pipeline.request.cause == observe.CauseManual || pipeline.request.fullRefresh) {
+		return false
+	}
+	return pipeline.paused || pipeline.gaveUp != ""
 }
 
 // waitUpstreams waits, queued, until the upstreams finished their first
@@ -1058,7 +1062,7 @@ func (p *pipe) check(ctx context.Context) (newData bool, reason string, forced b
 	s.mu.Lock()
 	info := p.info
 	failures := p.failures
-	failed := failures > 0 && time.Since(p.lastFail) >= backoff(s.cfg.failBackoff, failures)
+	failed := failures > 0 && time.Since(p.lastFail) >= p.retryDelay(s.cfg.failBackoff)
 	s.mu.Unlock()
 	if cp.Pending {
 		return true, "an unfinished epoch is pending", false
@@ -1178,6 +1182,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	p.request = nil
 	p.canceled = false
 	info := p.info
+	timeout := p.policy.Timeout
 	settings := p.settings
 	if req.settings != "" {
 		settings = req.settings
@@ -1276,7 +1281,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	eng := s.eng
 	s.mu.Unlock()
 	res, err := eng.RunPipeline(uctx, p.name, engine.RunOptions{FullRefresh: req.fullRefresh, Cause: req.cause, Reason: req.reason,
-		Settings: settings, Actor: req.actor, Yield: yield})
+		Settings: settings, Actor: req.actor, Yield: yield, Timeout: timeout})
 	if req.definition != nil {
 		// Back to the pipeline's own definition at once, whatever the
 		// outcome, even when the update was canceled: the service's
@@ -1564,41 +1569,52 @@ func (s *Service) release(p *pipe) {
 // endUpdate records the outcome of an update.
 func (s *Service) endUpdate(p *pipe, req *request, err error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	p.cancel = nil
-	p.queued = nil
+	s.endUpdateLocked(p, req, err)
+	gaveUp := p.gaveUp
+	s.mu.Unlock()
+	if err != nil && gaveUp != "" {
+		s.rec.ServiceEvent(p.name, "retries_stopped", "warn",
+			"the pipeline stops trying by itself: "+gaveUp+"; run it, fully refresh it or change its settings to start it again")
+	}
+}
+
+// endUpdateLocked is endUpdate with s.mu held.
+func (service *Service) endUpdateLocked(pipeline *pipe, req *request, err error) {
+	pipeline.cancel = nil
+	pipeline.queued = nil
 	if req.fullRefresh {
-		p.refreshing = false
-		for _, d := range p.downstreams {
-			s.wakeLocked(s.byName[d])
+		pipeline.refreshing = false
+		for _, downstream := range pipeline.downstreams {
+			service.wakeLocked(service.byName[downstream])
 		}
 	}
-	if p.trig.Kind() == "once" {
-		p.done = true
+	if pipeline.trig.Kind() == "once" {
+		pipeline.done = true
 	}
 	switch {
 	case err != nil:
-		p.lastErr = err.Error()
-		p.failures++
-		p.lastFail = time.Now()
-		s.setState(p, observe.PipelineFailed)
-	case p.waiting != "":
-		p.lastErr = ""
-		p.failures = 0
-		s.setState(p, observe.PipelineWaiting)
+		pipeline.lastErr = err.Error()
+		pipeline.failures++
+		pipeline.lastFail = time.Now()
+		pipeline.gaveUp = pipeline.giveUp(engine.ErrorKindOf(err))
+		service.setState(pipeline, observe.PipelineFailed)
+	case pipeline.waiting != "":
+		pipeline.lastErr = ""
+		pipeline.failures, pipeline.gaveUp = 0, ""
+		service.setState(pipeline, observe.PipelineWaiting)
 	default:
-		p.lastErr = ""
-		p.failures = 0
-		if p.done {
-			s.setState(p, observe.PipelineCompleted)
-		} else if p.paused {
-			s.setState(p, observe.PipelinePaused)
+		pipeline.lastErr = ""
+		pipeline.failures, pipeline.gaveUp = 0, ""
+		if pipeline.done {
+			service.setState(pipeline, observe.PipelineCompleted)
+		} else if pipeline.paused {
+			service.setState(pipeline, observe.PipelinePaused)
 		} else {
-			s.setState(p, observe.PipelineIdle)
+			service.setState(pipeline, observe.PipelineIdle)
 		}
 	}
-	if s.stopped {
-		s.setState(p, observe.PipelineStopped)
+	if service.stopped {
+		service.setState(pipeline, observe.PipelineStopped)
 	}
 }
 
@@ -1847,6 +1863,10 @@ func (s *Service) Resume(name string, opts ...ControlOption) error {
 	s.mu.Lock()
 	p, err := s.get(name)
 	held := err == nil && p.budgetHeld
+	if err == nil {
+		p.gaveUp = "" // Resume starts a pipeline that stopped retrying too
+		s.wakeLocked(p)
+	}
 	if err == nil && !held {
 		p.paused = false
 		if p.state == observe.PipelinePaused {
@@ -2079,7 +2099,7 @@ func (s *Service) Trigger(name string) (Trigger, bool) {
 // snapshot builds the API view of a pipeline (with s.mu held).
 func (s *Service) snapshot(p *pipe) observe.Pipeline {
 	out := observe.Pipeline{Name: p.name, State: p.state, Paused: p.paused, Trigger: p.trig.API(), Compute: p.pool(),
-		RunOverride: p.override, SettingsHash: p.settings,
+		RunOverride: p.override, SettingsHash: p.settings, Priority: p.policy.Priority, RetriesStopped: p.gaveUp,
 		Origin: p.origin, Path: p.path, Upstreams: nonNil(p.upstreams), Downstreams: nonNil(p.downstreams),
 		Tables: len(p.info.Tables), TableKinds: p.info.TableKinds(), Sources: len(p.info.Sources), Queued: p.queued, StateBytes: p.stateBytes,
 		History: []observe.UpdatePoint{}, Budget: p.budgetView()}

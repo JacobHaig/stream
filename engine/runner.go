@@ -326,13 +326,20 @@ func (r *runner) finish(ctx context.Context, start time.Time, err error) State {
 	if waiting {
 		err = nil // a Triggered run whose input is not there yet
 	}
-	r.result = err
 	// An error after ctx was canceled is usually a stop, not a failure:
 	// the pipeline was interrupted, and resumes from its checkpoints. An
 	// error that is the pipeline's own verdict on its data is a failure
 	// whenever it arrived, or a run that was already failing would look
 	// like a clean shutdown.
-	r.stopped = err != nil && ctx.Err() != nil && (retryable(err) || isContextError(err))
+	timeout, timedOut := errors.AsType[*TimeoutError](context.Cause(ctx))
+	if timedOut && err != nil && (retryable(err) || isContextError(err)) {
+		// The update ran out of time: a failure of its own, not a stop,
+		// so that it is counted, retried by its policy and alerted on. An
+		// error that is the pipeline's verdict on its data keeps its kind.
+		err = timeout
+	}
+	r.stopped = err != nil && ctx.Err() != nil && !timedOut && (retryable(err) || isContextError(err))
+	r.result = err
 	r.markRefreshDone(false)
 	r.markCaughtUp(err == nil)
 

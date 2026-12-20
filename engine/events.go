@@ -251,6 +251,7 @@ const (
 	ErrorKindUpstream    = "upstream"    // an upstream pipeline failed
 	ErrorKindWaiting     = "waiting"     // the input is not there yet (not a failure)
 	ErrorKindCanceled    = "canceled"    // the run was stopped
+	ErrorKindTimeout     = "timeout"     // the update ran longer than RunOptions.Timeout
 	ErrorKindOther       = "other"
 	// ErrorKindBudget is declared in budget.go, beside what raises it.
 )

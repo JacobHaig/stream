@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -756,7 +757,7 @@ var (
 	freshnessKeys        = []string{"measure", "warn_after", "error_after", "event_column", "mode", "every", "unachievable"}
 )
 
-var settingKeys = []string{"compute", "parameters", "trigger", "parallelism", "refresh_policy", "schema_evolution", "ingestion", "expectations", "budget", "freshness", "lineage"}
+var settingKeys = []string{"compute", "parameters", "trigger", "parallelism", "refresh_policy", "schema_evolution", "ingestion", "expectations", "budget", "freshness", "lineage", "timeout", "retries", "priority"}
 
 func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 	what += "." + key
@@ -795,6 +796,20 @@ func (d *decoder) setting(key string, v *node, what string, s *Settings) {
 			d.boolean(value, what+"."+key, &s.Lineage.Capture)
 			s.Lineage.Set = true
 		})
+	case "timeout":
+		if text, present := d.scalar(v, what); present {
+			timeout, err := ParseTimeout(text)
+			if err != nil {
+				d.errorf(v, "%s: %v", what, err)
+				return
+			}
+			s.Timeout = timeout
+		}
+	case "retries":
+		s.Retries = Retries{}
+		d.retries(v, what, &s.Retries)
+	case "priority":
+		d.integer(v, what, math.MinInt32, &s.Priority)
 	}
 }
 

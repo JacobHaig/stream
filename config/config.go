@@ -98,6 +98,13 @@
 //	    capture: false                 # true: record which files each epoch read, for
 //	                                   # 'stream lineage TABLE --version N'. Versions
 //	                                   # already written cannot be given them later.
+//	  timeout: 0                       # how long one update may run; 0: no limit
+//	  retries:                         # how a failed update is tried again
+//	    count: 3                       # default: no limit; 0: never by itself
+//	    backoff: 30s                   # the first delay; it doubles after each failure
+//	    max_backoff: 10m               # the largest delay
+//	    on: [source, timeout]          # failure kinds to try again; default: every kind
+//	  priority: 0                      # higher goes first in a full compute pool
 //
 //	secrets:                           # where {{secret:name}} values come from
 //	  file: ./secrets.env              # name=value lines; STREAM_SECRET_<NAME> wins
@@ -411,6 +418,18 @@ type Settings struct {
 	// Lineage says what the pipeline records about where its data came
 	// from.
 	Lineage Lineage
+	// Timeout is how long one update may run. An update that runs longer
+	// is stopped between two steps and fails with the error kind
+	// "timeout". 0, the default, sets no limit.
+	Timeout time.Duration
+	// Retries is how a failed update is tried again. The zero value tries
+	// again for as long as the pipeline fails.
+	Retries Retries
+	// Priority orders the updates that wait for a slot of the same compute
+	// pool: a higher priority goes first, and updates of one priority go
+	// in the order they started to wait. The default is 0; a priority may
+	// be negative.
+	Priority int
 }
 
 // Lineage is what a pipeline records about where its data came from, beyond
@@ -444,6 +463,7 @@ func (settings Settings) inherit() Settings {
 	settings.Budget = settings.Budget.Clone()
 	settings.Parameters = maps.Clone(settings.Parameters)
 	settings.ParameterTypes = maps.Clone(settings.ParameterTypes)
+	settings.Retries = settings.Retries.clone()
 	if count := settings.Ingestion.ChunkRetries; count != nil {
 		settings.Ingestion.ChunkRetries = new(*count)
 	}
