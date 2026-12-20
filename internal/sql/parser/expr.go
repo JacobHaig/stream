@@ -177,9 +177,17 @@ func (p *parser) parsePrefix() ast.Expr {
 			p.next()
 			x = &ast.Cast{CastPos: x.Pos(), X: x, Type: p.parseType()}
 		case p.isPunct("["):
-			p.failAt(p.tok(), "subscripts ([...]) are not supported", "arrays and maps are not supported yet; to read a field of JSON text, use get_json_object(column, '$.path')")
+			lbrack := p.next()
+			index := p.parseExpr()
+			p.expectPunct("]")
+			x = &ast.Subscript{Collection: x, Lbrack: lbrack.Pos, Index: index}
+		case p.isPunct(".") && (p.peek(1).Kind == token.Word || p.peek(1).Kind == token.QuotedIdent):
+			// After a column reference this is (col).field: parseColumnRef
+			// takes the dotted parts of a reference itself.
+			p.next()
+			x = &ast.FieldAccess{Struct: x, Name: p.parseNamePart("field name")}
 		case p.isPunct(":") && (p.peek(1).Kind == token.Word || p.peek(1).Kind == token.QuotedIdent):
-			p.failAt(p.tok(), "the : JSON path operator is not supported", "use get_json_object(column, '$.path')")
+			p.failAt(p.tok(), "the : JSON path operator is not supported", "use get_json_object(column, '$.path'), or from_json(column, 'a INT, ...').a")
 		default:
 			return x
 		}

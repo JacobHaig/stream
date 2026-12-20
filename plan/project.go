@@ -71,6 +71,11 @@ func contains(ss []string, s string) bool {
 
 // projectOp computes the SELECT list of p over in.
 func projectOp(p Project, in *op) (*op, error) {
+	for index, item := range p.Items {
+		if _, _, generates := generatorOf(item); generates {
+			return generateOp(p, in, index)
+		}
+	}
 	var (
 		cols   []relCol
 		exprs  []bexpr
@@ -97,7 +102,7 @@ func projectOp(p Project, in *op) (*op, error) {
 		if err != nil {
 			return nil, err
 		}
-		c := relCol{name: outName(it), kind: b.kind, decimal: b.decimal, floor: floorOf(it.Expr, b, in.rel)}
+		c := relCol{name: outName(it), kind: b.kind, decimal: b.decimal, nested: b.nested, floor: floorOf(it.Expr, b, in.rel)}
 		if b.col >= 0 && !b.konst {
 			c.table = in.rel.cols[b.col].table
 		} else {
@@ -267,7 +272,7 @@ func starItems(it Item, in rel, cols *[]relCol, exprs *[]bexpr, from *[]colFrom,
 	first := len(*cols)
 	for _, i := range pos {
 		*cols = append(*cols, in.cols[i])
-		*exprs = append(*exprs, bexpr{kind: in.cols[i].kind, col: i, eval: func(r row.Row) row.Value { return r.Get(i) }})
+		*exprs = append(*exprs, bexpr{kind: in.cols[i].kind, decimal: in.cols[i].decimal, nested: in.cols[i].nested, col: i, eval: func(r row.Row) row.Value { return r.Get(i) }})
 		*from = append(*from, identityFrom(0, i))
 		*reads = append(*reads, i)
 	}
@@ -305,7 +310,7 @@ func starItems(it Item, in rel, cols *[]relCol, exprs *[]bexpr, from *[]colFrom,
 		if err != nil {
 			return err
 		}
-		c := relCol{name: r.Name, kind: b.kind, decimal: b.decimal, floor: floorOf(r.Expr, b, in)}
+		c := relCol{name: r.Name, kind: b.kind, decimal: b.decimal, nested: b.nested, floor: floorOf(r.Expr, b, in)}
 		if b.col >= 0 && !b.konst {
 			c.table = in.cols[b.col].table
 		} else {

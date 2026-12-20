@@ -84,6 +84,21 @@ var catalog = []*Func{
 		Doc: "day(d): the day of the month, 1 to 31.",
 	},
 	{
+		Name: "explode", Class: Generator, Params: []Param{p("collection", Of(Array, Map))}, MinArgs: 1,
+		Rule: Fixed, Returns: Null, Deterministic: true,
+		Doc: "explode(collection): one row for each element of an array (column col) or each entry of a map (columns key and value). Write it as a whole select item; no row for a NULL or empty input.",
+	},
+	{
+		Name: "explode_outer", Class: Generator, Params: []Param{p("collection", Of(Array, Map))}, MinArgs: 1,
+		Rule: Fixed, Returns: Null, Deterministic: true,
+		Doc: "explode_outer(collection): as explode, and one row of NULLs for a NULL or empty input.",
+	},
+	{
+		Name: "from_json", Class: Scalar, Params: []Param{p("json", Text), constant("schema", Text)}, MinArgs: 2,
+		Rule: Fixed, Returns: Struct, Deterministic: true,
+		Doc: "from_json(json, schema): the JSON text read into the type the schema declares, such as 'a INT, b ARRAY<STRING>' (a STRUCT), 'ARRAY<INT>' or 'MAP<STRING, BIGINT>'; NULL if the text is not valid JSON, and NULL for a field that does not fit its type.",
+	},
+	{
 		Name: "get_json_object", Class: Scalar, Params: []Param{p("json", Text), constant("path", Text)}, MinArgs: 2,
 		Rule: Fixed, Returns: String, Deterministic: true,
 		Doc: "get_json_object(json, path): the value at a JSONPath such as '$.a.b[0]' in the JSON text, as a string; NULL if the path is missing or the text is not valid JSON.",
@@ -154,6 +169,16 @@ var catalog = []*Func{
 		Doc: "nullif(x, y): NULL if x = y, else x.",
 	},
 	{
+		Name: "posexplode", Class: Generator, Params: []Param{p("collection", Of(Array, Map))}, MinArgs: 1,
+		Rule: Fixed, Returns: Null, Deterministic: true,
+		Doc: "posexplode(collection): as explode, with a column pos first: the position of the element, from 0.",
+	},
+	{
+		Name: "posexplode_outer", Class: Generator, Params: []Param{p("collection", Of(Array, Map))}, MinArgs: 1,
+		Rule: Fixed, Returns: Null, Deterministic: true,
+		Doc: "posexplode_outer(collection): as posexplode, and one row of NULLs for a NULL or empty input.",
+	},
+	{
 		Name: "read_files", Class: Table, Params: []Param{constant("path", Text)}, MinArgs: 1,
 		NamedOptions: true, Deterministic: true,
 		Doc: "read_files(path, format => 'json' | 'csv', option => value, ...): the files under path as a table. Read with STREAM, it is an incremental source of new files.",
@@ -204,6 +229,11 @@ var catalog = []*Func{
 		Doc: "to_date(x [, fmt]): x as a DATE, parsing a string with the Databricks datetime pattern fmt (default yyyy-MM-dd); NULL if it does not parse.",
 	},
 	{
+		Name: "to_json", Class: Scalar, Params: []Param{p("value", Nested)}, MinArgs: 1,
+		Rule: Fixed, Returns: String, Deterministic: true,
+		Doc: "to_json(value): an ARRAY, STRUCT or MAP as JSON text; a DECIMAL is written as a string of its digits.",
+	},
+	{
 		Name: "to_timestamp", Class: Scalar, Params: []Param{p("x", Of(String, Date, Timestamp)), constant("fmt", Text)}, MinArgs: 1,
 		Rule: Fixed, Returns: Timestamp, Deterministic: true,
 		Doc: "to_timestamp(x [, fmt]): x as a TIMESTAMP, parsing a string with the Databricks datetime pattern fmt (default: ISO 8601); NULL if it does not parse.",
@@ -250,14 +280,14 @@ var unsupported = func() map[string]string {
 	add("window functions (OVER ...) are not supported yet",
 		"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile",
 		"lag", "lead", "first_value", "last_value", "nth_value")
-	add("arrays, maps and structs are not supported yet",
+	add("arrays, maps and structs come only from from_json for now; read a part with x.field, x[0] or m['key']",
 		"array", "map", "struct", "named_struct", "element_at", "size", "array_contains",
 		"collect_list", "collect_set", "array_agg", "split", "sequence", "map_keys", "map_values")
-	add("generator functions are not supported yet",
-		"explode", "explode_outer", "posexplode", "posexplode_outer", "inline", "stack")
+	add("only explode, explode_outer, posexplode and posexplode_outer are supported",
+		"inline", "inline_outer", "stack")
 	add("use count(DISTINCT x) for an exact count",
 		"approx_count_distinct")
-	add("use get_json_object(column, '$.path') to read one field of JSON text",
-		"from_json", "to_json", "schema_of_json", "json_tuple")
+	add("use from_json(column, 'a INT, ...') to read JSON text, or get_json_object(column, '$.path') for one field",
+		"schema_of_json", "json_tuple")
 	return m
 }()
