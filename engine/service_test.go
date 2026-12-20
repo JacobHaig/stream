@@ -57,18 +57,18 @@ func TestServiceS3CrashRecovery(t *testing.T) {
 	for _, point := range []hookPoint{hookAfterOffsets, hookAfterExec, hookAfterTables, hookAfterNodes, hookAfterState, hookAfterCommit} {
 		t.Run(string(point), func(t *testing.T) {
 			tables, ckpt := serviceLake(t)
-			in := newSalesInputs()
+			inputs := newSalesInputs()
 			customers := customerBatch()
-			in.customers.Insert(customers...)
+			inputs.customers.Insert(customers...)
 			var orders []Order
 			push := func(first int64) {
 				batch := orderBatch(first, 25)
 				orders = append(orders, batch...)
-				in.orders.Insert(batch...)
+				inputs.orders.Insert(batch...)
 			}
 			run := func(opts ...Option) (*Engine, error) {
 				engine := New(testOpts(ckpt, opts...)...)
-				if err := engine.Add(salesPipeline(tables, in, nil), Triggered()); err != nil {
+				if err := engine.Add(salesPipeline(tables, inputs, nil), Triggered()); err != nil {
 					t.Fatal(err)
 				}
 				return engine, engine.Run(t.Context())
@@ -78,8 +78,8 @@ func TestServiceS3CrashRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			push(25)
-			crash := withHook(func(_ string, at hookPoint, epoch uint64) error {
-				if at == point && epoch == 2 {
+			crash := withHook(func(_ string, reached hookPoint, epoch uint64) error {
+				if reached == point && epoch == 2 {
 					return permanent(errCrash)
 				}
 				return nil
@@ -127,13 +127,13 @@ func TestServiceS3LostCommitResponse(t *testing.T) {
 	tables, ckpt := serviceLake(t)
 	transport := &lostCommit{suffix: "/sales/" + epochKey(commitsDir, 1, ".json")}
 	open := Opener(s3.Opener(s3.Config{HTTPClient: &http.Client{Transport: transport}, RetryBaseDelay: time.Millisecond}))
-	in := newSalesInputs()
+	inputs := newSalesInputs()
 	customers := customerBatch()
-	in.customers.Insert(customers...)
+	inputs.customers.Insert(customers...)
 	orders := orderBatch(0, 30)
-	in.orders.Insert(orders...)
+	inputs.orders.Insert(orders...)
 	engine := New(testOpts(ckpt, open)...)
-	if err := engine.Add(salesPipeline(tables, in, nil), Triggered()); err != nil {
+	if err := engine.Add(salesPipeline(tables, inputs, nil), Triggered()); err != nil {
 		t.Fatal(err)
 	}
 	if err := engine.Run(t.Context()); err != nil {
@@ -147,7 +147,7 @@ func TestServiceS3LostCommitResponse(t *testing.T) {
 		t.Errorf("status %+v, want epoch 1", status)
 	}
 	again := New(testOpts(ckpt)...)
-	if err := again.Add(salesPipeline(tables, in, nil), Triggered()); err != nil {
+	if err := again.Add(salesPipeline(tables, inputs, nil), Triggered()); err != nil {
 		t.Fatal(err)
 	}
 	if err := again.Run(t.Context()); err != nil {
@@ -256,8 +256,8 @@ func TestServiceKafkaCrashRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			produceEvents(t, client, topic, 40, 40)
-			crash := withHook(func(_ string, at hookPoint, epoch uint64) error {
-				if at == point && epoch == 2 {
+			crash := withHook(func(_ string, reached hookPoint, epoch uint64) error {
+				if reached == point && epoch == 2 {
 					produceEvents(t, client, topic, 80, 40) // written while the epoch runs
 					return permanent(errCrash)
 				}

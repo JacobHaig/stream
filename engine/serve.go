@@ -460,6 +460,9 @@ func (e *Engine) update(ctx context.Context, l *live, lr *liveRunner, opts RunOp
 		defer cancel()
 	}
 	err := func() error {
+		if r.draining() {
+			return ErrStopped // Stop came while this update waited for its turn
+		}
 		r.setState(StateWaiting)
 		if err := r.acquire(ctx); err != nil {
 			return err
@@ -536,13 +539,15 @@ func (e *Engine) statusOf(d *pipelineDef) Status {
 }
 
 // Stop ends the updates of an engine that runs them with RunPipeline. It
-// stops the running updates between steps, as a cancel of their context
-// does, and waits until they return: an epoch being committed finishes
-// first. If ctx ends before they return, Stop cancels the commits too
-// (which is safe: the epochs are replayed) and returns ctx's error once
-// they return. Then it releases the checkpoint lease taken by Start or
-// the first update. After Stop, Start and RunPipeline return ErrStopped.
-// Stop of an engine that never started does nothing.
+// drains the engine (see Drain): each running update finishes and commits
+// the epoch it is in, starts no other, and returns ErrStopped, so the next
+// start has nothing to replay. Stop waits until they return. If ctx ends
+// first, Stop cuts the updates short: it stops them between steps, as a
+// cancel of their context does, and cancels their commits too (which is
+// safe: the epochs are replayed), and returns ctx's error once they
+// return. Then it releases the checkpoint lease taken by Start or the
+// first update. After Stop, Start and RunPipeline return ErrStopped. Stop
+// of an engine that never started does nothing.
 func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Lock()
 	l := e.live
@@ -559,7 +564,8 @@ func (e *Engine) Stop(ctx context.Context) error {
 		idle = l.idle
 	}
 	e.mu.Unlock()
-	l.stopCancel(ErrStopped)
+	e.Drain()
+	defer l.stopCancel(ErrStopped)
 	if idle == nil {
 		l.finish(ctx)
 		return nil
@@ -569,6 +575,7 @@ func (e *Engine) Stop(ctx context.Context) error {
 		l.finish(ctx)
 		return nil
 	case <-ctx.Done():
+		l.stopCancel(ErrStopped)
 		l.hardCancel()
 		<-idle
 		l.finish(ctx)
