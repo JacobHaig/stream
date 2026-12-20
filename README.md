@@ -1025,6 +1025,26 @@ definition fingerprint under `<storage>/_catalog/_lineage/`, readable with
 no service running. See `go doc ./lineage` and
 [examples/table-lineage](examples/table-lineage/).
 
+## Use the API from an agent (MCP)
+
+`stream mcp` lets an AI agent, such as Claude Code, read the state of a
+running server. It speaks the Model Context Protocol on stdin and stdout,
+and each tool calls the server's HTTP API and returns its JSON. Add it to
+the agent's MCP config:
+
+```json
+{"mcpServers": {"stream": {"command": "stream", "args": ["mcp"],
+  "env": {"STREAM_SERVER": "http://127.0.0.1:8081"}}}}
+```
+
+The tools read: `server_info`, `list_pipelines`, `get_pipeline`,
+`recent_updates`, `get_update`, `table_info`, `event_log`,
+`get_settings`, and `dry_run_settings`, which says what a settings change
+would do to each table and saves nothing. The tools that change the
+service, `run_pipeline`, `pause_pipeline` and `resume_pipeline`, are
+offered only when you start it with `stream mcp --allow-writes`. Put the
+server's token in `STREAM_TOKEN` when it has one.
+
 ## Examples
 
 [examples/](examples/README.md) has one standalone program per folder, each
