@@ -120,8 +120,32 @@ pipeline memory target from the project.
 
 `pools` lists the compute pools (see "Pipeline settings"): `name`,
 `description`, `parallelism`, `memory_bound`, `max_concurrent_updates`
-(0: no limit), `running` (updates that hold a slot now) and `pipelines`.
-The pool `default` is always there.
+(0: no limit), `running` (updates that hold a slot now), `queued`
+(updates that wait for a slot), `pipelines`, and `maintenance`, the open
+maintenance window that holds the pool (absent when none does). The pool
+`default` is always there.
+
+`maintenance` lists the maintenance windows of `stream.yaml`, in its
+order, and where each stands:
+
+```json
+{"maintenance": [
+  {"pool": "large", "cron": "0 2 * * SUN", "timezone": "Europe/Berlin", "duration_seconds": 7200,
+   "reason": "database backup", "open": true, "since": "2026-12-20T01:00:00Z", "until": "2026-12-20T03:00:00Z",
+   "next": "2026-12-27T01:00:00Z"},
+  {"pipeline": "billing", "cron": "@daily", "duration_seconds": 900, "open": false, "next": "2026-12-21T00:00:00Z"}]}
+```
+
+A window holds a `pool` or one `pipeline`. It opens each time `cron`
+matches, in `timezone` (absent: the server's zone), and stays open for
+`duration_seconds`. `since` and `until` are set while it is `open`;
+`next` is when the next one opens. While a window is open, the pipelines
+it holds start no update by themselves: their requests wait and run when
+it closes. An update that already runs or holds a queue place finishes,
+and `run` and `full-refresh` still run. Each pipeline it holds gets a
+`maintenance_started` and a `maintenance_ended` event, and the window a
+`maintenance_started` and a `maintenance_ended` notice (see
+"Notifications").
 
 ## GET /api/info
 
@@ -179,8 +203,20 @@ body); it is absent otherwise. The saved settings come back as soon as
 that update ends.
 
 `links[].to.table` is the name of the reading source (for SQL pipelines,
-the table name it reads). `queued` is `{"reason": "...", "since": "..."}`
-while an update waits for a slot or for an upstream refresh.
+the table name it reads). `queued` is `{"reason": "...", "since": "...",
+"pool": "large"}` while an update waits for a slot or for an upstream
+refresh. `pool` is set when it waits for a slot of a compute pool, and
+`reason` then says how full the pool is, such as `waiting for a slot in
+pool large (1 of 1 in use, 2 waiting before it)`, or `waiting for a slot
+of the service (...)` for the service's own limit. In a full pool the
+updates go by `priority` (higher first), then in the order they arrived.
+
+`priority` is the pipeline's priority in its pool (absent when 0).
+`retries_stopped`, when set, says why the pipeline stopped trying a
+failed update by itself (its `retries` setting): a `run`, a
+`full-refresh`, a `resume` or a settings change starts it again.
+`maintenance` is the open maintenance window that holds the pipeline, as
+in `GET /api/compute`; it is absent when none does.
 
 ## GET /api/pipelines/{p}
 
@@ -582,7 +618,8 @@ cannot be applied to versions already written.
   "now": "2026-12-07T15:41:58Z",
   "running": [{"pipeline": "ingest", "update": {"id": "24", "state": "running", "elapsed_ms": 1900, "progress": 0.5, "...": "Update summary"},
                "flows": [{"table": "page_views", "state": "running", "stage": "run", "progress": 0.5, "rows_read": 0, "...": "Flow without operators"}]}],
-  "queued": [{"pipeline": "analytics", "reason": "woken by ingest (page_views version 35)", "since": "2026-12-07T15:41:56Z"}],
+  "queued": [{"pipeline": "analytics", "reason": "waiting for a slot in pool large (1 of 1 in use)", "since": "2026-12-07T15:41:56Z",
+              "pool": "large", "priority": 5}],
   "waiting": [{"pipeline": "billing", "reason": "waiting for column user_id from source raw (table silver)"}],
   "scheduled": [{"pipeline": "analytics", "trigger": {"kind": "every", "every": "1m0s"}, "next_check": "2026-12-07T15:42:49Z"}],
   "recent": [{"pipeline": "ingest", "id": "23", "state": "completed", "...": "Update summary"}],
@@ -1033,8 +1070,24 @@ with its own settings is installed.
  "schema_evolution": "rescue", "on_violation": "drop", "lineage_capture": false,
  "ingestion": {"mode": "permissive", "skip_mode": "file", "chunk_retries": 5,
                "schema_policy": "evolve", "memory_bound": "256MiB"},
- "parameters": {"min_amount": "100"}}
+ "parameters": {"min_amount": "100"},
+ "timeout": "30m", "retries": {"count": 3, "backoff": "30s", "max_backoff": "10m", "on": ["source", "timeout"]},
+ "priority": 10}
 ```
+
+`timeout`, `retries` and `priority` are the pipeline's update policy, as
+in `stream.yaml`. `timeout` is how long one update may run (`"0"`: no
+limit); an update that runs longer stops and fails with the error kind
+`timeout`. `retries.count` is how many times a failed update is tried
+again by itself (absent: no limit), `backoff` the first delay, which
+doubles up to `max_backoff`, and `on` the failure kinds to try again
+(`choices` lists them; absent: every kind). A `retries` value replaces
+the one of `stream.yaml` whole. `priority` orders the pipeline's updates
+in a full compute pool, higher first. A policy change applies at once and
+does not replace the definition; the result has `"policy_changed": true`.
+`GET` shows the three fields in `file` and `effective`, and their sources
+in `sources`. They are fields of a SQL pipeline of `stream.yaml`; a
+pipeline built in Go sets them in code (`schedule.WithPolicy`).
 
 The trigger kinds are `every` (`every`), `on_arrival` (`every` is how
 often to look for files, `settle` how long a file must be unchanged),
@@ -1196,7 +1249,9 @@ settings:
 {"parameters": {"min_amount": "20"}, "compute": "large", "parallelism": 8}
 ```
 
-The body takes the fields of the PUT body except `trigger`.
+The body takes the fields of the PUT body except `trigger`, `timeout`,
+`retries` and `priority`, which belong to the pipeline, not to one run
+(400).
 `full_refresh=true` and `dry_run=true` are query flags, as on `PUT`. Only
 that update uses the body. The scheduler
 installs the run's definition when the update gets its slots, and puts
@@ -1240,6 +1295,54 @@ The schemas are also in the repository, under `config/schema/`. Tests
 keep them equal to the keys the parser takes and to the fields of the
 settings body.
 
+## Notifications
+
+`stream serve` posts notices to the webhooks of `notifications:` in
+`stream.yaml`. A rule picks the events each target gets, and may limit
+them to some pipelines:
+
+| Event | When | `details` |
+|---|---|---|
+| `update_failed` | an update failed | `failures_in_a_row`, and `retry_in_seconds` or `retries_stopped` |
+| `freshness_warn`, `freshness_breach`, `freshness_recovered` | a table's freshness level changed | `measure`, `age_seconds`, `previous`, `bound_seconds`, `cause` |
+| `settings_changed` | a pipeline's saved settings changed | `fields` (names, not values), `settings_hash`, `definition_changed`, `full_refresh` |
+| `budget_held` | a budget limit paused or failed a pipeline | `dimension`, `action`, `used`, `limit`, `window_end`, `auto_resume` |
+| `maintenance_started`, `maintenance_ended` | a maintenance window opened or closed | `cron`, `duration_seconds`, `pipelines`, `reason`, `until` |
+
+Each notice is one `POST` with this body (format `json`, the default):
+
+```json
+{"version": 1, "id": "5f1c0a9e2b7d4c3a8e6f0b1d", "service": "shop",
+ "event": "update_failed", "level": "error", "pipeline": "orders",
+ "message": "update 12 failed (source): read landing/2.json: ...; it is tried again in 1m0s",
+ "time": "2026-12-19T10:42:00Z", "update_id": 12, "error_kind": "source",
+ "details": {"failures_in_a_row": 2, "retry_in_seconds": 60}}
+```
+
+`version` changes only when a change would break a reader. `id`
+identifies the delivery: a retry sends the same `id`, so a receiver can
+drop a repeat. `level` is `info`, `warn` or `error`. `pipeline` is absent
+for a window of a pool, which has `pool`; `update_id`, `error_kind`,
+`table` and `details` are absent when they do not apply.
+
+Headers: `X-Stream-Event` (the event), `X-Stream-Delivery` (the `id`), and
+for a target with a `secret`, `X-Stream-Timestamp` (Unix seconds) and
+`X-Stream-Signature`: `sha256=` and the hex HMAC-SHA256, keyed with the
+secret, of the timestamp, a `.`, and the body. Compute the same, compare
+with a constant-time compare, and refuse a timestamp far from your clock.
+
+With `format: slack` the body is a Slack incoming-webhook message:
+`{"text": "[shop] orders: update 12 failed (source): ..."}`.
+
+Delivery never holds a pipeline up. Each target has a queue of 100
+notices and its own worker; when the queue is full, the notice is
+dropped. An attempt has `timeout` (default 5s). A network error, a 5xx
+or a 429 is tried again up to `retries` times (default 3), after 1s, 2s,
+4s and so on; any other answer fails at once. A failed or dropped
+delivery is a `notification_failed` or `notification_dropped` event, and
+every outcome counts in `stream_notifications_total`. When the server
+stops, it sends what is queued for up to 10 seconds.
+
 ## Monitoring
 
 `GET /metrics` (Prometheus text format):
@@ -1264,7 +1367,7 @@ settings body.
 | `stream_state_rows_updated_total`, `stream_state_rows_removed_total` | counter | pipeline, node |
 | `stream_state_rows_expired_total` (entries a watermark dropped), `stream_late_rows_total` (rows a watermark dropped as late) | counter | pipeline, node |
 | `stream_table_files_added_total`, `stream_table_files_removed_total` | counter | pipeline, table |
-| `stream_failures_total` | counter | pipeline, kind (`source`, `compute`, `table`, `sink`, `state`, `checkpoint`, `expectation`, `schema`, `upstream`, `waiting`, `canceled`, `other`) |
+| `stream_failures_total` | counter | pipeline, kind (`source`, `compute`, `table`, `sink`, `state`, `checkpoint`, `expectation`, `gate`, `schema`, `contract`, `upstream`, `budget_exceeded`, `timeout`, `waiting`, `canceled`, `other`) |
 | `stream_epoch_alloc_bytes_total` | counter | pipeline |
 | `stream_epoch_gc_pause_seconds_total` | counter | pipeline |
 | `stream_epoch_cpu_seconds_total` | counter | pipeline |
@@ -1278,6 +1381,10 @@ settings body.
 | `stream_table_bytes`, `stream_table_files`, `stream_table_rows`, `stream_table_versions` | gauge | pipeline, table |
 | `stream_table_last_commit_timestamp_seconds` | gauge | pipeline, table |
 | `stream_event_log_dropped_lines_total` | counter | pipeline |
+| `stream_pool_queue_seconds` | histogram | pool: how long each update waited for its slots (of the pool, then of the service) |
+| `stream_pool_queued` | gauge | pool (`""`: the service's own limit): updates that wait for a slot now |
+| `stream_pool_slots`, `stream_pool_slots_in_use` | gauge | pool: its `max_concurrent_updates` (0: no limit), and the slots in use |
+| `stream_notifications_total` | counter | target, event, outcome (`delivered`, `failed`, `dropped`) |
 | `process_cpu_seconds_total` | counter | |
 | `go_memstats_heap_alloc_bytes`, `go_memory_total_bytes` | gauge | |
 | `go_goroutines` | gauge | |

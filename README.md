@@ -835,6 +835,96 @@ See [examples/run-budgets](examples/run-budgets/).
 The same server runs inside a Go program with `server.New` (Go pipelines)
 or `server.FromConfig` (a loaded `stream.yaml`).
 
+### Timeouts, retries and priority
+
+Each pipeline says how long one update may run, how a failed update is
+tried again, and which updates go first when its compute pool is full.
+They are settings like the others: in `defaults:`, a pipeline's entry, or
+the saved settings (`stream settings set`, the dashboard).
+
+```yaml
+defaults:
+  timeout: 30m                      # 0 (the default): no limit
+  retries:
+    count: 3                        # default: no limit; 0: never by itself
+    backoff: 30s                    # the first delay; it doubles after each failure
+    max_backoff: 10m
+    on: [source, timeout]           # failure kinds to try again; default: every kind
+pipelines:
+  - name: billing
+    sql: pipelines/billing
+    priority: 10                    # higher goes first in a full pool
+```
+
+An update that runs past its timeout stops and fails with the error kind
+`timeout`. Its epochs are safe: the next update resumes from the last
+checkpoint. When a pipeline has used its retries, or fails with a kind
+that is not in `on`, it stops trying by itself. The dashboard and the API
+(`retries_stopped`) say why. A run you start, a full refresh, a resume or
+a settings change starts it again. A pipeline's own `retries` block
+replaces the one of `defaults:` whole.
+
+When a pool is full, the waiting updates go by `priority`, then in the
+order they arrived. A queued update says why it waits, such as `waiting
+for a slot in pool large (1 of 1 in use, 2 waiting before it)`, and
+`/metrics` has `stream_pool_queue_seconds`, `stream_pool_queued`,
+`stream_pool_slots` and `stream_pool_slots_in_use` for each pool.
+
+### Notifications
+
+`stream serve` can post what happens to webhooks: a failed update, a
+freshness level change, a settings change, a pipeline held by its budget,
+and a maintenance window that opens or closes.
+
+```yaml
+notifications:
+  targets:
+    ops:
+      url: ${OPS_WEBHOOK}           # or url_file: /run/secrets/ops_webhook
+      secret: ${OPS_HMAC}           # optional; or secret_file; signs each request
+      timeout: 5s
+      retries: 3                    # on no answer, a 5xx or a 429
+    chat:
+      url: ${SLACK_WEBHOOK}
+      format: slack                 # a Slack incoming webhook; no Slack app needed
+  rules:
+    - on: [update_failed, freshness_breach, budget_held]
+      targets: [ops, chat]
+    - on: [settings_changed]
+      targets: [ops]
+      pipelines: [billing]          # default: every pipeline
+```
+
+The events are `update_failed`, `freshness_warn`, `freshness_breach`,
+`freshness_recovered`, `settings_changed`, `budget_held`,
+`maintenance_started` and `maintenance_ended`. Each target has its own
+queue, so a slow webhook never holds a pipeline up. When a queue is full,
+a notice is dropped. A delivery that fails or is dropped is an event in
+the event log and a count in `stream_notifications_total`. A webhook URL
+is never printed: a Slack URL is itself a secret. The body and the
+signature are in [server/API.md](server/API.md#notifications).
+
+### Maintenance windows
+
+A maintenance window holds a compute pool or one pipeline on a
+schedule, for example while a database is backed up:
+
+```yaml
+maintenance:
+  - pool: large                     # or pipeline: billing
+    cron: "0 2 * * SUN"             # when each window opens
+    timezone: Europe/Berlin         # default: the local zone
+    duration: 2h
+    reason: database backup         # optional
+```
+
+While a window is open, the pipelines it holds start no update by
+themselves. New input and upstream commits wait, and run when the window
+closes. An update that already runs finishes. A run you start, or a full
+refresh, still runs. The compute page of the dashboard lists the windows,
+and a held pipeline says until when. The API has them in `GET
+/api/compute`, and on the pool and the pipeline that an open window holds.
+
 ### Collect a support bundle
 
 `stream support-bundle` puts the state of a running server into one
@@ -1090,8 +1180,9 @@ or failing pipeline is still checked. Each level change writes exactly one
 event — `freshness_warn`, `freshness_breach` or `freshness_recovered` —
 names the upstream table or source that is late, and shows up in
 `stream_table_freshness_seconds`, `stream_table_freshness_state`, the API
-and the dashboard. Set `freshness.webhook` in `stream.yaml` for one JSON
-POST per level change; route the rest through Prometheus and Alertmanager.
+and the dashboard. Add a rule on those events under `notifications:` (see
+"Notifications") for one webhook POST per level change, or route them
+through Prometheus and Alertmanager.
 The lag is rebuilt from the commit log and the committed offsets, so a
 restart neither clears an open breach nor raises it twice. While a source
 cannot be listed, or has input waiting that it cannot date, a table can
