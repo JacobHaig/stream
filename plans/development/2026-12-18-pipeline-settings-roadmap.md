@@ -34,7 +34,7 @@ Everything below marked "On main" merged on 2026-12-19 (PRs #9, #11 to
 | The editor's role and discovery (IA phase 6, G4) | On main | #13 |
 | `stream settings`, `stream support-bundle`, `stream mcp` | On main | #16, #17, #19 |
 | The check script's engine timeout; a steady epochs timing test | On main | #20 |
-| S4: typed parameters; secret references; JSON Schema (Phase 1 items 1, 4, 6) | Done on the branch; ADR-0027 and ADR-0028 are Proposed | `feat/typed-parameters` |
+| S4: typed parameters; secret references; JSON Schema (Phase 1 items 1, 4, 6) | Done; ADR-0027 and ADR-0028 are Proposed | #27 (`feat/typed-parameters`) |
 | Settings history, diff, rollback; named tokens and actors (Phase 1 items 2, 3); `stream settings history`, `diff --from --to`, `rollback`, `If-Match` on `set` and `reset` | Done, in review | `feat/settings-history`, PR #24 |
 | Timeouts, retry policy, webhooks, pool priority and visibility, maintenance windows (Phase 2) | In progress | `feat/ops-policies` |
 | Nested routes, pipeline tabs, G1, G2 (IA phase 5) | In progress | `feat/ui-routes` |
