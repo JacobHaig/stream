@@ -124,6 +124,10 @@ type Update struct {
 	// under its hash (GET /api/pipelines/{p}/settings/records/{hash}).
 	// Empty when the update named none (an engine run without a service).
 	SettingsHash string `json:"settings_hash,omitempty"`
+	// Actor names who asked for the update, such as the name of the API
+	// token a person used to run it. Empty when the service started it on
+	// its own (a schedule, new data, an upstream).
+	Actor string `json:"actor,omitempty"`
 
 	Queued     time.Time  `json:"queued"`
 	Started    *time.Time `json:"started"`
@@ -387,6 +391,10 @@ type Event struct {
 	// on the text of Error: source, compute, table, sink, state,
 	// checkpoint, expectation, schema, upstream, waiting, canceled, other.
 	ErrorKind string `json:"error_kind,omitempty"`
+	// Actor names who asked for what the event reports, such as the name
+	// of the API token used to pause a pipeline or save its settings.
+	// Empty when the service acted on its own.
+	Actor string `json:"actor,omitempty"`
 }
 
 // PipelineState is the state of a pipeline in the service.

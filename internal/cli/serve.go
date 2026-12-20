@@ -166,7 +166,7 @@ func printBanner(env *Env, cfg *config.Config, ln net.Addr) {
 		g.add("metrics", base+"metrics")
 	}
 	switch {
-	case cfg.Server.AuthToken != "":
+	case cfg.Server.AuthToken != "" || len(cfg.Server.Tokens) > 0:
 		g.add("auth", "bearer token required (Authorization: Bearer <token>)")
 	case config.IsLoopback(hostOf(cfg.Server.Address)):
 		g.add("auth", "none (this machine only)")

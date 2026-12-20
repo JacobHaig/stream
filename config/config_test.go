@@ -67,7 +67,7 @@ func TestPlanExample(t *testing.T) {
 		Storage:     "s3://lake/shop",
 		Checkpoints: "s3://lake/_checkpoints",
 		Server:      Server{Address: "127.0.0.1:8080", Dashboard: true, Metrics: true},
-		History:     History{MaxUpdates: DefaultMaxUpdates, Retention: DefaultRetention},
+		History:     History{MaxUpdates: DefaultMaxUpdates, Retention: DefaultRetention, SettingsVersions: DefaultSettingsVersions},
 		Log:         Log{Level: "info", Format: "text"},
 		Freshness:   FreshnessService{Check: DefaultFreshCheck},
 		Defaults:    def,

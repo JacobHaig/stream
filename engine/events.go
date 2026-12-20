@@ -131,6 +131,9 @@ type Event struct {
 	// Settings is, on a run_started event, what RunOptions.Settings
 	// named: the settings the update ran with.
 	Settings string `json:"settings,omitempty"`
+	// Actor is, on a run_started event, what RunOptions.Actor named: who
+	// asked for the update. Empty when the service started it on its own.
+	Actor string `json:"actor,omitempty"`
 	// FullRefresh is set on a run_started event of an update that was
 	// asked to rebuild the pipeline from the start of its sources
 	// (RunOptions.FullRefresh). The full_refresh event reports the

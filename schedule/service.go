@@ -315,6 +315,9 @@ type request struct {
 	reason      string
 	fullRefresh bool
 	since       time.Time
+	// actor names who asked for the update (By); empty for the
+	// service's own.
+	actor string
 	// definition, when set, is the definition RunWith gave this update
 	// alone. The update installs it once it has its slots and puts the
 	// pipeline's own back as soon as it ends, so while it waits, and after
@@ -1219,7 +1222,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	if id == 0 {
 		id = s.rec.Begin(p.name, req.cause, req.reason, req.fullRefresh)
 	}
-	s.rec.ServiceEvent(p.name, "update_queued", "info", fmt.Sprintf("update %d queued: %s", id, orText(req.reason, req.cause)))
+	s.rec.ActionEvent(p.name, req.actor, "update_queued", "info", fmt.Sprintf("update %d queued: %s", id, orText(req.reason, req.cause)))
 
 	// A run with its own settings puts the pipeline's own definition back
 	// when it ends. If that failed, put it back now, before this update.
@@ -1273,7 +1276,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	eng := s.eng
 	s.mu.Unlock()
 	res, err := eng.RunPipeline(uctx, p.name, engine.RunOptions{FullRefresh: req.fullRefresh, Cause: req.cause, Reason: req.reason,
-		Settings: settings, Yield: yield})
+		Settings: settings, Actor: req.actor, Yield: yield})
 	if req.definition != nil {
 		// Back to the pipeline's own definition at once, whatever the
 		// outcome, even when the update was canceled: the service's
@@ -1745,13 +1748,14 @@ func (s *Service) get(name string) (*pipe, error) {
 
 // RunNow asks for an update of the pipeline now (cause manual). It runs
 // even when the pipeline is paused. It returns at once.
-func (s *Service) RunNow(name string) error {
-	return s.ask(name, &request{cause: observe.CauseManual, reason: "run now"})
+func (s *Service) RunNow(name string, opts ...ControlOption) error {
+	return s.ask(name, &request{cause: observe.CauseManual, reason: "run now", actor: actorOf(opts)})
 }
 
 // FullRefresh asks for a full refresh of the pipeline and of every
 // pipeline downstream of it; each refreshes after its upstreams did.
-func (s *Service) FullRefresh(name string) error {
+func (s *Service) FullRefresh(name string, opts ...ControlOption) error {
+	actor := actorOf(opts)
 	s.mu.Lock()
 	if !s.running || s.stopped {
 		s.mu.Unlock()
@@ -1782,11 +1786,11 @@ func (s *Service) FullRefresh(name string) error {
 			reason = "full refresh of upstream " + name
 		}
 		q.refreshing = true
-		q.request = &request{cause: observe.CauseFullRefresh, reason: reason, fullRefresh: true, since: time.Now()}
+		q.request = &request{cause: observe.CauseFullRefresh, reason: reason, fullRefresh: true, since: time.Now(), actor: actor}
 		s.wakeLocked(q)
 	}
 	s.mu.Unlock()
-	s.rec.ServiceEvent(name, "full_refresh_requested", "info", fmt.Sprintf("full refresh of %d pipeline(s)", len(set)))
+	s.rec.ActionEvent(name, actor, "full_refresh_requested", "info", fmt.Sprintf("full refresh of %d pipeline(s)", len(set)))
 	return nil
 }
 
@@ -1816,7 +1820,7 @@ func (s *Service) ask(name string, r *request) error {
 // Pause stops new updates of the pipeline (a running one finishes).
 // Requests that arrive while paused (upstream commits) run on Resume;
 // RunNow and FullRefresh still run.
-func (s *Service) Pause(name string) error {
+func (s *Service) Pause(name string, opts ...ControlOption) error {
 	s.mu.Lock()
 	p, err := s.get(name)
 	if err == nil {
@@ -1828,7 +1832,7 @@ func (s *Service) Pause(name string) error {
 	}
 	s.mu.Unlock()
 	if err == nil {
-		s.rec.ServiceEvent(name, "paused", "info", "paused")
+		s.rec.ActionEvent(name, actorOf(opts), "paused", "info", "paused")
 	}
 	return err
 }
@@ -1839,7 +1843,7 @@ func (s *Service) Pause(name string) error {
 // records the resume in the event log and keeps the limit that held it
 // quiet until its window resets. Without that quiet the next epoch would
 // pass the same window total again and a resume would buy one epoch.
-func (s *Service) Resume(name string) error {
+func (s *Service) Resume(name string, opts ...ControlOption) error {
 	s.mu.Lock()
 	p, err := s.get(name)
 	held := err == nil && p.budgetHeld
@@ -1859,7 +1863,7 @@ func (s *Service) Resume(name string) error {
 			return err
 		}
 	}
-	s.rec.ServiceEvent(name, "resumed", "info", "resumed")
+	s.rec.ActionEvent(name, actorOf(opts), "resumed", "info", "resumed")
 	return nil
 }
 
@@ -1867,7 +1871,7 @@ func (s *Service) Resume(name string) error {
 // stops between steps; the exactly-once protocol makes the stop safe and
 // the next update continues from the last checkpoint. It returns the id
 // of the canceled update, or ErrNotRunning.
-func (s *Service) Cancel(name string) (int64, error) {
+func (s *Service) Cancel(name string, opts ...ControlOption) (int64, error) {
 	s.mu.Lock()
 	p, err := s.get(name)
 	if err != nil {
@@ -1891,7 +1895,7 @@ func (s *Service) Cancel(name string) (int64, error) {
 			}
 			s.wakeLocked(p)
 			s.mu.Unlock()
-			s.rec.ServiceEvent(name, "update_canceled", "info", "a pending request was dropped")
+			s.rec.ActionEvent(name, actorOf(opts), "update_canceled", "info", "a pending request was dropped")
 			return req.updateID, nil
 		}
 		s.mu.Unlock()
@@ -1901,7 +1905,7 @@ func (s *Service) Cancel(name string) (int64, error) {
 	p.cancel()
 	s.mu.Unlock()
 	u, _ := s.rec.CurrentSummary(name)
-	s.rec.ServiceEvent(name, "update_canceled", "info", fmt.Sprintf("update %d canceled", u.ID))
+	s.rec.ActionEvent(name, actorOf(opts), "update_canceled", "info", fmt.Sprintf("update %d canceled", u.ID))
 	return u.ID, nil
 }
 

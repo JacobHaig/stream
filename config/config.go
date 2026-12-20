@@ -30,13 +30,17 @@
 //	  address: 127.0.0.1:8081          # loopback only by default
 //	  dashboard: true
 //	  metrics: true                    # Prometheus text format at /metrics
-//	  auth_token: ${STREAM_TOKEN:-}    # default: STREAM_TOKEN
+//	  auth_token: ${STREAM_TOKEN:-}    # default: STREAM_TOKEN; its name is "default"
+//	  tokens:                          # more tokens, each with a name; the
+//	    alice: ${ALICE_TOKEN}          # name is who events and the settings
+//	    deploy-bot: ${CI_TOKEN}        # history say made a change
 //	  allow_unauthenticated: false     # needed to listen on a non-loopback
-//	                                   # address without an auth_token
+//	                                   # address without a token
 //
 //	history:
 //	  max_updates: 1000                # updates per pipeline kept in memory
 //	  retention: 30d                   # how long the event log keeps updates
+//	  settings_versions: 100           # saved settings versions kept per pipeline
 //
 //	log:
 //	  level: info                      # debug, info, warn or error
@@ -150,10 +154,16 @@ import (
 
 // Default values.
 const (
-	DefaultAddress     = "127.0.0.1:8081"
-	DefaultStorage     = "_lake"        // relative to the project folder
-	CheckpointsDir     = "_checkpoints" // default checkpoints: <storage>/_checkpoints
-	DefaultMaxUpdates  = 1000
+	DefaultAddress    = "127.0.0.1:8081"
+	DefaultStorage    = "_lake"        // relative to the project folder
+	CheckpointsDir    = "_checkpoints" // default checkpoints: <storage>/_checkpoints
+	DefaultMaxUpdates = 1000
+	// DefaultSettingsVersions is how many versions of a pipeline's saved
+	// settings the history keeps.
+	DefaultSettingsVersions = 100
+	// DefaultTokenName is the name of auth_token (and of STREAM_TOKEN):
+	// the actor that events record for what is done with it.
+	DefaultTokenName   = "default"
 	DefaultRetention   = 30 * 24 * time.Hour
 	DefaultEvery       = 10 * time.Second
 	DefaultLogLevel    = "info"
@@ -234,8 +244,12 @@ type Server struct {
 	// AuthToken, when set, is the bearer token the API and dashboard
 	// require. Default: the STREAM_TOKEN environment variable.
 	AuthToken Secret
+	// Tokens are more bearer tokens, each with a name. The name is the
+	// actor that events and the settings history record for what is done
+	// with the token. AuthToken is named DefaultTokenName.
+	Tokens []NamedToken
 	// AllowUnauthenticated allows a non-loopback Address with no
-	// AuthToken, and lets anyone who can reach it control the pipelines.
+	// token, and lets anyone who can reach it control the pipelines.
 	// Default false: such a config is an error.
 	AllowUnauthenticated bool
 }
@@ -247,6 +261,15 @@ type History struct {
 	MaxUpdates int
 	// Retention is how long the event log keeps updates. Default 30 days.
 	Retention time.Duration
+	// SettingsVersions is how many versions of each pipeline's saved
+	// settings the settings history keeps. Default 100.
+	SettingsVersions int
+}
+
+// NamedToken is a bearer token with the name of who uses it.
+type NamedToken struct {
+	Name  string
+	Token Secret
 }
 
 // FreshnessService configures the wall-clock freshness checker. It does
@@ -523,8 +546,9 @@ func defaults() *Config {
 	return &Config{
 		Server: Server{Address: DefaultAddress, Dashboard: true, Metrics: true},
 		History: History{
-			MaxUpdates: DefaultMaxUpdates,
-			Retention:  DefaultRetention,
+			MaxUpdates:       DefaultMaxUpdates,
+			Retention:        DefaultRetention,
+			SettingsVersions: DefaultSettingsVersions,
 		},
 		Log:       Log{Level: DefaultLogLevel, Format: DefaultLogFormat},
 		Freshness: FreshnessService{Check: DefaultFreshCheck},

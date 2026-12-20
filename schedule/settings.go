@@ -69,6 +69,9 @@ type Change struct {
 	// after the change. Every later update records it
 	// (observe.Update.SettingsHash), except a run with its own settings.
 	Settings string
+	// Actor names who asked for the change, such as the name of the API
+	// token used. The change's events and its update record it.
+	Actor string
 	// Commit persists the change, such as the file of saved settings.
 	// Change calls it when every check passed and, for a definition, the
 	// engine has the new one, but before anything of the change is used
@@ -140,7 +143,7 @@ func (service *Service) Change(ctx context.Context, name string, change Change) 
 	if reason == "" {
 		reason = "settings changed"
 	}
-	updateID := service.queueReserved(target, reason, change.FullRefresh)
+	updateID := service.queueReserved(target, reason, change.FullRefresh, change.Actor)
 	service.rec.Register(target.info, target.trig.String())
 	service.mu.Unlock()
 	service.changed(name, change, moved)
@@ -242,10 +245,10 @@ func (service *Service) changeSettings(name string, change Change) error {
 // changed records the events of a change.
 func (service *Service) changed(name string, change Change, moved bool) {
 	if change.Trigger != nil {
-		service.rec.ServiceEvent(name, "settings_changed", "info", "trigger set to "+change.Trigger.String())
+		service.rec.ActionEvent(name, change.Actor, "settings_changed", "info", "trigger set to "+change.Trigger.String())
 	}
 	if moved {
-		service.rec.ServiceEvent(name, "settings_changed", "info", "compute pool set to "+change.Compute)
+		service.rec.ActionEvent(name, change.Actor, "settings_changed", "info", "compute pool set to "+change.Compute)
 	}
 }
 
@@ -350,6 +353,9 @@ type RunOptions struct {
 	// its update records (observe.Update.SettingsHash). Empty records the
 	// pipeline's own.
 	Settings string
+	// Actor names who asked for the run, such as the name of the API
+	// token used. Its update records it.
+	Actor string
 }
 
 // RunWith runs one update of the pipeline with settings given for that
@@ -423,7 +429,7 @@ func (service *Service) RunWith(ctx context.Context, name string, run RunOptions
 		reason = "run with its own settings"
 	}
 	req := &request{cause: observe.CauseManual, reason: reason, since: time.Now(), definition: candidate,
-		generation: target.generation, pool: run.Compute, settings: run.Settings}
+		generation: target.generation, pool: run.Compute, settings: run.Settings, actor: run.Actor}
 	if run.FullRefresh {
 		req.cause, req.fullRefresh = observe.CauseFullRefresh, true
 	}
