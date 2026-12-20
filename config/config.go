@@ -613,6 +613,14 @@ var CronMacros = map[string]string{
 	"@annually": "0 0 1 1 *",
 }
 
+// The defaults of an on_arrival trigger, as String prints them: those of
+// schedule.OnArrival, which a test of package schedule keeps equal (this
+// package cannot import that one).
+const (
+	arrivalCheck  = 250 * time.Millisecond
+	arrivalSettle = time.Second
+)
+
 // Trigger says when a pipeline runs.
 type Trigger struct {
 	Kind TriggerKind
@@ -636,11 +644,14 @@ func (trigger Trigger) String() string {
 	case TriggerEvery:
 		return "every " + formatDuration(trigger.Every)
 	case TriggerOnArrival:
-		out := "on_arrival " + formatDuration(trigger.Every)
-		if trigger.Settle > 0 {
-			out += " settle " + formatDuration(trigger.Settle)
+		check, settle := trigger.Every, trigger.Settle
+		if check <= 0 {
+			check = arrivalCheck
 		}
-		return out
+		if settle <= 0 {
+			settle = arrivalSettle
+		}
+		return "on_arrival " + formatDuration(check) + " settle " + formatDuration(settle)
 	case TriggerCron:
 		if trigger.Timezone != "" {
 			return fmt.Sprintf("cron %q in %s", trigger.Cron, trigger.Timezone)

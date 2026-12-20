@@ -906,7 +906,7 @@ pipelines:
 
 ```sh
 $ stream serve my-lake
-stream serve shop: ingest (on_arrival 0), analytics (cron "@hourly")
+stream serve shop: ingest (on_arrival 250ms settle 1s), analytics (cron "@hourly")
   dashboard    http://127.0.0.1:8081/
   metrics      http://127.0.0.1:8081/metrics
   ...
