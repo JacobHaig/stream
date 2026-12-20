@@ -133,7 +133,7 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 	stats, commits, err := observe.TableSize(ctx, ti.Location)
 	if err != nil {
 		out.Error = err.Error()
-		writeJSON(w, http.StatusOK, out)
+		writeJSON(w, http.StatusOK, tableAnswer{Table: out, Quality: s.tableQuality(p, ti.Name)})
 		return
 	}
 	out.Stats = stats
@@ -193,7 +193,7 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 			out.Schema = observe.Columns(sh[len(sh)-1].Schema)
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, tableAnswer{Table: out, Quality: s.tableQuality(p, ti.Name)})
 }
 
 func trimSource(in string) string {

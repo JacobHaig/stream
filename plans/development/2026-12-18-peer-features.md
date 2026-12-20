@@ -177,6 +177,17 @@ Wave 3 built items 4, 7 and 19 on branch `feat/time-travel` (PR #31):
   two versions** on the Versions tab. The key is the one given, else the
   contract key, else the AUTO CDC keys, else the whole row.
 
+Wave 4 built item 20 on branch `feat/contract-diff`:
+
+- **Contract diff and quality dimensions** (item 20). `stream contract
+  diff OLD NEW` (and `DIR` against the catalog) classifies each change as
+  breaking or compatible for readers and exits 1 on a break that no new
+  major `VERSION` announces; validate and a deploy make the same check.
+  `stream contract quality`, `GET /api/pipelines/{p}/quality` and the
+  table page sort declared rules into completeness, uniqueness, timeliness
+  and validity. See ADR-0038 (Proposed) and
+  [the plan](2026-12-20-contract-diff.md).
+
 ## 7. Recommended next steps
 
 1. Read Feldera's decimal and aggregate design in depth before fixing
