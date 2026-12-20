@@ -97,9 +97,10 @@ func tagKey(name string) string { return tagPrefix + name + ".json" }
 // returns the tag as stored.
 //
 // The version must still be readable: its log entry and every data file
-// it reads must exist. Tag a version while it is inside the retention
-// period: a clean-up that is already running when the tag is created may
-// still delete an older version's files.
+// it reads must exist. A clean-up that runs at the same time and may
+// delete the version's data makes CreateTag fail with ErrCleanUpRunning
+// and leave no tag; try again when it ends. A tag that CreateTag returns
+// is never one that a running clean-up missed (see cleanup.go).
 func CreateTag(ctx context.Context, location string, tag Tag) (Tag, error) {
 	if err := CheckTagName(tag.Name); err != nil {
 		return Tag{}, err
@@ -134,6 +135,21 @@ func CreateTag(ctx context.Context, location string, tag Tag) (Tag, error) {
 		return Tag{}, store.errorf("tag %s: %w; delete it first to move it", tag.Name, ErrTagExists)
 	} else if err != nil {
 		return Tag{}, store.errorf("write tag %s: %w", tag.Name, err)
+	}
+	// The tag is written: from here on every clean-up that starts reads
+	// it. One that started before may not have, so look for its claim,
+	// and then check the version again (see cleanup.go).
+	if err := store.checkNoCleanUp(ctx, tag.Version); err != nil {
+		store.dropOwnTag(ctx, tag.Name, data)
+		return Tag{}, err
+	}
+	again, err := store.stateAtVersion(ctx, tag.Version)
+	if err == nil {
+		err = store.checkFiles(ctx, again)
+	}
+	if err != nil {
+		store.dropOwnTag(ctx, tag.Name, data)
+		return Tag{}, err
 	}
 	return tag, nil
 }
@@ -280,3 +296,7 @@ func (store *store) pinned(ctx context.Context, tableID string, latest int64) ([
 	}
 	return out, nil
 }
+
+// ErrCleanUpRunning is the error (wrapped) of CreateTag when a clean-up
+// that may delete the version's data is running.
+var ErrCleanUpRunning = errors.New("table: a clean-up that may delete that version is running")

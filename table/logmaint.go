@@ -127,7 +127,8 @@ type CleanLogResult struct {
 // retained version needs.
 //
 // It keeps every version whose commit is no older than the retention
-// period and every tagged version (see CreateTag), and it keeps enough
+// period, the latest versions KeepVersions asks for, and every tagged
+// version (see CreateTag), and it keeps enough
 // history below them that the table still opens: the log always starts at a checkpoint, because a reader rebuilds
 // the live file set by reading backwards to one. So it deletes the entries
 // below the newest checkpoint that is at or below the oldest version
@@ -142,7 +143,9 @@ type CleanLogResult struct {
 // Safety. CleanLog deletes oldest first, so what survives is always a
 // stretch of versions ending at the latest one: a crash part way through
 // leaves a shorter log, never one with a hole in it. It writes nothing, so
-// it never competes with a writer for a version.
+// it never competes with a writer for a version. A tag created while it
+// runs is either kept or refused: CleanLog writes a claim before it reads
+// the tags (see cleanup.go).
 func CleanLog(ctx context.Context, location string, opts ...VacuumOption) (CleanLogResult, error) {
 	var cfg vacuumConfig
 	if err := cfg.apply(opts); err != nil {
@@ -165,9 +168,22 @@ func CleanLog(ctx context.Context, location string, opts ...VacuumOption) (Clean
 		return CleanLogResult{}, err
 	}
 	result.OldestVersion = oldest
-	keepFrom, err := store.oldestKeptVersion(ctx, latest, result.Cutoff)
+	keepFrom, err := store.oldestKeptVersion(ctx, latest, result.Cutoff, cfg.versions)
 	if err != nil {
 		return CleanLogResult{}, err
+	}
+	cut, err := store.checkpointAtOrBelow(ctx, keepFrom, oldest)
+	if err != nil || cut == 0 {
+		return result, err
+	}
+	// The claim goes before the tags are read (see cleanup.go): a tag
+	// created from here on either is read below or sees the claim.
+	var claim *cleanUpClaim
+	if !cfg.dryRun {
+		if claim, err = store.claimCleanUp(ctx, "log clean-up", cut); err != nil {
+			return CleanLogResult{}, err
+		}
+		defer claim.release(ctx)
 	}
 	// A tagged version keeps its log entry and those a reader of it
 	// reads: back to the checkpoint at or below it.
@@ -180,54 +196,70 @@ func CleanLog(ctx context.Context, location string, opts ...VacuumOption) (Clean
 		return CleanLogResult{}, err
 	}
 	if len(pinned) > 0 && pinned[0] < keepFrom {
-		keepFrom = pinned[0]
-	}
-	for version := keepFrom; version > oldest; version-- {
-		commit, err := store.readCommit(ctx, version)
-		if errors.Is(err, storage.ErrNotExist) {
-			return result, nil // a hole: leave the log alone
+		if cut, err = store.checkpointAtOrBelow(ctx, pinned[0], oldest); err != nil || cut == 0 {
+			return result, err
 		}
-		if err != nil {
+	}
+	// Delete oldest first, so that what is left is always the newest
+	// stretch of versions.
+	for gone := oldest; gone < cut; gone++ {
+		if !cfg.dryRun {
+			if err := store.claimedDelete(ctx, claim, logKey(gone)); err != nil {
+				return CleanLogResult{}, store.errorf("clean log: version %d: %w", gone, err)
+			}
+		}
+		result.EntriesDeleted++
+	}
+	result.OldestVersion = cut
+	if !cfg.dryRun {
+		if result.LineageDeleted, err = store.expireLineageBelow(ctx, cut); err != nil {
 			return CleanLogResult{}, err
 		}
-		if !commit.Checkpoint {
-			continue
-		}
-		// Delete oldest first, so that what is left is always the newest
-		// stretch of versions.
-		for gone := oldest; gone < version; gone++ {
-			if !cfg.dryRun {
-				if err := store.b.Delete(ctx, logKey(gone)); err != nil {
-					return CleanLogResult{}, store.errorf("clean log: delete version %d: %w", gone, err)
-				}
-			}
-			result.EntriesDeleted++
-		}
-		result.OldestVersion = version
-		if !cfg.dryRun {
-			if result.LineageDeleted, err = store.expireLineageBelow(ctx, version); err != nil {
-				return CleanLogResult{}, err
-			}
-		}
-		return result, nil
 	}
 	return result, nil
 }
 
-// oldestKeptVersion returns the oldest version whose commit is no older
-// than cutoff, or latest when every commit is older. It walks the log back
-// from latest.
-func (store *store) oldestKeptVersion(ctx context.Context, latest int64, cutoff time.Time) (int64, error) {
-	keepFrom := latest
-	for version := latest - 1; version >= 1; version-- {
-		commit, err := store.readCommit(ctx, version)
+// checkpointAtOrBelow returns the newest checkpoint above oldest and at or
+// below version: where the log can start so that version still opens. It
+// returns 0 when there is none, or when the log has a hole, which clean-up
+// leaves alone.
+func (store *store) checkpointAtOrBelow(ctx context.Context, version, oldest int64) (int64, error) {
+	for walk := version; walk > oldest; walk-- {
+		commit, err := store.readCommit(ctx, walk)
 		if errors.Is(err, storage.ErrNotExist) {
-			break
+			return 0, nil
 		}
 		if err != nil {
 			return 0, err
 		}
-		if commit.Timestamp.Before(cutoff) {
+		if commit.Checkpoint {
+			return walk, nil
+		}
+	}
+	return 0, nil
+}
+
+// oldestKeptVersion returns the oldest version the retention keeps: every
+// version back from latest whose commit is no older than cutoff or that is
+// one of the latest versions (when versions is above 0). It returns latest
+// when no older version is kept.
+func (store *store) oldestKeptVersion(ctx context.Context, latest int64, cutoff time.Time, versions int) (int64, error) {
+	keepFrom := latest
+	for version := latest - 1; version >= 1; version-- {
+		if latest-version >= int64(versions) {
+			commit, err := store.readCommit(ctx, version)
+			if errors.Is(err, storage.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				return 0, err
+			}
+			if commit.Timestamp.Before(cutoff) {
+				break
+			}
+		} else if found, err := store.exists(ctx, logKey(version)); err != nil {
+			return 0, err
+		} else if !found {
 			break
 		}
 		keepFrom = version

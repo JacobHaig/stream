@@ -30,8 +30,13 @@ var ErrRetentionTooShort = errors.New("table: retention is below the minimum")
 type VacuumOption func(*vacuumConfig)
 
 type vacuumConfig struct {
+	// retention is the time rule for versions: a version committed within
+	// it is kept. fileAge is the age below which Vacuum keeps any data
+	// file, the floor that protects a writer's uncommitted file.
 	retention  time.Duration
+	fileAge    time.Duration
 	hasPeriod  bool
+	versions   int
 	allowShort bool
 	dryRun     bool
 }
@@ -42,6 +47,18 @@ type vacuumConfig struct {
 // AllowShortRetention as well.
 func Retention(period time.Duration) VacuumOption {
 	return func(cfg *vacuumConfig) { cfg.retention, cfg.hasPeriod = period, true }
+}
+
+// KeepVersions keeps the latest count versions readable, however old they
+// are. Together with Retention, a version is kept when either rule keeps
+// it. Without Retention, the count is the only rule for versions: an
+// older version's log entry goes at once, while a data file stays until
+// it is MinRetention old, which protects a writer's file that is not
+// committed yet. A reader part way through a version that falls out of
+// the count can fail, so keep at least two. A count below 1 keeps no
+// version by count.
+func KeepVersions(count int) VacuumOption {
+	return func(cfg *vacuumConfig) { cfg.versions = max(count, 0) }
 }
 
 // AllowShortRetention lets Retention go below MinRetention.
@@ -64,10 +81,15 @@ func (cfg *vacuumConfig) apply(opts []VacuumOption) error {
 	for _, option := range opts {
 		option(cfg)
 	}
-	if !cfg.hasPeriod {
-		cfg.retention = DefaultRetention
+	switch {
+	case cfg.hasPeriod:
+		cfg.fileAge = cfg.retention
+	case cfg.versions > 0:
+		cfg.retention, cfg.fileAge = 0, MinRetention
+	default:
+		cfg.retention, cfg.fileAge = DefaultRetention, DefaultRetention
 	}
-	if cfg.retention < MinRetention && !cfg.allowShort {
+	if cfg.fileAge < MinRetention && !cfg.allowShort {
 		return fmt.Errorf("%w: %v is below %v; pass AllowShortRetention to use it anyway",
 			ErrRetentionTooShort, cfg.retention, MinRetention)
 	}
@@ -83,8 +105,8 @@ type VacuumResult struct {
 	// retained version still needs, and those too young to be sure of.
 	FilesKept int
 	BytesKept int64
-	// Cutoff is the time the run measured against: a file is deleted only
-	// when no version at or after it needs the file, and the file itself
+	// Cutoff is the time the run measured files against: a file is
+	// deleted only when no retained version needs it, and the file itself
 	// was last written at or before it.
 	Cutoff time.Time
 	// OldestRetainedVersion is the oldest version whose files were kept, or
@@ -100,7 +122,9 @@ type VacuumResult struct {
 // interrupted between writing a file and committing it.
 //
 // A version is retained when it is the latest one, when its commit is no
-// older than the retention period, or when a tag pins it (see CreateTag). Every file any retained version reads —
+// older than the retention period, when it is one of the latest versions
+// KeepVersions asks for, or when a tag pins it (see CreateTag). Every file
+// any retained version reads —
 // the live files of each one, and the files each of their commits added for
 // the change feed — is kept. Reading a version older than the window fails
 // after a Vacuum, which is what the window is for: pick a retention longer
@@ -117,7 +141,9 @@ type VacuumResult struct {
 // file an uncommitted writer holds is kept by its age, which is why
 // retention has a floor (MinRetention). An epoch that stages many files
 // before it commits them can run for longer than any retention, so it marks
-// them, and a marked file is kept whatever its age (see Writer.Stage).
+// them, and a marked file is kept whatever its age (see Writer.Stage). A
+// tag created while Vacuum runs is either kept or refused: Vacuum writes a
+// claim before it reads the tags (see cleanup.go).
 func Vacuum(ctx context.Context, location string, opts ...VacuumOption) (VacuumResult, error) {
 	var cfg vacuumConfig
 	if err := cfg.apply(opts); err != nil {
@@ -127,7 +153,8 @@ func Vacuum(ctx context.Context, location string, opts ...VacuumOption) (VacuumR
 	if err != nil {
 		return VacuumResult{}, err
 	}
-	result := VacuumResult{Cutoff: time.Now().UTC().Add(-cfg.retention), DryRun: cfg.dryRun}
+	now := time.Now().UTC()
+	result := VacuumResult{Cutoff: now.Add(-cfg.fileAge), DryRun: cfg.dryRun}
 	// The markers are read before the log. A staged epoch that commits in
 	// between removes its marker after its log entry is there, so its files
 	// are found by the one or by the other.
@@ -135,7 +162,26 @@ func Vacuum(ctx context.Context, location string, opts ...VacuumOption) (VacuumR
 	if err != nil {
 		return VacuumResult{}, store.errorf("vacuum: %w", err)
 	}
-	needed, oldest, err := store.neededFiles(ctx, result.Cutoff)
+	latest, err := store.latest(ctx)
+	if err != nil {
+		return VacuumResult{}, err
+	}
+	oldest := latest
+	if latest > 0 {
+		if oldest, err = store.oldestKeptVersion(ctx, latest, now.Add(-cfg.retention), cfg.versions); err != nil {
+			return VacuumResult{}, err
+		}
+	}
+	// The claim goes before the tags are read (see cleanup.go): a tag
+	// created from here on either is read below or sees the claim.
+	var claim *cleanUpClaim
+	if !cfg.dryRun && latest > 0 {
+		if claim, err = store.claimCleanUp(ctx, "vacuum", oldest); err != nil {
+			return VacuumResult{}, err
+		}
+		defer claim.release(ctx)
+	}
+	needed, err := store.neededFiles(ctx, latest, oldest)
 	if err != nil {
 		return VacuumResult{}, err
 	}
@@ -145,8 +191,8 @@ func Vacuum(ctx context.Context, location string, opts ...VacuumOption) (VacuumR
 		if cfg.dryRun {
 			break
 		}
-		if err := store.b.Delete(ctx, key); err != nil {
-			return VacuumResult{}, store.errorf("vacuum: delete %s: %w", key, err)
+		if err := store.claimedDelete(ctx, claim, key); err != nil {
+			return VacuumResult{}, store.errorf("vacuum: %w", err)
 		}
 	}
 	result.OldestRetainedVersion = oldest
@@ -160,8 +206,8 @@ func Vacuum(ctx context.Context, location string, opts ...VacuumOption) (VacuumR
 			continue
 		}
 		if !cfg.dryRun {
-			if err := store.b.Delete(ctx, info.Key); err != nil {
-				return VacuumResult{}, store.errorf("vacuum: delete %s: %w", info.Key, err)
+			if err := store.claimedDelete(ctx, claim, info.Key); err != nil {
+				return VacuumResult{}, store.errorf("vacuum: %w", err)
 			}
 		}
 		result.FilesDeleted++
@@ -170,13 +216,12 @@ func Vacuum(ctx context.Context, location string, opts ...VacuumOption) (VacuumR
 	return result, nil
 }
 
-// neededFiles returns the paths of every data file a version at or after
-// cutoff or a tagged version reads, and the oldest version it looked at
-// inside the window. It walks the log back
-// from the latest version until it reaches a commit older than cutoff, or
-// the start of the log, and keeps:
+// neededFiles returns the paths of every data file that a version from
+// oldest to latest or a tagged version reads. oldest is the oldest version
+// the retention keeps (oldestKeptVersion). It keeps:
 //
 //   - the live files of the latest version, which a snapshot reads;
+//   - the live files of each tagged version;
 //   - the files each retained commit added, which the change feed of that
 //     version reads;
 //   - the files the commit one version newer removed, because those were
@@ -184,18 +229,14 @@ func Vacuum(ctx context.Context, location string, opts ...VacuumOption) (VacuumR
 //     latest version that covers every file that was live at any retained
 //     version: one that is not live at the latest version was removed by
 //     some commit after it, and every commit in between is retained too.
-func (store *store) neededFiles(ctx context.Context, cutoff time.Time) (map[string]struct{}, int64, error) {
-	latest, err := store.latest(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
+func (store *store) neededFiles(ctx context.Context, latest, oldest int64) (map[string]struct{}, error) {
 	needed := map[string]struct{}{}
 	if latest == 0 {
-		return needed, 0, nil
+		return needed, nil
 	}
 	current, err := store.stateAt(ctx, latest)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	for _, file := range current.live {
 		needed[file.Path] = struct{}{}
@@ -203,7 +244,7 @@ func (store *store) neededFiles(ctx context.Context, cutoff time.Time) (map[stri
 	// A tagged version keeps its live files, however old it is.
 	pinned, err := store.pinned(ctx, current.tableID, latest)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	for _, version := range pinned {
 		then, err := store.stateAt(ctx, version)
@@ -211,26 +252,21 @@ func (store *store) neededFiles(ctx context.Context, cutoff time.Time) (map[stri
 			continue // its log entry is gone: nothing reads it any more
 		}
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		for _, file := range then.live {
 			needed[file.Path] = struct{}{}
 		}
 	}
-	oldest := latest
 	var removedByNewer []string
-	for version := latest; version >= 1; version-- {
+	for version := latest; version >= oldest && version >= 1; version-- {
 		commit, err := store.readCommit(ctx, version)
 		if errors.Is(err, storage.ErrNotExist) {
 			break // the log was cleaned up to here
 		}
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
-		if version != latest && commit.Timestamp.Before(cutoff) {
-			break
-		}
-		oldest = version
 		for _, path := range removedByNewer {
 			needed[path] = struct{}{}
 		}
@@ -239,5 +275,5 @@ func (store *store) neededFiles(ctx context.Context, cutoff time.Time) (map[stri
 			needed[file.Path] = struct{}{}
 		}
 	}
-	return needed, oldest, nil
+	return needed, nil
 }
