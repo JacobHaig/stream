@@ -2,7 +2,9 @@
 
 - **Date:** 2026-12-08
 - **Status:** The status (§2) and open work (§8) are replaced by the
-  [2026-12-15 handoff](2026-12-15-handoff.md). The other sections still hold.
+  [MVP milestone](2026-12-20-mvp-milestone.md) (the
+  [2026-12-15 handoff](2026-12-15-handoff.md) replaced them first and is
+  now superseded too). The other sections still hold.
 - **For:** the next agent or person who works on this repo with the owner.
 
 Read this file first, then [AGENTS.md](../../AGENTS.md) (the rules),
