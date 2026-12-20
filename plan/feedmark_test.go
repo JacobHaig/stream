@@ -83,7 +83,9 @@ func TestFeedWatermarkBoundsAnAggregate(t *testing.T) {
 func TestFeedWatermarkLateRows(t *testing.T) {
 	source := clicksFeed("ts")
 	run := newRunner(t, compileT(t, hourlyOverFeed(source)))
-	at := func(minutes int) row.Value { return row.Timestamp(watermarkStart.Add(time.Duration(minutes) * time.Minute)) }
+	at := func(minutes int) row.Value {
+		return row.Timestamp(watermarkStart.Add(time.Duration(minutes) * time.Minute))
+	}
 	micros := func(minutes int) int64 { return watermarkStart.Add(time.Duration(minutes) * time.Minute).UnixMicro() }
 	batch := ins(source.schema, row.Make(at(100), row.String("a"), row.Int(1)))
 	batch.Watermarks = &dataflow.FeedWatermarks{Next: map[string]int64{"ts": micros(90)}}
