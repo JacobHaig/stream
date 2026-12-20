@@ -450,6 +450,16 @@ func (p *printer) autoCDC(n *AutoCDC) {
 		p.s(" COLUMNS ")
 		p.columnSelection(n.Columns)
 	}
+	for index, rule := range n.OnUpdate {
+		if index == 0 {
+			p.s(" ON UPDATE SET ")
+		} else {
+			p.s(", ")
+		}
+		p.ident(rule.Column.Name)
+		p.s(" = ")
+		p.expr(rule.Value, 0)
+	}
 	p.s(" STORED AS SCD TYPE ")
 	p.s(strconv.Itoa(n.SCDType))
 	if n.TrackHistory != nil {

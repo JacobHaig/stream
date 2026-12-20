@@ -18,6 +18,7 @@ var fuzzSeeds = []string{
 	"SELECT 1 UNION ALL (SELECT 2 UNION SELECT 3) ORDER BY 1 DESC NULLS FIRST LIMIT 5",
 	"CREATE STREAMING TABLE t (a INT NOT NULL COMMENT 'x', CONSTRAINT c EXPECT (a > 0) ON VIOLATION FAIL UPDATE) TBLPROPERTIES ('k' = 'v') AS SELECT 1",
 	"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) IGNORE NULL UPDATES SEQUENCE BY seq STORED AS SCD TYPE 2 TRACK HISTORY ON * EXCEPT (x)",
+	"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq ON UPDATE SET a = target.a, b = GREATEST(target.b, source.b)",
 	"SELECT 'it''s', \"q\", r'\\d', `a``b`, 1.5e-3, .5, 10L, DATE '2020-01-01' /* c */ -- d",
 	"SELECT `select`(a), `a b`.`c`, t.`from`, left(s, 1), `x``y` AS `from` FROM `x y` CROSS JOIN `left`('p')",
 	"SELECT a NOT BETWEEN 1 AND 2, b NOT IN (1, 2), c IS NOT NULL, NOT d, ~e & f | g ^ h, i <=> j",

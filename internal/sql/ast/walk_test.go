@@ -24,7 +24,7 @@ WHERE a > 1 GROUP BY a HAVING count(*) > 1
 UNION ALL SELECT 1 ORDER BY 1 LIMIT 1;
 CREATE FLOW f COMMENT 'c' AS AUTO CDC INTO t FROM STREAM(s) KEYS (id)
   APPLY AS DELETE WHEN op = 'D' SEQUENCE BY seq COLUMNS * EXCEPT (op)
-  STORED AS SCD TYPE 2 TRACK HISTORY ON (a);
+  ON UPDATE SET a = target.a STORED AS SCD TYPE 2 TRACK HISTORY ON (a);
 CREATE FLOW g AS INSERT INTO t BY NAME SELECT 1;
 `
 
@@ -42,7 +42,7 @@ func TestInspectVisitsEveryNodeType(t *testing.T) {
 	})
 	want := []string{
 		"File", "CreateTable", "ColumnDef", "Constraint", "Property", "CreateFlow",
-		"AutoCDC", "ColumnSelection", "InsertInto", "Query", "CTE", "OrderBy",
+		"AutoCDC", "ColumnSelection", "MergeRule", "InsertInto", "Query", "CTE", "OrderBy",
 		"OrderItem", "Limit", "Select", "SelectItem", "SetOp", "TableName",
 		"TableFunc", "Subquery", "Join", "ColumnRef", "Star", "Literal", "Unary",
 		"Binary", "IsNull", "InList", "Between", "Like", "Case", "When", "Cast",

@@ -139,6 +139,12 @@ func TestStatements(t *testing.T) {
 			"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq STORED AS SCD TYPE 1"},
 		{"CREATE FLOW f AS AUTO CDC INTO t FROM s src KEYS (id) SEQUENCE BY seq",
 			"CREATE FLOW f AS AUTO CDC INTO t FROM s AS src KEYS (id) SEQUENCE BY seq STORED AS SCD TYPE 1"},
+		{`CREATE FLOW f AS AUTO CDC INTO t FROM STREAM(s) ON UPDATE SET
+		    joined = target.joined, best = GREATEST(target.best, source.score),
+		    email = coalesce(source.email, target.email)
+		  STORED AS SCD TYPE 2 KEYS (id) SEQUENCE BY seq`,
+			"CREATE FLOW f AS AUTO CDC INTO t FROM STREAM(s) KEYS (id) SEQUENCE BY seq ON UPDATE SET joined = target.joined, " +
+				"best = greatest(target.best, source.score), email = coalesce(source.email, target.email) STORED AS SCD TYPE 2"},
 		{"CREATE FLOW f AS INSERT INTO t BY NAME SELECT a, b FROM STREAM(s)",
 			"CREATE FLOW f AS INSERT INTO t BY NAME SELECT a, b FROM STREAM(s)"},
 		{"CREATE FLOW backfill AS INSERT INTO ONCE t BY NAME SELECT * FROM old",

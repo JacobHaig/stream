@@ -96,6 +96,12 @@ func Walk(v Visitor, n Node) {
 		walkExpr(v, n.SequenceBy)
 		walkSel(v, n.Columns)
 		walkSel(v, n.TrackHistory)
+		for _, rule := range n.OnUpdate {
+			Walk(v, rule)
+		}
+	case *MergeRule:
+		Walk(v, n.Column)
+		walkExpr(v, n.Value)
 	case *ColumnSelection:
 		walkIdents(v, n.Columns)
 		walkIdents(v, n.Except)

@@ -322,6 +322,7 @@ type CreateFlow struct {
 //	  [APPLY AS DELETE WHEN expr] [APPLY AS TRUNCATE WHEN expr]
 //	  SEQUENCE BY expr
 //	  [COLUMNS (cols) | COLUMNS * EXCEPT (cols)]
+//	  [ON UPDATE SET col = expr [, col = expr ...]]
 //	  [STORED AS SCD TYPE 1 | 2]
 //	  [TRACK HISTORY ON (cols) | TRACK HISTORY ON * EXCEPT (cols)]
 //
@@ -338,6 +339,15 @@ type AutoCDC struct {
 	Columns           *ColumnSelection // nil means all columns
 	SCDType           int              // 1 or 2; 1 if STORED AS is absent
 	TrackHistory      *ColumnSelection // nil if absent (SCD type 2 only)
+	OnUpdate          []*MergeRule     // ON UPDATE SET; nil if absent
+}
+
+// MergeRule is one item of ON UPDATE SET: the value a stored column takes
+// when an event updates a key that has a row. Value reads the row before
+// the event as target.c and the event as source.c (ADR-0037).
+type MergeRule struct {
+	Column *Ident
+	Value  Expr
 }
 
 // ColumnSelection is a list of columns, either named or as all columns but
@@ -789,6 +799,7 @@ func (n *Property) Pos() Pos               { return n.KeyPos }
 func (n *CreateFlow) Pos() Pos             { return n.Create }
 func (n *AutoCDC) Pos() Pos                { return n.Auto }
 func (n *ColumnSelection) Pos() Pos        { return n.SelPos }
+func (rule *MergeRule) Pos() Pos           { return rule.Column.NamePos }
 func (n *InsertInto) Pos() Pos             { return n.Insert }
 func (n *Query) Pos() Pos {
 	if len(n.With) > 0 {
