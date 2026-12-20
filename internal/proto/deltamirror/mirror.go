@@ -336,7 +336,7 @@ func schemaString(cols []parquet.Column) string {
 	}
 	fields := make([]field, len(cols))
 	for i, column := range cols {
-		fields[i] = field{Name: column.Name, Type: deltaType(column.Kind), Nullable: true, Metadata: map[string]any{}}
+		fields[i] = field{Name: column.Name, Type: deltaType(column), Nullable: true, Metadata: map[string]any{}}
 	}
 	encoded, err := json.Marshal(map[string]any{"type": "struct", "fields": fields})
 	if err != nil {
@@ -345,10 +345,12 @@ func schemaString(cols []parquet.Column) string {
 	return string(encoded)
 }
 
-// deltaType names a row kind in Delta's type system. A KindNull column has
-// only ever held NULLs, so any nullable type reads it back the same.
-func deltaType(kind row.Kind) string {
-	switch kind {
+// deltaType names a column's type in Delta's type system. A KindNull column
+// has only ever held NULLs, so any nullable type reads it back the same.
+func deltaType(column parquet.Column) string {
+	switch column.Kind {
+	case row.KindDecimal:
+		return fmt.Sprintf("decimal(%d,%d)", column.Precision, column.Scale)
 	case row.KindBool:
 		return "boolean"
 	case row.KindInt:

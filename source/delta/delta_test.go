@@ -204,8 +204,8 @@ func TestPartitionValues(t *testing.T) {
 		return fmt.Sprintf(`{"name":%q,"type":%q,"nullable":true,"metadata":{}}`, name, kind)
 	}
 	table := newFixture(t)
-	names := []string{"region", "day", "hour", "stock", "open", "rate"}
-	types := []string{"string", "date", "timestamp", "integer", "boolean", "double"}
+	names := []string{"region", "day", "hour", "stock", "open", "rate", "price"}
+	types := []string{"string", "date", "timestamp", "integer", "boolean", "double", "decimal(10,2)"}
 	fields := orderFields
 	for index, name := range names {
 		fields += "," + field(name, types[index])
@@ -218,39 +218,44 @@ func TestPartitionValues(t *testing.T) {
 	}
 	table.commit(protocol(2), metadata("table-1", fields, names...),
 		add("region=a%20b%253A/one.parquet", "region=a b%3A/one.parquet",
-			`"region":"a b:","day":"1969-12-31","hour":"2024-02-29 23:59:59.5","stock":"-7","open":"true","rate":"2.5"`),
-		add("two.parquet", "two.parquet", `"region":"","day":null,"hour":"2024-02-29T23:00:00Z","stock":null,"open":"false","rate":null`))
+			`"region":"a b:","day":"1969-12-31","hour":"2024-02-29 23:59:59.5","stock":"-7","open":"true","rate":"2.5","price":"-12.5"`),
+		add("two.parquet", "two.parquet", `"region":"","day":null,"hour":"2024-02-29T23:00:00Z","stock":null,"open":"false","rate":null,"price":"99999999.99"`))
 	got := text(mustRead(t, table.source(), nil, position(0)))
-	want := "+1(1, customer-1, 0.25, a b:, 1969-12-31, 2024-02-29T23:59:59.5Z, -7, true, 2.5) " +
-		"+1(2, customer-2, 0.5, NULL, NULL, 2024-02-29T23:00:00Z, NULL, false)"
+	want := "+1(1, customer-1, 0.25, a b:, 1969-12-31, 2024-02-29T23:59:59.5Z, -7, true, 2.5, -12.50) " +
+		"+1(2, customer-2, 0.5, NULL, NULL, 2024-02-29T23:00:00Z, NULL, false, NULL, 99999999.99)"
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
+}
+
+// readOtherWriter commits one file of testdata as version 0 of a table with
+// these columns, each written "name type", and reads it.
+func (table *fixture) readOtherWriter(name string, columns ...string) plan.Batch {
+	table.test.Helper()
+	content, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		table.test.Fatal(err)
+	}
+	table.put(name, content)
+	var fields []string
+	for _, column := range columns {
+		name, kind, _ := strings.Cut(column, " ")
+		fields = append(fields, fmt.Sprintf(`{"name":%q,"type":%q,"nullable":true,"metadata":{}}`, name, kind))
+	}
+	table.version = 0
+	table.commit(protocol(1), metadata("table-1", strings.Join(fields, ",")), table.add(name, true))
+	batch := mustRead(table.test, table.source(), nil, position(0))
+	if len(batch.Rows) != 1500 {
+		table.test.Fatal(len(batch.Rows))
+	}
+	return batch
 }
 
 // The files in testdata were written by Arrow's C++ writer, not by the
 // library that reads them here. testdata/make.py says how.
 func TestReadsAnotherWritersFile(t *testing.T) {
 	table := newFixture(t)
-	read := func(name string, columns ...string) plan.Batch {
-		content, err := os.ReadFile(filepath.Join("testdata", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		table.put(name, content)
-		var fields []string
-		for _, column := range columns {
-			name, kind, _ := strings.Cut(column, " ")
-			fields = append(fields, fmt.Sprintf(`{"name":%q,"type":%q,"nullable":true,"metadata":{}}`, name, kind))
-		}
-		table.version = 0
-		table.commit(protocol(1), metadata("table-1", strings.Join(fields, ",")), table.add(name, true))
-		batch := mustRead(t, table.source(), nil, position(0))
-		if len(batch.Rows) != 1500 {
-			t.Fatal(len(batch.Rows))
-		}
-		return batch
-	}
+	read := table.readOtherWriter
 	batch := read("pyarrow.parquet", "flag boolean", "tiny byte", "small short", "whole integer", "big long", "single float",
 		"precise double", "label string", "raw binary", "day date", "at timestamp", "at_nanos timestamp", "added_later string")
 	for index, want := range map[int]string{
@@ -270,6 +275,38 @@ func TestReadsAnotherWritersFile(t *testing.T) {
 		if number := int64(index); index%3 == 2 && change.Row.Get(4) != row.Int(number) {
 			t.Fatalf("row %d holds %v", index, change.Row)
 		}
+	}
+}
+
+// Spark and Delta store a decimal of up to 18 digits as an integer, and
+// Arrow stores every decimal as fixed-length bytes. Both read to the same
+// exact values, 38 digits included.
+func TestReadsAnotherWritersDecimals(t *testing.T) {
+	table := newFixture(t)
+	columns := []string{"price decimal(9,2)", "ledger decimal(18,4)", "huge decimal(38,10)"}
+	integers := table.readOtherWriter("pyarrow-decimal-integers.parquet", columns...)
+	fixed := table.readOtherWriter("pyarrow-decimal-fixed.parquet", columns...)
+	for index, want := range map[int]string{
+		0:    "(-9999999.99, 99999999999999.9999, -9999999999999999999999999999.9999999999)",
+		1:    "()",
+		2:    "(-49.86, -6979.0542, 1000000000000000000246913578.0246913578)",
+		3:    "(-49.79, -6968.5813, -1000000000000000000370370367.0370370367)",
+		1499: "(54.93, 8698.8771, -1000000000000000185061726729.5061726711)",
+	} {
+		if got := integers.Rows[index].Row.String(); got != want {
+			t.Errorf("row %d\ngot  %s\nwant %s", index, got, want)
+		}
+	}
+	for index, change := range integers.Rows {
+		if fixed.Rows[index].Row != change.Row {
+			t.Fatalf("row %d: fixed-length bytes give %v, integers %v", index, fixed.Rows[index].Row, change.Row)
+		}
+	}
+	// A column that Delta's type widening made wider reads the old file
+	// rescaled.
+	wider := table.readOtherWriter("pyarrow-decimal-integers.parquet", "price decimal(12,5)", "ledger decimal(20,4)")
+	if got, want := wider.Rows[2].Row.String(), "(-49.86000, -6979.0542)"; got != want {
+		t.Fatalf("got %s, want %s", got, want)
 	}
 }
 
@@ -310,7 +347,12 @@ func TestRefusals(t *testing.T) {
 		"another format": {func(table *fixture) {
 			table.commit(protocol(1), strings.Replace(metadata("table-1", orderFields), `"parquet"`, `"orc"`, 1))
 		}, `format "orc"`},
-		"decimal": {func(table *fixture) { table.commit(protocol(1), metadata("table-1", column(`"decimal(10,2)"`))) }, `column "odd" has type decimal(10,2)`},
+		"decimal of 39 digits": {func(table *fixture) {
+			table.commit(protocol(1), metadata("table-1", column(`"decimal(39,2)"`)))
+		}, `column "odd" has type decimal(39,2), which is not a decimal`},
+		"negative scale": {func(table *fixture) {
+			table.commit(protocol(1), metadata("table-1", column(`"decimal(10,-2)"`)))
+		}, `column "odd" has type decimal(10,-2), which is not a decimal`},
 		"struct": {func(table *fixture) {
 			table.commit(protocol(1), metadata("table-1", column(`{"type":"struct","fields":[]}`)))
 		}, `column "odd" has a nested type`},
@@ -395,7 +437,48 @@ func TestStoredTypes(t *testing.T) {
 		"text as bytes":         {row.KindBytes, parquet.String().Type(), parquet.ByteArrayValue([]byte("seven")), ""},
 		"decimal as text":       {row.KindString, parquet.Decimal(2, 9, parquet.ByteArrayType).Type(), parquet.ByteArrayValue([]byte("7")), ""},
 	} {
-		convert, err := converter(test.kind, test.stored)
+		convert, err := converter(row.Column{Kind: test.kind}, test.stored)
+		var got row.Value
+		if err == nil {
+			got, err = convert(test.value)
+		}
+		if test.want == "" && err == nil || test.want != "" && (err != nil || got.String() != test.want) {
+			t.Errorf("%s: %v, %v, want %q", name, got, err, test.want)
+		}
+	}
+}
+
+func TestStoredDecimals(t *testing.T) {
+	column := func(precision, scale int) row.Column {
+		return row.Column{Kind: row.KindDecimal, Precision: precision, Scale: scale}
+	}
+	fixed := func(size int) parquet.Type { return parquet.FixedLenByteArrayType(size) }
+	bytesOf := func(data ...byte) parquet.Value { return parquet.FixedLenByteArrayValue(data) }
+	for name, test := range map[string]struct {
+		column row.Column
+		stored parquet.Type
+		value  parquet.Value
+		want   string // empty: refused
+	}{
+		"int32":                     {column(9, 2), parquet.Decimal(2, 9, parquet.Int32Type).Type(), parquet.Int32Value(-1250), "-12.50"},
+		"int64":                     {column(18, 4), parquet.Decimal(4, 18, parquet.Int64Type).Type(), parquet.Int64Value(1), "0.0001"},
+		"one byte":                  {column(3, 1), parquet.Decimal(1, 3, fixed(1)).Type(), bytesOf(0x9c), "-10.0"},
+		"sixteen bytes":             {column(38, 0), parquet.Decimal(0, 38, fixed(16)).Type(), bytesOf(0x4b, 0x3b, 0x4c, 0xa8, 0x5a, 0x86, 0xc4, 0x7a, 0x09, 0x8a, 0x22, 0x3f, 0xff, 0xff, 0xff, 0xff), "99999999999999999999999999999999999999"},
+		"sign bytes in front":       {column(3, 0), parquet.Decimal(0, 3, parquet.ByteArrayType).Type(), parquet.ByteArrayValue(append(bytes.Repeat([]byte{0xff}, 17), 0x85)), "-123"},
+		"too many bytes":            {column(38, 0), parquet.Decimal(0, 38, parquet.ByteArrayType).Type(), parquet.ByteArrayValue(append([]byte{1}, make([]byte, 16)...)), ""},
+		"no bytes":                  {column(38, 0), parquet.Decimal(0, 38, parquet.ByteArrayType).Type(), parquet.ByteArrayValue(nil), ""},
+		"more digits than the type": {column(2, 0), parquet.Decimal(0, 2, parquet.Int32Type).Type(), parquet.Int32Value(100), ""},
+		"a wider column":            {column(12, 5), parquet.Decimal(2, 9, parquet.Int32Type).Type(), parquet.Int32Value(7), "0.07000"},
+		"a smaller scale":           {column(10, 1), parquet.Decimal(2, 9, parquet.Int32Type).Type(), parquet.Int32Value(7), ""},
+		"fewer whole digits":        {column(9, 3), parquet.Decimal(2, 9, parquet.Int32Type).Type(), parquet.Int32Value(7), ""},
+		"a widened integer":         {column(10, 0), parquet.Int32Type, parquet.Int32Value(-7), "-7"},
+		"a widened long":            {column(22, 2), parquet.Int64Type, parquet.Int64Value(7), "7.00"},
+		"a long in too few digits":  {column(19, 0), parquet.Int64Type, parquet.Int64Value(7), ""},
+		"a widened short":           {column(5, 0), parquet.Int(16).Type(), parquet.Int32Value(-7), "-7"},
+		"a double":                  {column(10, 2), parquet.DoubleType, parquet.DoubleValue(1.5), ""},
+		"text":                      {column(10, 2), parquet.String().Type(), parquet.ByteArrayValue([]byte("1.5")), ""},
+	} {
+		convert, err := converter(test.column, test.stored)
 		var got row.Value
 		if err == nil {
 			got, err = convert(test.value)

@@ -307,3 +307,13 @@ func BenchmarkWrite(b *testing.B) {
 		}
 	}
 }
+
+// Spark sizes a FIXED_LEN_BYTE_ARRAY decimal by its precision; a reader
+// such as Spark's checks the length against it.
+func TestDecimalBytesMatchSpark(t *testing.T) {
+	for precision, want := range map[int]int{1: 1, 2: 1, 3: 2, 9: 4, 10: 5, 18: 8, 19: 9, 28: 12, 38: 16} {
+		if got := decimalBytes(precision); got != want {
+			t.Errorf("precision %d: %d bytes, want %d", precision, got, want)
+		}
+	}
+}

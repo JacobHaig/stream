@@ -3,6 +3,7 @@ package delta
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"github.com/parquet-go/parquet-go"
 	"github.com/parquet-go/parquet-go/deprecated"
 	"github.com/parquet-go/parquet-go/format"
+	"github.com/uhstray-io/stream/internal/decimal"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 )
@@ -146,7 +148,7 @@ func openFile(ctx context.Context, bucket storage.Bucket, snap *snapshot, data d
 		if !stored.Leaf() || stored.Repeated() {
 			return nil, fmt.Errorf("column %q is nested in the file", column.Name)
 		}
-		convert, err := converter(column.Kind, stored.Type())
+		convert, err := converter(column, stored.Type())
 		if err != nil {
 			return nil, fmt.Errorf("column %q: %w", column.Name, err)
 		}
@@ -249,10 +251,11 @@ func (reader *fileReader) close() {
 	reader.readers = reader.readers[:0]
 }
 
-// converter returns how to read a stored value as kind. It is nil for a
-// column the file marks as holding only NULLs. A stored type that does not
+// converter returns how to read a stored value into a column. It is nil for
+// a column the file marks as holding only NULLs. A stored type that does not
 // agree with the table's schema is an error, never a guess.
-func converter(kind row.Kind, stored parquet.Type) (func(parquet.Value) (row.Value, error), error) {
+func converter(column row.Column, stored parquet.Type) (func(parquet.Value) (row.Value, error), error) {
+	kind := column.Kind
 	var logical format.LogicalTypeValue
 	if annotation := stored.LogicalType(); annotation != nil {
 		logical = annotation.Value
@@ -266,6 +269,10 @@ func converter(kind row.Kind, stored parquet.Type) (func(parquet.Value) (row.Val
 	}
 	physical := stored.Kind()
 	switch {
+	case kind == row.KindDecimal:
+		if convert := decimalConverter(column, logical, physical); convert != nil {
+			return convert, nil
+		}
 	case kind == row.KindBool && physical == parquet.Boolean:
 		return func(value parquet.Value) (row.Value, error) { return row.Bool(value.Boolean()), nil }, nil
 	case kind == row.KindInt && plain && physical == parquet.Int32:
@@ -308,7 +315,100 @@ func converter(kind row.Kind, stored parquet.Type) (func(parquet.Value) (row.Val
 			}
 		}
 	}
-	return nil, fmt.Errorf("the file stores %s, which does not fit the table's type %s", stored, kind)
+	return nil, fmt.Errorf("the file stores %s, which does not fit the table's type %s", stored, column.TypeName())
+}
+
+// integerDigits is how many digits a decimal needs to hold every integer of
+// a bit width, as Delta's type widening counts them: an integer column may
+// become decimal(10 + k1, k2) with k1 >= k2 >= 0, and a long one
+// decimal(20 + k1, k2).
+var integerDigits = map[int8]int{8: 3, 16: 5, 32: 10, 64: 20}
+
+// decimalConverter returns how to read a stored decimal, or a stored integer
+// that Delta's type widening later made a decimal, into a decimal column. It
+// is nil when the stored type can hold a number the column cannot. A file
+// written before the column widened may have a smaller precision and scale;
+// its values are rescaled exactly.
+//
+// Parquet stores a decimal's unscaled number as an INT32 (precision 1 to 9),
+// an INT64 (to 18), or big-endian two's complement in a FIXED_LEN_BYTE_ARRAY
+// or a BYTE_ARRAY. Spark and Delta write the first three; Arrow writes
+// FIXED_LEN_BYTE_ARRAY for every precision.
+func decimalConverter(column row.Column, logical format.LogicalTypeValue, physical parquet.Kind) func(parquet.Value) (row.Value, error) {
+	var storedScale, storedWhole int
+	switch annotation := logical.(type) {
+	case *format.DecimalType:
+		storedScale, storedWhole = int(annotation.Scale), int(annotation.Precision-annotation.Scale)
+	case *format.IntType:
+		if !annotation.IsSigned || (physical != parquet.Int32 && physical != parquet.Int64) {
+			return nil
+		}
+		storedWhole = integerDigits[annotation.BitWidth]
+	case nil:
+		switch physical {
+		case parquet.Int32:
+			storedWhole = integerDigits[32]
+		case parquet.Int64:
+			storedWhole = integerDigits[64]
+		default:
+			return nil
+		}
+	default:
+		return nil
+	}
+	if storedWhole == 0 || storedScale > column.Scale || storedWhole > column.Precision-column.Scale {
+		return nil
+	}
+	var unscaled func(parquet.Value) (decimal.Int128, error)
+	switch physical {
+	case parquet.Int32:
+		unscaled = func(value parquet.Value) (decimal.Int128, error) { return decimal.FromInt64(int64(value.Int32())), nil }
+	case parquet.Int64:
+		unscaled = func(value parquet.Value) (decimal.Int128, error) { return decimal.FromInt64(value.Int64()), nil }
+	case parquet.FixedLenByteArray, parquet.ByteArray:
+		unscaled = func(value parquet.Value) (decimal.Int128, error) { return bigEndianInt128(value.ByteArray()) }
+	default:
+		return nil
+	}
+	return func(value parquet.Value) (row.Value, error) {
+		number, err := unscaled(value)
+		if err != nil {
+			return row.Null(), err
+		}
+		rescaled, fits := decimal.Rescale(number, storedScale, column.Scale)
+		if !fits || !rescaled.Fits(column.Precision) {
+			return row.Null(), fmt.Errorf("the decimal %s does not fit %s",
+				decimal.String(number, storedScale), column.TypeName())
+		}
+		return row.Decimal(rescaled.High, rescaled.Low, column.Scale), nil
+	}
+}
+
+// bigEndianInt128 reads a two's-complement integer of big-endian bytes. It
+// may have more than 16 bytes, when the ones in front only repeat the sign.
+func bigEndianInt128(data []byte) (decimal.Int128, error) {
+	if len(data) == 0 {
+		return decimal.Int128{}, errors.New("a decimal is stored in no bytes")
+	}
+	fill := byte(0)
+	if data[0]&0x80 != 0 {
+		fill = 0xff
+	}
+	for len(data) > 16 {
+		if data[0] != fill {
+			return decimal.Int128{}, fmt.Errorf("a decimal of %d bytes is out of range", len(data))
+		}
+		data = data[1:]
+	}
+	if data[0]&0x80 != fill&0x80 {
+		return decimal.Int128{}, errors.New("a decimal of more than 16 bytes is out of range")
+	}
+	var padded [16]byte
+	for index := range 16 - len(data) {
+		padded[index] = fill
+	}
+	copy(padded[16-len(data):], data)
+	return decimal.Int128{High: int64(binary.BigEndian.Uint64(padded[:8])), Low: binary.BigEndian.Uint64(padded[8:])}, nil
 }
 
 func milliTimestamp(value parquet.Value) (row.Value, error) {

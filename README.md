@@ -110,8 +110,9 @@ update a supported pipeline already loaded by the service.
 Delta reads start with a snapshot and track added and removed files.
 Use a materialized view for this input. Keep all JSON commits from version
 zero and any files needed by pending updates. This reader cannot start
-from a Delta checkpoint, and it refuses nested types, DECIMAL columns,
-deletion vectors and column mapping. A large overwrite with retractions
+from a Delta checkpoint, and it refuses nested types, deletion vectors and
+column mapping. A Delta `decimal(p,s)` column reads as an exact
+`DECIMAL(p, s)`. A large overwrite with retractions
 must fit in memory. See [the reader limitations](source/delta/delta.go).
 
 Grant server credentials access only to data that pipeline authors may read.
