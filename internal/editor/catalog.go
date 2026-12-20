@@ -404,8 +404,11 @@ func init() {
 			// both conditions keep their meaning.
 			side := func(rel relation, field string) text {
 				named := text(nil)
-				if node.Field(field) != "" {
+				switch {
+				case node.Field(field) != "":
 					named = joinText(plain(" AS "), identField(node, field))
+				case rel.name != "":
+					named = plain(" AS " + ast.QuoteIdent(rel.name))
 				}
 				if rel.plainSource() && (!rel.join || field == "left_alias" && named == nil) {
 					return joinText(rel.from, named)

@@ -39,6 +39,10 @@ type relation struct {
 	// raw is a whole query as a person wrote it. A relation with raw set
 	// has no other part, and a step after it reads it as a subquery.
 	raw text
+	// name is the name SQL a person wrote uses for this relation when it
+	// is a side of a join with no name of its own. Only the expanded
+	// shape sets it, where each table has the name of its node.
+	name string
 }
 
 // text is a run of SQL made of pieces.
@@ -287,6 +291,7 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 			return included(node.NodeID) && (node.Kind == "sql" || node.Kind == "sql_statement" ||
 				node.Kind == "read_table" && TableName(node.Field("location")))
 		})
+		folded := map[string]relation{}
 		for _, nodeID := range order {
 			node := document.Lookup(nodeID)
 			kind, known := Kinds[node.Kind]
@@ -308,10 +313,22 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 					ready = false
 					break
 				}
-				inputs[index] = relation{from: plain(ast.QuoteIdent(sql.Tables[upstream]))}
+				inputs[index] = relation{from: plain(ast.QuoteIdent(sql.Tables[upstream])), name: document.tableName(upstream)}
 			}
 			if !ready {
 				continue
+			}
+			// A join with a side that has no name of its own is SQL a
+			// person wrote, whose expressions name the tables it joins. The
+			// steps below it, up to the output, read it the way the saved
+			// SQL does: a join with no name for its left side continues it
+			// as one flat chain, a JOIN b ON ... JOIN c ON ..., and any
+			// other step adds its clauses to it.
+			readsJoin := false
+			if len(inputs) > 0 && kind.Group != GroupSink && (node.Kind != "join" || node.Field("left_alias") == "") {
+				if left, known := folded[wired[nodeID][0]]; known {
+					inputs[0], readsJoin = left, true
+				}
 			}
 			tableKind := "STREAMING TABLE"
 			if retracts[nodeID] {
@@ -326,7 +343,11 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 				emit.declarations(node, true)
 			}
 			emit.write(" AS\n")
-			emit.relation(kind.Build(node, inputs), "")
+			built := kind.Build(node, inputs)
+			if readsJoin || node.Kind == "join" && (node.Field("left_alias") == "" || node.Field("right_alias") == "") {
+				folded[nodeID] = built
+			}
+			emit.relation(built, "")
 			emit.write(";\n")
 			if name := node.Field("name"); named && kind.Group == GroupSink && name != "" {
 				emit.write("\nCREATE " + tableKind + " " + ast.QuoteIdent(name) + " AS SELECT * FROM " + ast.QuoteIdent(nodeID) + ";\n")
@@ -397,6 +418,20 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 	}
 	sql.Files = []File{{Name: document.Pipeline + ".sql", Text: output}}
 	return sql, nil
+}
+
+// tableName is the name SQL a person wrote uses for the rows of a step:
+// the name of an output, or the name a read_table step reads. Other steps
+// have none.
+func (document *Document) tableName(nodeID string) string {
+	node := document.Lookup(nodeID)
+	switch {
+	case Kinds[node.Kind].Group == GroupSink:
+		return node.Field("name")
+	case node.Kind == "read_table" && TableName(node.Field("location")):
+		return node.Field("location")
+	}
+	return ""
 }
 
 // fold returns the relation a node produces with the steps feeding it
