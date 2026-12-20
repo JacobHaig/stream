@@ -28,7 +28,7 @@ func init() {
 	Register(&Command{
 		Name:    "settings",
 		Summary: "show, compare, change, reset, export or roll back the saved settings of a pipeline",
-		Usage:   "stream settings show|diff|set|reset|export|history|rollback PIPELINE [DIR|stream.yaml] [flags]",
+		Usage:   "stream settings show|diff|set|reset|export|history|rollback PIPELINE [DIR|stream.yaml] [flags]\n       stream settings drift [DIR|stream.yaml] [flags]",
 		Help: `Settings come in layers: stream's defaults, the compute pool, stream.yaml,
 and the settings saved while 'stream serve' runs (from the dashboard, the
 API or this command), in <checkpoints>/_settings/<pipeline>.json. A saved
@@ -44,8 +44,12 @@ Actions
           says what each table will do. --dry-run saves nothing.
   reset   forget the saved settings, so stream.yaml applies again. It
           needs a running server.
-  export  print the saved settings as stream.yaml keys, to paste into the
-          pipeline's entry. Then run 'stream settings reset PIPELINE'.
+  export  print the saved settings that differ from stream.yaml as
+          stream.yaml keys, under the target's pipelines key when a
+          target applies, else for the pipeline's entry. Merge them into
+          stream.yaml, then run 'stream settings reset PIPELINE'.
+  drift   every pipeline whose saved settings differ from stream.yaml for
+          the target. Exit 1 when one does: a check for CI.
   history every saved version, newest first: who saved it, when, why,
           and the settings hash. It needs a running server.
   rollback --version N
@@ -68,9 +72,19 @@ Who and why
 
 Where the settings come from
   With --server (or $STREAM_SERVER), the command asks the running server.
-  Without it, show, diff and export read DIR/stream.yaml (DIR defaults to
-  the current folder) and the saved file under its checkpoints. There,
-  SOURCE is "saved" or "stream.yaml" (which includes stream's defaults).
+  Without it, show, diff, export and drift read DIR/stream.yaml (DIR
+  defaults to the current folder) and the saved file under its
+  checkpoints. There, SOURCE is "saved" or "stream.yaml" (which includes
+  stream's defaults and the target).
+
+Targets
+  --target NAME (or $STREAM_TARGET) applies a target of stream.yaml: its
+  checkpoints hold its saved settings, and drift is against the file as
+  the target makes it. With --server, the server runs its own target;
+  --target then checks that it is the one named. A target with
+  saved_settings: refuse takes no saved settings: set and rollback are
+  refused, and a saved file found there does not apply (show and drift
+  list it as not applied; reset deletes it).
 
 Changing settings with set
   --param NAME=VALUE        set a parameter; may repeat
@@ -89,16 +103,18 @@ Examples
   stream settings diff shop --exit-code
   stream settings set shop --server 127.0.0.1:8081 --param min_amount=100 --dry-run
   stream settings set shop --trigger every --every 30s --unset parameters.region
-  stream settings export shop >> notes.yaml
+  stream settings export shop --target prod >> notes.yaml
+  stream settings drift --target prod
   stream settings history shop --server 127.0.0.1:8081
   stream settings diff shop --server 127.0.0.1:8081 --from 3 --to 5
   stream settings rollback shop --server 127.0.0.1:8081 --version 3 --reason "bad parameter"
 
 Exit status: 0 on success, 1 on errors (and for diff --exit-code with a
-difference), 2 for a usage error.`,
+difference, and drift with a pipeline that drifts), 2 for a usage error.`,
 		Flags: func(flags *flag.FlagSet) func(context.Context, *Env, []string) error {
 			options := &settingsOptions{}
 			options.server.register(flags, "`URL` of a running stream serve, such as http://127.0.0.1:8081 (default $"+ServerEnv+"); without it, read the files")
+			options.target.register(flags)
 			flags.StringVar(&options.checkpoints, "checkpoints", "", "checkpoint `URL` that holds the saved settings, without --server (default: from stream.yaml)")
 			flags.BoolVar(&options.asJSON, "json", false, "print JSON")
 			flags.BoolVar(&options.dryRun, "dry-run", false, "set and reset: say what would change, and save nothing")
@@ -110,16 +126,28 @@ difference), 2 for a usage error.`,
 			flags.StringVar(&options.version, "version", "", "rollback: the `version` of the history to save again")
 			options.change.register(flags)
 			return func(ctx context.Context, env *Env, args []string) error {
+				options.project = "."
+				if len(args) > 0 && args[0] == "drift" {
+					if len(args) > 2 {
+						return usageError("drift takes at most one folder or stream.yaml, got %d arguments", len(args)-1)
+					}
+					if len(args) == 2 {
+						options.project, options.projectGiven = args[1], true
+					}
+					if options.change.given() || options.fromVersion != "" || options.toVersion != "" || options.version != "" || options.reason != "" {
+						return usageError("drift takes only --target, --server, --checkpoints and --json")
+					}
+					return settingsDrift(ctx, env, options)
+				}
 				if len(args) < 2 || len(args) > 3 {
 					return usageError("want an action, a pipeline and at most one folder or stream.yaml, got %d arguments", len(args))
 				}
 				action, pipeline := args[0], args[1]
-				options.project = "."
 				if len(args) == 3 {
 					options.project, options.projectGiven = args[2], true
 				}
 				if !slices.Contains([]string{"show", "diff", "set", "reset", "export", "history", "rollback"}, action) {
-					return usageError("unknown action %q: want show, diff, set, reset, export, history or rollback", action)
+					return usageError("unknown action %q: want show, diff, set, reset, export, history, rollback or drift", action)
 				}
 				if action != "set" && options.change.given() {
 					return usageError("only set takes the flags that change a setting")
@@ -141,6 +169,7 @@ difference), 2 for a usage error.`,
 
 type settingsOptions struct {
 	server       serverOptions
+	target       targetFlag
 	project      string
 	projectGiven bool
 	checkpoints  string
@@ -189,6 +218,12 @@ type settingsDocument struct {
 	// Problems are the reasons the saved settings cannot apply, found
 	// without a server.
 	Problems []string `json:"problems,omitempty"`
+	// Target is the target of stream.yaml that applies; SavedSettings is
+	// "refuse" when only the file counts, and Ignored then holds a saved
+	// layer that does not apply.
+	Target        string            `json:"target,omitempty"`
+	SavedSettings string            `json:"saved_settings,omitempty"`
+	Ignored       *config.Overrides `json:"ignored,omitempty"`
 }
 
 type settingsParameter struct {
@@ -267,6 +302,9 @@ func settingsCommand(ctx context.Context, env *Env, action, pipeline string, opt
 		if err != nil {
 			return usageError("%v", err)
 		}
+		if action == "export" {
+			return exportRemote(ctx, env, client, pipeline, options)
+		}
 		if raw, err = client.request(ctx, http.MethodGet, pipelinePath(pipeline, "settings"), nil, nil); err != nil {
 			return err
 		}
@@ -275,24 +313,30 @@ func settingsCommand(ctx context.Context, env *Env, action, pipeline string, opt
 			return err
 		}
 	} else {
+		if action == "export" {
+			return exportLocal(ctx, env, pipeline, options)
+		}
 		var err error
-		if document, err = localSettings(ctx, options.project, pipeline, options.checkpoints); err != nil {
+		if document, err = localSettings(ctx, options.project, pipeline, options.checkpoints, options.target); err != nil {
+			return err
+		}
+	}
+	if remote {
+		if err := sameTarget(options.target, document.Target); err != nil {
 			return err
 		}
 	}
 	switch action {
 	case "show":
 		return showSettings(env, document, raw, options.asJSON, remote)
-	case "diff":
-		return diffSettings(env, document, options)
 	}
-	return exportSettings(env, document)
+	return diffSettings(env, document, options)
 }
 
 // localSettings builds the settings document of a pipeline from
 // stream.yaml and the saved file, the way the server does.
-func localSettings(ctx context.Context, project, name, checkpoints string) (*settingsDocument, error) {
-	cfg, err := config.ForService(project)
+func localSettings(ctx context.Context, project, name, checkpoints string, target targetFlag) (*settingsDocument, error) {
+	cfg, err := config.ForService(project, target.options()...)
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +366,14 @@ func localSettings(ctx context.Context, project, name, checkpoints string) (*set
 		return nil, err
 	}
 	document := &settingsDocument{Pipeline: name, Editable: slices.Clone(config.OverridableFields), File: settingsValues(file),
-		Saved: saved, Parameters: []settingsParameter{}, Missing: []string{}}
+		Saved: saved, Parameters: []settingsParameter{}, Missing: []string{}, Target: cfg.Target, SavedSettings: cfg.SavedSettings}
+	if cfg.SavedSettings == config.SavedSettingsRefuse {
+		// Only the file counts: a saved layer does not apply.
+		if !saved.IsZero() {
+			document.Ignored = &saved
+		}
+		saved, document.Saved = config.Overrides{}, config.Overrides{}
+	}
 	for _, pool := range cfg.Pools() {
 		document.Pools = append(document.Pools, struct {
 			Name string `json:"name"`
@@ -416,7 +467,7 @@ func settingsValues(pipeline *config.Pipeline) map[string]any {
 		}
 	}
 	if pipeline.Ingestion.MemoryBound > 0 {
-		ingestion["memory_bound"] = formatBytes(pipeline.Ingestion.MemoryBound)
+		ingestion["memory_bound"] = config.FormatSize(pipeline.Ingestion.MemoryBound)
 	}
 	parameters := maps.Clone(pipeline.Parameters)
 	if parameters == nil {
@@ -435,20 +486,6 @@ func settingsValues(pipeline *config.Pipeline) map[string]any {
 		out["lineage_capture"] = pipeline.Lineage.Capture
 	}
 	return out
-}
-
-// formatBytes writes a size with the largest binary unit that divides it,
-// as stream.yaml and the API read it back.
-func formatBytes(size int64) string {
-	for _, unit := range []struct {
-		suffix string
-		shift  uint
-	}{{"TiB", 40}, {"GiB", 30}, {"MiB", 20}, {"KiB", 10}} {
-		if size >= 1<<unit.shift && size%(1<<unit.shift) == 0 {
-			return strconv.FormatInt(size>>unit.shift, 10) + unit.suffix
-		}
-	}
-	return strconv.FormatInt(size, 10)
 }
 
 // flatSettings maps each setting to its value as text: "trigger",
@@ -578,6 +615,15 @@ func showSettings(env *Env, document *settingsDocument, raw []byte, asJSON, remo
 	default:
 		fmt.Fprintln(out, "saved settings apply")
 	}
+	if document.Target != "" {
+		fmt.Fprintf(out, "target %s of stream.yaml\n", document.Target)
+	}
+	if document.SavedSettings == config.SavedSettingsRefuse {
+		fmt.Fprintln(out, "saved settings are refused here (saved_settings: refuse): only stream.yaml counts")
+		if document.Ignored != nil {
+			fmt.Fprintln(out, "a saved settings file is there but does not apply; 'stream settings export' promotes it, 'reset' deletes it")
+		}
+	}
 	if document.RunOverride != nil {
 		fmt.Fprintf(out, "update %s runs with its own settings (%s); the saved settings come back when it ends\n",
 			document.RunOverride.UpdateID, document.RunOverride.Reason)
@@ -702,136 +748,219 @@ func diffSettings(env *Env, document *settingsDocument, options *settingsOptions
 	return nil
 }
 
-// exportSettings prints the saved layer as the keys of a pipeline entry
-// of stream.yaml.
-func exportSettings(env *Env, document *settingsDocument) error {
-	out := env.Stdout
-	saved := document.Saved
-	if saved.IsZero() {
-		fmt.Fprintf(out, "# Pipeline %s has no saved settings: stream.yaml already applies.\n", document.Pipeline)
+// patchAnswer is a promotion patch, as config.Patch and GET
+// /api/pipelines/{p}/settings/patch give it.
+type patchAnswer struct {
+	config.Patch
+	// Applied is false for a saved layer the target refuses.
+	Applied bool `json:"applied"`
+}
+
+// exportLocal prints the promotion patch of a pipeline from the files.
+func exportLocal(ctx context.Context, env *Env, name string, options *settingsOptions) error {
+	cfg, declared, layers, err := localLayers(ctx, options.project, options.checkpoints, options.target, name)
+	if err != nil {
+		return err
+	}
+	patch, err := cfg.Patch(declared, layers[name])
+	if err != nil {
+		return fmt.Errorf("the saved settings of %s cannot apply to stream.yaml: %w", name, err)
+	}
+	return printPatch(env, patchAnswer{Patch: *patch, Applied: cfg.SavedSettings != config.SavedSettingsRefuse}, options.asJSON)
+}
+
+// exportRemote prints the promotion patch the server gives.
+func exportRemote(ctx context.Context, env *Env, client *apiClient, name string, options *settingsOptions) error {
+	raw, err := client.request(ctx, http.MethodGet, pipelinePath(name, "settings", "patch"), nil, nil)
+	if err != nil {
+		return err
+	}
+	var patch patchAnswer
+	if err := decodeAnswer("settings/patch", raw, &patch); err != nil {
+		return err
+	}
+	if err := sameTarget(options.target, patch.Target); err != nil {
+		return err
+	}
+	return printPatch(env, patch, options.asJSON)
+}
+
+func printPatch(env *Env, patch patchAnswer, asJSON bool) error {
+	if asJSON {
+		return writeJSON(env.Stdout, patch)
+	}
+	where := "stream.yaml"
+	if patch.Target != "" {
+		where += " for target " + patch.Target
+	}
+	if patch.YAML == "" {
+		fmt.Fprintf(env.Stdout, "# Pipeline %s has no saved settings that differ from %s: nothing to promote.\n", patch.Pipeline, where)
 		return nil
 	}
-	fmt.Fprint(out, exportYAML(document))
+	if !patch.Applied {
+		fmt.Fprintf(env.Stdout, "# These saved settings do not apply: the target refuses saved settings.\n")
+	}
+	_, err := fmt.Fprint(env.Stdout, patch.YAML)
+	return err
+}
+
+// sameTarget checks that the server runs the target --target names, when
+// it names one.
+func sameTarget(target targetFlag, serverTarget string) error {
+	if !target.set || target.name == serverTarget {
+		return nil
+	}
+	runs := "no target"
+	if serverTarget != "" {
+		runs = "target " + serverTarget
+	}
+	return fmt.Errorf("--target is %q, but the server runs %s; ask the server of that target, or drop --target", target.name, runs)
+}
+
+// localLayers loads a project for its target, and the saved layer of each
+// pipeline (or of name alone, when it is not empty) from its checkpoints.
+func localLayers(ctx context.Context, project, checkpoints string, target targetFlag, name string) (*config.Config, *config.Pipeline, map[string]config.Overrides, error) {
+	cfg, err := config.ForService(project, target.options()...)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var declared *config.Pipeline
+	names := make([]string, len(cfg.Pipelines))
+	for index, pipeline := range cfg.Pipelines {
+		names[index] = pipeline.Name
+	}
+	if name != "" {
+		if declared = cfg.Pipeline(name); declared == nil {
+			return nil, nil, nil, fmt.Errorf("no pipeline %q in %s (pipelines: %s)", name, project, strings.Join(names, ", "))
+		}
+		names = []string{name}
+	}
+	if checkpoints == "" {
+		checkpoints = cfg.Checkpoints
+	} else if checkpoints, err = absURL(checkpoints); err != nil {
+		return nil, nil, nil, err
+	}
+	if open := server.S3Opener(cfg); open != nil {
+		ctx = storage.WithOpener(ctx, open)
+	}
+	layers, err := server.SavedSettings(ctx, checkpoints, names)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return cfg, declared, layers, nil
+}
+
+// driftAnswer is the drift of every pipeline, as GET /api/settings/drift
+// gives it.
+type driftAnswer struct {
+	Target        string          `json:"target,omitempty"`
+	SavedSettings string          `json:"saved_settings"`
+	Pipelines     []pipelineDrift `json:"pipelines"`
+	Drifted       int             `json:"drifted"`
+}
+
+// pipelineDrift is one pipeline's saved layer against stream.yaml.
+type pipelineDrift struct {
+	Pipeline string `json:"pipeline"`
+	Drift    bool   `json:"drift"`
+	// Applied is false for a saved layer the target refuses.
+	Applied bool                `json:"applied"`
+	Changed []config.Difference `json:"changed"`
+	Same    []string            `json:"same"`
+	Error   string              `json:"error,omitempty"`
+}
+
+// settingsDrift runs `stream settings drift`: every pipeline whose saved
+// settings differ from stream.yaml for the target, from the server or the
+// files. It fails when one does.
+func settingsDrift(ctx context.Context, env *Env, options *settingsOptions) error {
+	var answer driftAnswer
+	if remote := strings.TrimSpace(options.server.address) != ""; remote {
+		if options.checkpoints != "" {
+			return usageError("--checkpoints is for reading the files; the server knows its own")
+		}
+		client, err := options.server.client(defaultServer)
+		if err != nil {
+			return usageError("%v", err)
+		}
+		raw, err := client.request(ctx, http.MethodGet, "/api/settings/drift", nil, nil)
+		if err != nil {
+			return err
+		}
+		if err := decodeAnswer("settings/drift", raw, &answer); err != nil {
+			return err
+		}
+		if err := sameTarget(options.target, answer.Target); err != nil {
+			return err
+		}
+	} else {
+		cfg, _, layers, err := localLayers(ctx, options.project, options.checkpoints, options.target, "")
+		if err != nil {
+			return err
+		}
+		answer.Target, answer.SavedSettings = cfg.Target, cfg.SavedSettings
+		for _, pipeline := range cfg.Pipelines {
+			layer := layers[pipeline.Name]
+			if layer.IsZero() {
+				continue
+			}
+			item := pipelineDrift{Pipeline: pipeline.Name, Applied: cfg.SavedSettings != config.SavedSettingsRefuse}
+			changed, same, err := cfg.Drift(pipeline, layer)
+			switch {
+			case err != nil:
+				item.Error, item.Drift = err.Error(), true
+			default:
+				item.Changed, item.Same, item.Drift = changed, same, len(changed) > 0
+			}
+			if item.Drift {
+				answer.Drifted++
+			}
+			answer.Pipelines = append(answer.Pipelines, item)
+		}
+	}
+	if options.asJSON {
+		if err := writeJSON(env.Stdout, answer); err != nil {
+			return err
+		}
+	} else {
+		printDrift(env, answer)
+	}
+	if answer.Drifted > 0 {
+		return failed
+	}
 	return nil
 }
 
-// exportYAML writes the saved layer in stream.yaml syntax, with a comment
-// that says where it goes. Parameters are written whole (stream.yaml's and
-// the saved ones), because an entry has one parameters mapping.
-func exportYAML(document *settingsDocument) string {
-	saved := document.Saved
-	var text strings.Builder
-	line := func(format string, args ...any) { fmt.Fprintf(&text, format+"\n", args...) }
-	line("# The saved settings of pipeline %s, as stream.yaml keys.", document.Pipeline)
-	line("# Put them in the entry of %s under pipelines:, in place of the keys", document.Pipeline)
-	line("# it already has, then run 'stream settings reset %s'.", document.Pipeline)
-	if trigger := saved.Trigger; trigger != nil {
-		switch trigger.Kind {
-		case "every":
-			line("trigger: { every: %s }", trigger.Every)
-		case "on_arrival":
-			if trigger.Every == "" && trigger.Settle == "" {
-				line("trigger: on_arrival")
-				break
+func printDrift(env *Env, answer driftAnswer) {
+	out := env.Stdout
+	where := "stream.yaml"
+	if answer.Target != "" {
+		where += " (target " + answer.Target + ")"
+	}
+	if answer.Drifted == 0 {
+		fmt.Fprintf(out, "no drift: every pipeline runs with the settings of %s\n", where)
+	} else {
+		fmt.Fprintf(out, "%s %s from %s\n\n", plural(int64(answer.Drifted), "pipeline drifts", "pipelines drift"),
+			"with saved settings", where)
+		table := &grid{header: []string{"PIPELINE", "SETTING", "STREAM.YAML", "SAVED"}}
+		for _, pipeline := range answer.Pipelines {
+			name := pipeline.Pipeline
+			if !pipeline.Applied {
+				name += " (not applied)"
 			}
-			every := trigger.Every
-			if every == "" {
-				every = "250ms"
+			if pipeline.Error != "" {
+				table.add(name, "-", "-", env.style(ansiRed, pipeline.Error))
 			}
-			if trigger.Settle != "" {
-				line("trigger: { on_arrival: %s, settle: %s }", every, trigger.Settle)
-			} else {
-				line("trigger: { on_arrival: %s }", every)
+			for _, change := range pipeline.Changed {
+				table.add(name, change.Setting, orDash(change.File), change.Saved)
 			}
-		case "cron":
-			if trigger.Timezone != "" {
-				line("trigger: { cron: %s, timezone: %s }", yamlQuote(trigger.Cron), yamlQuote(trigger.Timezone))
-			} else {
-				line("trigger: { cron: %s }", yamlQuote(trigger.Cron))
-			}
-		default:
-			line("trigger: %s", trigger.Kind)
 		}
+		table.write(out, env, "")
+		fmt.Fprintln(out, "\nPromote them with 'stream settings export PIPELINE', then reset them.")
 	}
-	if saved.Compute != nil {
-		line("compute: %s", yamlQuote(*saved.Compute))
+	if answer.SavedSettings == config.SavedSettingsRefuse {
+		fmt.Fprintln(out, "saved settings are refused here (saved_settings: refuse): only stream.yaml counts")
 	}
-	if saved.Parallelism != nil {
-		line("parallelism: %d", *saved.Parallelism)
-	}
-	if saved.RefreshPolicy != nil {
-		line("refresh_policy: %s", *saved.RefreshPolicy)
-	}
-	if saved.SchemaEvolution != nil {
-		line("schema_evolution: %s", *saved.SchemaEvolution)
-	}
-	if saved.OnViolation != nil {
-		line("expectations:\n  on_violation: %s", *saved.OnViolation)
-	}
-	if saved.LineageCapture != nil {
-		line("lineage: { capture: %t }", *saved.LineageCapture)
-	}
-	if ingestion := saved.Ingestion; ingestion != nil && *ingestion != (config.IngestionOverrides{}) {
-		line("ingestion:")
-		if ingestion.Mode != nil {
-			line("  mode: %s", *ingestion.Mode)
-		}
-		if ingestion.SkipMode != nil {
-			line("  skip_mode: %s", *ingestion.SkipMode)
-		}
-		if ingestion.ChunkRetries != nil {
-			line("  chunk_retries: %d", *ingestion.ChunkRetries)
-		}
-		if ingestion.SchemaPolicy != nil {
-			line("  schema_policy: %s", *ingestion.SchemaPolicy)
-		}
-		if ingestion.MemoryBound != nil && strings.TrimSpace(*ingestion.MemoryBound) != "" {
-			line("  memory_bound: %s", strings.TrimSpace(*ingestion.MemoryBound))
-		}
-	}
-	if len(saved.Parameters) > 0 {
-		values, types := map[string]string{}, map[string]string{}
-		for _, parameter := range document.Parameters {
-			if parameter.File != nil {
-				values[parameter.Name] = *parameter.File
-			}
-			types[parameter.Name] = parameter.Type
-		}
-		maps.Copy(values, saved.Parameters)
-		line("parameters:")
-		for _, name := range slices.Sorted(maps.Keys(values)) {
-			// The entry's parameters mapping replaces the one it has, so a
-			// declared type is written again with its value.
-			if kind := types[name]; kind != "" && kind != string(config.TypeString) {
-				line("  %s: { type: %s, default: %s }", name, kind, yamlQuote(values[name]))
-				continue
-			}
-			line("  %s: %s", name, yamlQuote(values[name]))
-		}
-	}
-	return text.String()
-}
-
-// yamlQuote writes text as a double-quoted string that stream.yaml reads
-// back as the same text ("${" would start a variable there).
-func yamlQuote(text string) string {
-	var out strings.Builder
-	out.WriteByte('"')
-	for _, char := range text {
-		switch {
-		case char == '"' || char == '\\':
-			out.WriteByte('\\')
-			out.WriteRune(char)
-		case char == '\t':
-			out.WriteString(`\t`)
-		case char < ' ' || char == 0x7f:
-			fmt.Fprintf(&out, `\x%02x`, char)
-		default:
-			out.WriteRune(char)
-		}
-	}
-	out.WriteByte('"')
-	return strings.ReplaceAll(out.String(), "${", "$${")
 }
 
 // changeSettings runs set (PUT the merged saved layer) or reset (DELETE).
@@ -1172,10 +1301,13 @@ func unsetSetting(overrides *config.Overrides, field string) error {
 // file uses and stream.yaml does not declare does nothing, and is a
 // warning: the server keeps such a name so that a SQL edit does not block
 // later saves.
-func checkSavedSettings(ctx context.Context, project, checkpoints string) (errs, warnings []string) {
-	cfg, err := config.ForService(project)
+func checkSavedSettings(ctx context.Context, project, checkpoints string, target targetFlag) (errs, warnings []string) {
+	cfg, err := config.ForService(project, target.options()...)
 	if err != nil || checkpoints == "" {
 		return nil, nil // the project's own load reports a bad config
+	}
+	if cfg.SavedSettings == config.SavedSettingsRefuse {
+		return nil, nil // saved settings do not apply: nothing to check
 	}
 	if open := server.S3Opener(cfg); open != nil {
 		ctx = storage.WithOpener(ctx, open)

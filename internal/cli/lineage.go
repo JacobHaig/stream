@@ -48,6 +48,8 @@ recover the definition used when that version was written.
 Exit status: 0 on success, 1 when the query fails.`,
 		Flags: func(flags *flag.FlagSet) func(context.Context, *Env, []string) error {
 			asJSON := flags.Bool("json", false, "print the lineage as JSON")
+			var target targetFlag
+			target.register(flags)
 			storage := flags.String("storage", "", "table storage URL (default DIR/_lake)")
 			version := flags.Int64("version", 0, "show the runtime lineage of this version of TABLE: the epochs and files that produced it")
 			impact := flags.Bool("impact", false, "with TABLE.COLUMN, list the columns that depend on it instead")
@@ -69,7 +71,7 @@ Exit status: 0 on success, 1 when the query fails.`,
 				if ask.version != 0 && (ask.impact || ask.write) {
 					return usageError("--version cannot be combined with --impact or --write")
 				}
-				return showLineage(ctx, env, args[0], *storage, ask)
+				return showLineage(ctx, env, args[0], loadOptions{storage: *storage, target: target}, ask)
 			}
 		},
 	})
@@ -85,8 +87,8 @@ type lineageQuery struct {
 	write   bool
 }
 
-func showLineage(ctx context.Context, env *Env, dir, storage string, ask lineageQuery) error {
-	loaded, err := loadProjectConfig(dir, loadOptions{storage: storage})
+func showLineage(ctx context.Context, env *Env, dir string, options loadOptions, ask lineageQuery) error {
+	loaded, err := loadProjectConfig(dir, options)
 	if err != nil {
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed

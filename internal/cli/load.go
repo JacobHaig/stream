@@ -81,6 +81,8 @@ type loadOptions struct {
 	// (secrets.Placeholder), for the commands that check or show the SQL
 	// and do not run it.
 	placeholders bool
+	// target is the target of stream.yaml to apply (--target).
+	target targetFlag
 }
 
 // masked returns env with output that masks the secrets the project's SQL

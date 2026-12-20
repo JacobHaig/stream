@@ -33,6 +33,7 @@ the table, so a lake on S3 needs no extra flags.`,
 			fs.StringVar(&o.dir, "dir", "", "the pipeline folder or its stream.yaml (default: the working folder)")
 			fs.StringVar(&o.storage, "storage", "", "table storage `URL`, overriding the project's (default ./_lake)")
 			fs.IntVar(&o.limit, "limit", 20, "print at most `n` rows (0: all)")
+			o.target.register(fs)
 			fs.BoolVar(&o.schema, "schema", false, "print the schema instead of the rows")
 			fs.BoolVar(&o.history, "history", false, "print the schema versions and the table versions")
 			fs.BoolVar(&o.json, "json", false, "print JSON")
@@ -51,6 +52,7 @@ the table, so a lake on S3 needs no extra flags.`,
 
 type showOptions struct {
 	dir, storage          string
+	target                targetFlag
 	limit                 int
 	schema, history, json bool
 }
@@ -76,8 +78,12 @@ func (o *showOptions) resolve(name string) (string, storage.Opener, error) {
 	}
 	var cfg *config.Config
 	var opener storage.Opener
-	if file != "" {
-		if cfg, err = config.Load(file); err != nil {
+	if file == "" {
+		if err := o.target.noConfigTarget(dir); err != nil {
+			return "", nil, err
+		}
+	} else {
+		if cfg, err = config.Load(file, o.target.options()...); err != nil {
 			return "", nil, err
 		}
 		opener = server.S3Opener(cfg)

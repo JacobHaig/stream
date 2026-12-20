@@ -127,11 +127,16 @@ func TestSettingsExportRoundTrip(t *testing.T) {
 		`"parallelism":3,"refresh_policy":"new_data_only","schema_evolution":"rescue","on_violation":"drop","lineage_capture":true,`+
 		`"ingestion":{"mode":"permissive","skip_mode":"file","chunk_retries":5,"schema_policy":"evolve","memory_bound":"256MiB"},`+
 		`"parameters":{"min_amount":"25","region":"it's \"${odd}\""}}`)
-	code, exported, errText := runCommand(t, "settings", "export", "shop")
-	if code != 0 {
-		t.Fatalf("export: exit %d\n%s%s", code, exported, errText)
+	code, out, errText := runCommand(t, "settings", "export", "shop", "--json")
+	var patch patchAnswer
+	if code != 0 || json.Unmarshal([]byte(out), &patch) != nil || !patch.Applied {
+		t.Fatalf("export: exit %d\n%s%s", code, out, errText)
 	}
-	want, err := localSettings(t.Context(), dir, "shop", "")
+	exported := patch.Keys
+	if code, text, _ := runCommand(t, "settings", "export", "shop"); code != 0 || !strings.Contains(text, "pipelines:\n  - name: shop\n    trigger: ") {
+		t.Fatalf("export as YAML: exit %d\n%s", code, text)
+	}
+	want, err := localSettings(t.Context(), dir, "shop", "", targetFlag{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +152,7 @@ func TestSettingsExportRoundTrip(t *testing.T) {
 	other := t.TempDir()
 	write(t, filepath.Join(other, "stream.yaml"), entry.String())
 	write(t, filepath.Join(other, "shop", "shop.sql"), settingsCommandSQL)
-	got, err := localSettings(t.Context(), other, "shop", "")
+	got, err := localSettings(t.Context(), other, "shop", "", targetFlag{})
 	if err != nil {
 		t.Fatalf("the exported YAML does not load: %v\n%s", err, entry.String())
 	}
@@ -161,7 +166,7 @@ func TestSettingsExportRoundTrip(t *testing.T) {
 		t.Errorf("the export gives %v, want %v", gotValues, wantValues)
 	}
 
-	if code, out, _ := runCommand(t, "settings", "export", "shop", other); code != 0 || !strings.Contains(out, "no saved settings") {
+	if code, out, _ := runCommand(t, "settings", "export", "shop", other); code != 0 || !strings.Contains(out, "nothing to promote") {
 		t.Errorf("export with nothing saved: exit %d\n%s", code, out)
 	}
 }
@@ -327,6 +332,18 @@ func TestSettingsAgainstServer(t *testing.T) {
 	// The files tell the same story as the server.
 	if code, local, _ := runCommand(t, "settings", "diff", "shop", dir); code != 0 || !strings.Contains(local, "change 3 settings") {
 		t.Errorf("diff from the files: exit %d\n%s", code, local)
+	}
+	// drift fails while the saved settings differ from stream.yaml, from
+	// the server and from the files.
+	if code, out, _ := settings("drift"); code != 1 || !strings.Contains(out, "1 pipeline drifts with saved settings from stream.yaml") ||
+		!regexp.MustCompile(`shop\s+compute\s+small\s+large`).MatchString(out) {
+		t.Errorf("drift: exit %d\n%s", code, out)
+	}
+	if code, local, _ := runCommand(t, "settings", "drift", dir); code != 1 || !strings.Contains(local, "1 pipeline drifts") {
+		t.Errorf("drift from the files: exit %d\n%s", code, local)
+	}
+	if code, _, errText := settings("drift", "--target", "prod"); code != 1 || !strings.Contains(errText, "the server runs no target") {
+		t.Errorf("drift for another target: exit %d\n%s", code, errText)
 	}
 
 	// A typo in a parameter name is refused by the server.

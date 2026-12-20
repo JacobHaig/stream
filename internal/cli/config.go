@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/internal/nodemem"
@@ -40,6 +41,46 @@ func (limit memoryLimitFlag) resolve(configured int64) int64 {
 		return limit.bytes
 	}
 	return configured
+}
+
+// targetFlag is --target: the target of stream.yaml a command applies.
+// Without it, config reads STREAM_TARGET.
+type targetFlag struct {
+	name string
+	set  bool
+}
+
+func (target *targetFlag) register(flags *flag.FlagSet) {
+	flags.Func("target", "apply target `NAME` of stream.yaml (default $"+config.TargetEnv+"); an empty name applies the file with no target",
+		func(value string) error {
+			target.name, target.set = strings.TrimSpace(value), true
+			return nil
+		})
+}
+
+// options are the config options of the flag.
+func (target targetFlag) options() []config.Option {
+	if !target.set {
+		return nil
+	}
+	return []config.Option{config.WithTarget(target.name)}
+}
+
+// chosen is the target the flag or STREAM_TARGET names; "" for none.
+func (target targetFlag) chosen() string {
+	if target.set {
+		return target.name
+	}
+	return strings.TrimSpace(os.Getenv(config.TargetEnv))
+}
+
+// noConfigTarget is the error for a target chosen for a project that has
+// no config file, so no targets.
+func (target targetFlag) noConfigTarget(arg string) error {
+	if name := target.chosen(); name != "" {
+		return fmt.Errorf("target %q: %s has no stream.yaml, so it has no targets; add one with a targets key, or unset %s and --target", name, arg, config.TargetEnv)
+	}
+	return nil
 }
 
 // configFile returns the config file that a command argument names: the
@@ -83,9 +124,12 @@ func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 		return nil, err
 	}
 	if file == "" {
+		if err := o.target.noConfigTarget(arg); err != nil {
+			return nil, err
+		}
 		return loadProject(arg, o)
 	}
-	cfg, err := config.Load(file)
+	cfg, err := config.Load(file, o.target.options()...)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +150,8 @@ func loadProjectConfig(arg string, o loadOptions) (*project, error) {
 		return nil, fmt.Errorf("flags: %w", err)
 	}
 	var saved map[string]config.Overrides
-	if o.saved {
+	// With saved_settings: refuse, only stream.yaml counts.
+	if o.saved && cfg.SavedSettings != config.SavedSettingsRefuse {
 		names := make([]string, len(cfg.Pipelines))
 		for i, pipeline := range cfg.Pipelines {
 			names[i] = pipeline.Name

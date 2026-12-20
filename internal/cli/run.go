@@ -54,6 +54,7 @@ Exit status: 0 on success (and after a clean stop), 1 when a pipeline failed.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
 			o := &runOptions{interval: defaultInterval}
 			o.memoryLimit.register(fs)
+			o.target.register(fs)
 			fs.BoolVar(&o.once, "once", false, "process the data that is there, then stop")
 			fs.Var((*continuousFlag)(o), "continuous", "run until stopped, checking sources every `interval` (default 10s)")
 			fs.StringVar(&o.storage, "storage", "", "table storage `URL` (default DIR/_lake)")
@@ -95,6 +96,7 @@ type runOptions struct {
 	adopt         bool
 	parallelism   int
 	memoryLimit   memoryLimitFlag
+	target        targetFlag
 	verbose       bool
 	lineage       bool
 	overrides     config.Overrides
@@ -146,7 +148,7 @@ func (f *listFlag) Set(s string) error {
 
 func run(ctx context.Context, env *Env, dir string, o *runOptions) error {
 	pr, err := loadProjectConfig(dir, loadOptions{storage: o.storage, checkpoints: o.checkpoints, parallelism: o.parallelism,
-		overrides: o.overrides, saved: true})
+		overrides: o.overrides, saved: true, target: o.target})
 	if err != nil {
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed

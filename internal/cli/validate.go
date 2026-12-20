@@ -42,6 +42,7 @@ Exit status: 0 when valid, 1 on validation or checkpoint read errors.`,
 		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
 			var opts validateOptions
 			fs.BoolVar(&opts.asJSON, "json", false, "print the report as JSON")
+			opts.target.register(fs)
 			fs.BoolVar(&opts.changes, "changes", false, "preview table changes since the last commit")
 			fs.StringVar(&opts.storage, "storage", "", "table storage URL (default DIR/_lake)")
 			fs.StringVar(&opts.checkpoints, "checkpoints", "", "checkpoint URL for --changes (default <storage>/_checkpoints)")
@@ -204,7 +205,7 @@ func validate(ctx context.Context, env *Env, dir string, opts validateOptions) e
 		rep.Errors = append(rep.Errors, freshErrs...)
 		rep.OK = false
 	}
-	savedErrs, savedWarnings := checkSavedSettings(ctx, project, pr.checkpoints)
+	savedErrs, savedWarnings := checkSavedSettings(ctx, project, pr.checkpoints, opts.target)
 	if len(savedErrs) > 0 {
 		rep.Errors = append(rep.Errors, savedErrs...)
 		rep.OK = false

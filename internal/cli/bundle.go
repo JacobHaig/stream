@@ -65,6 +65,7 @@ Exit status: 0 when the bundle is written, 1 on errors.`,
 		Flags: func(flags *flag.FlagSet) func(context.Context, *Env, []string) error {
 			options := &bundleOptions{}
 			options.server.register(flags, "`URL` of the running stream serve (default $"+ServerEnv+", else "+defaultServer+")")
+			options.target.register(flags)
 			flags.StringVar(&options.output, "output", "", "write the bundle to `FILE` (default stream-support-<time>.zip in the current folder)")
 			flags.StringVar(&options.format, "format", "", "zip or tar.gz (default: from the --output name, else zip)")
 			flags.BoolVar(&options.noSQL, "no-sql", false, "leave out the SQL files and the SQL and plan text")
@@ -103,6 +104,7 @@ type bundleOptions struct {
 	updates      int
 	metricsSince time.Duration
 	logs         []string
+	target       targetFlag
 }
 
 // bundleFormat picks zip or tar.gz from --format or the output name.
@@ -252,7 +254,7 @@ func supportBundle(ctx context.Context, env *Env, options *bundleOptions) error 
 // collectProject adds the effective config and the SQL files of a
 // project, and learns the config's secrets.
 func collectProject(collected *bundle, project string, options *bundleOptions) {
-	cfg, err := config.ForService(project)
+	cfg, err := config.ForService(project, options.target.options()...)
 	if err != nil {
 		collected.leaveOut("config/stream.yaml", err)
 		return

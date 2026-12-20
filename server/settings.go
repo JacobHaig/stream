@@ -462,7 +462,7 @@ func (srv *Server) poolViews() []poolView {
 		view := poolView{Name: pool.Name, Description: pool.Description, Parallelism: pool.Parallelism,
 			MaxConcurrentUpdates: pool.MaxConcurrentUpdates, Pipelines: []string{}}
 		if pool.MemoryBound > 0 {
-			view.MemoryBound = formatSize(pool.MemoryBound)
+			view.MemoryBound = config.FormatSize(pool.MemoryBound)
 		}
 		if live, ok := running[pool.Name]; ok {
 			view.Running, view.Queued, view.Pipelines, view.Maintenance = live.Running, live.Queued, live.Pipelines, live.Maintenance
@@ -490,7 +490,7 @@ func viewOf(pipeline *config.Pipeline) settingsView {
 		out.LineageCapture = new(pipeline.Lineage.Capture)
 	}
 	if pipeline.Ingestion.MemoryBound > 0 {
-		out.Ingestion.MemoryBound = formatSize(pipeline.Ingestion.MemoryBound)
+		out.Ingestion.MemoryBound = config.FormatSize(pipeline.Ingestion.MemoryBound)
 	}
 	out.Timeout, out.Priority = config.FormatTimeout(pipeline.Timeout), pipeline.Priority
 	if !pipeline.Retries.IsZero() {
@@ -551,20 +551,6 @@ func sourcesOf(source *config.Config, declared *config.Pipeline, saved config.Ov
 func specOfSchedule(trigger schedule.Trigger) config.TriggerSpec {
 	api := trigger.API()
 	return config.TriggerSpec{Kind: api.Kind, Every: api.Every, Settle: api.Settle, Cron: api.Cron, Timezone: api.Timezone}
-}
-
-// formatSize writes a byte count with the largest binary unit that divides
-// it, as config reads it back.
-func formatSize(size int64) string {
-	for _, unit := range []struct {
-		suffix string
-		shift  uint
-	}{{"TiB", 40}, {"GiB", 30}, {"MiB", 20}, {"KiB", 10}} {
-		if size >= 1<<unit.shift && size%(1<<unit.shift) == 0 {
-			return strconv.FormatInt(size>>unit.shift, 10) + unit.suffix
-		}
-	}
-	return strconv.FormatInt(size, 10)
 }
 
 // readBody reads a JSON body into out; an empty body leaves out alone.

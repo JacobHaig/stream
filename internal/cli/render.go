@@ -32,6 +32,7 @@ no value.`,
 			var opts renderOptions
 			fs.StringVar(&opts.pipeline, "pipeline", "", "render only the pipeline `NAME`")
 			fs.BoolVar(&opts.asJSON, "json", false, "print the result as JSON")
+			opts.target.register(fs)
 			fs.StringVar(&opts.storage, "storage", "", "table storage `URL` (default DIR/_lake), where saved settings are found")
 			fs.StringVar(&opts.checkpoints, "checkpoints", "", "checkpoint `URL` (default <storage>/_checkpoints), where saved settings are found")
 			paramFlag(fs, &opts.overrides)

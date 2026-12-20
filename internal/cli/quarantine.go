@@ -24,6 +24,8 @@ A full refresh starts a new history. Log or data cleanup can expire history.`,
 		Flags: func(flags *flag.FlagSet) func(context.Context, *Env, []string) error {
 			limit := flags.Int("limit", 20, "print at most this many changes (0 for all)")
 			asJSON := flags.Bool("json", false, "print JSON")
+			var target targetFlag
+			target.register(flags)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) != 2 {
 					return usageError("want a project and a table, got %d arguments", len(args))
@@ -31,7 +33,7 @@ A full refresh starts a new history. Log or data cleanup can expire history.`,
 				if *limit < 0 {
 					return usageError("--limit must not be negative")
 				}
-				return showQuarantine(ctx, env, args[0], args[1], *limit, *asJSON)
+				return showQuarantine(ctx, env, args[0], args[1], target, *limit, *asJSON)
 			}
 		},
 	})
@@ -44,8 +46,8 @@ type quarantineChange struct {
 	Row     json.RawMessage `json:"row"`
 }
 
-func showQuarantine(ctx context.Context, env *Env, dir, name string, limit int, asJSON bool) error {
-	loaded, err := loadProjectConfig(dir, loadOptions{})
+func showQuarantine(ctx context.Context, env *Env, dir, name string, target targetFlag, limit int, asJSON bool) error {
+	loaded, err := loadProjectConfig(dir, loadOptions{target: target})
 	if err != nil {
 		return err
 	}

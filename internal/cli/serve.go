@@ -51,6 +51,8 @@ Exit status: 0 after a clean stop, 1 on errors.`,
 			capture := fs.Bool("lineage", false, lineageUsage)
 			var memoryLimit memoryLimitFlag
 			memoryLimit.register(fs)
+			var target targetFlag
+			target.register(fs)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) > 1 {
 					return usageError("want at most one folder or stream.yaml, got %d arguments", len(args))
@@ -59,14 +61,14 @@ Exit status: 0 after a clean stop, 1 on errors.`,
 				if len(args) == 1 {
 					arg = args[0]
 				}
-				return serve(ctx, env, arg, *addr, *verbose, *capture, memoryLimit)
+				return serve(ctx, env, arg, *addr, *verbose, *capture, memoryLimit, target)
 			}
 		},
 	})
 }
 
-func serve(ctx context.Context, env *Env, arg, addr string, verbose, capture bool, memoryLimit memoryLimitFlag) error {
-	cfg, err := config.ForService(arg)
+func serve(ctx context.Context, env *Env, arg, addr string, verbose, capture bool, memoryLimit memoryLimitFlag, target targetFlag) error {
+	cfg, err := config.ForService(arg, target.options()...)
 	if err != nil {
 		printErrors(env, env.Stderr, splitErrors(err))
 		return failed
@@ -172,6 +174,12 @@ func printBanner(env *Env, cfg *config.Config, ln net.Addr) {
 		g.add("auth", "none (this machine only)")
 	default:
 		g.add("auth", "none: anyone who can reach the port can control the pipelines")
+	}
+	if cfg.Target != "" {
+		g.add("target", cfg.Target)
+	}
+	if cfg.SavedSettings == config.SavedSettingsRefuse {
+		g.add("settings", "stream.yaml only: saving settings is refused (saved_settings: refuse)")
 	}
 	g.add("storage", cfg.Storage)
 	g.add("checkpoints", cfg.Checkpoints)
