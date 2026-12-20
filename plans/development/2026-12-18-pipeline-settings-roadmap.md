@@ -36,7 +36,7 @@ Everything below marked "On main" merged on 2026-12-19 (PRs #9, #11 to
 | The check script's engine timeout; a steady epochs timing test | On main | #20 |
 | S4: typed parameters; secret references; JSON Schema (Phase 1 items 1, 4, 6) | Done; ADR-0027 and ADR-0028 are Proposed | #27 (`feat/typed-parameters`) |
 | Settings history, diff, rollback; named tokens and actors (Phase 1 items 2, 3); `stream settings history`, `diff --from --to`, `rollback`, `If-Match` on `set` and `reset` | Done, in review | `feat/settings-history`, PR #24 |
-| Timeouts, retry policy, webhooks, pool priority and visibility, maintenance windows (Phase 2) | In progress | `feat/ops-policies` |
+| Timeouts, retry policy, webhooks, pool priority and visibility, maintenance windows (Phase 2 items 1, 2, 3, 5) | Done, in review | `feat/ops-policies`, PR #26 |
 | Nested routes, pipeline tabs, G1, G2 (IA phase 5) | In progress | `feat/ui-routes` |
 | The editor opens every example's SQL | In progress | `feat/editor-sql` |
 | DECIMAL in Delta, exact JSON and CSV decimals, exact VAR and STDDEV | In progress | `feat/decimal-followups` |
@@ -88,7 +88,7 @@ expectations. "Have" means the first change gives it.
 | Two editors cannot overwrite each other silently | ETags on every config API | Have: `If-Match` on the settings |
 | Environments (dev, staging, prod) | Databricks Asset Bundle targets, dbt targets | Missing |
 | Settings as code: export to the repo, review in a PR | Bundles, dbt, Dagster definitions | Missing: saved settings stay outside the repo |
-| Retries, timeouts, alerts on failure | Every scheduler | Partly: retries exist; no per-pipeline timeout; no alerts |
+| Retries, timeouts, alerts on failure | Every scheduler | Have: a timeout and a retry policy per pipeline; webhooks with rules (`feat/ops-policies`) |
 | Backfill over a range of values | Airflow and Dagster backfills | Missing |
 | Permission to view, run or configure, apart | Databricks ACLs, Airflow roles | Missing: one token for everything |
 | Compute that is really separate machines | All of them | Planned (M8, M9) |
@@ -215,6 +215,14 @@ B1, B2 and S6 are fixed (section 0). Items 1 to 3 are done on
    (for example one run per date), one at a time or N in parallel within
    its pool, with one progress view.
 5. **Maintenance windows**: pause a pipeline or a pool on a schedule.
+
+Items 1, 2, 3 and 5 are built on `feat/ops-policies` (PR #26):
+`timeout`, `retries` and `priority` are settings in every layer;
+`notifications:` posts signed JSON or Slack messages by rule, on its own
+bounded queue per target; a full pool serves by priority and says why an
+update waits; `maintenance:` holds a pool or a pipeline on a cron
+schedule. `freshness.webhook` is gone: a rule on the freshness events
+replaces it. Item 4 is still open.
 
 ### Phase 3. Environments and governance
 

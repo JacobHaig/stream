@@ -440,8 +440,8 @@ func (checker *freshChecker) lastCommit(ctx context.Context, table *freshTable) 
 }
 
 // report records a level change: one event in the run model, the metric
-// gauges, and the webhook when there is one. A level that does not change
-// reports nothing, so a breach that lasts says it once.
+// gauges, and a notice when the service has a notifier. A level that does
+// not change reports nothing, so a breach that lasts says it once.
 func (checker *freshChecker) report(ctx context.Context, table *freshTable, change freshness.Change) {
 	service := checker.service
 	message := fmt.Sprintf("table %s is %s: %s is %s, %s is %s",
