@@ -489,7 +489,7 @@ refresh. AUTO CDC uses an append-only key table because even a deleted
 key retains its sequence. Operator state stays in RAM unless
 `engine.StateOnDisk` places join state in sorted files (`internal/spine`).
 
-A streaming table that declares a watermark (ADR-0027) gets a watermark
+A streaming table that declares a watermark (ADR-0029) gets a watermark
 node before its table node. It drops late rows, moves the watermark only at
 the end of an epoch (so the pieces of a large file are judged alike), and
 saves the watermark as its state. The planner carries the watermark as a

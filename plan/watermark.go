@@ -13,7 +13,7 @@ import (
 // Column - INTERVAL Delay. The watermark is the largest value of Column the
 // table has accepted, less Delay. A row below it, or with a NULL Column,
 // is late, and the table drops it. Operators downstream use it to drop
-// state that no later row can change. See ADR-0027.
+// state that no later row can change. See ADR-0029.
 type Watermark struct {
 	Column string
 	Delay  time.Duration

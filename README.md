@@ -359,7 +359,7 @@ keeps state and warns about state that grows with every input row.
 ### Bound state with a watermark
 
 A streaming table of events can declare a watermark on its time column
-(ADR-0027, proposed):
+(ADR-0029, proposed):
 
 ```sql
 CREATE STREAMING TABLE clicks (
