@@ -333,11 +333,14 @@ type Server struct {
 	// Metrics serves Prometheus metrics at /metrics. Default true.
 	Metrics bool
 	// AuthToken, when set, is the bearer token the API and dashboard
-	// require. Default: the STREAM_TOKEN environment variable.
+	// require, with the role DefaultRole (admin). Default: the
+	// STREAM_TOKEN environment variable.
 	AuthToken Secret
-	// Tokens are more bearer tokens, each with a name. The name is the
+	// Tokens are more bearer tokens, each with a name, a role and
+	// optionally the pipelines the role applies to. The name is the
 	// actor that events and the settings history record for what is done
-	// with the token. AuthToken is named DefaultTokenName.
+	// with the token. AuthToken is named DefaultTokenName and has the
+	// role DefaultRole.
 	Tokens []NamedToken
 	// AllowUnauthenticated allows a non-loopback Address with no
 	// token, and lets anyone who can reach it control the pipelines.
@@ -355,12 +358,6 @@ type History struct {
 	// SettingsVersions is how many versions of each pipeline's saved
 	// settings the settings history keeps. Default 100.
 	SettingsVersions int
-}
-
-// NamedToken is a bearer token with the name of who uses it.
-type NamedToken struct {
-	Name  string
-	Token Secret
 }
 
 // FreshnessService configures the wall-clock freshness checker. It does

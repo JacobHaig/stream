@@ -62,7 +62,19 @@ func (cfg *Config) YAML() []byte {
 	if len(cfg.Server.Tokens) > 0 {
 		fmt.Fprintf(&b, "  tokens:\n")
 		for _, named := range cfg.Server.Tokens {
-			w(2, named.Name, secret(named.Token))
+			if named.Role == DefaultRole && len(named.Pipelines) == 0 {
+				w(2, named.Name, secret(named.Token))
+				continue
+			}
+			access := "{token: " + secret(named.Token) + ", role: " + string(named.Role)
+			if len(named.Pipelines) > 0 {
+				quoted := make([]string, len(named.Pipelines))
+				for index, pipeline := range named.Pipelines {
+					quoted[index] = quote(pipeline)
+				}
+				access += ", pipelines: [" + strings.Join(quoted, ", ") + "]"
+			}
+			w(2, named.Name, access+"}")
 		}
 	}
 	w(1, "allow_unauthenticated", strconv.FormatBool(cfg.Server.AllowUnauthenticated))

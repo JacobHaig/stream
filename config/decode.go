@@ -655,13 +655,15 @@ func (d *decoder) server(n *node, s *Server) {
 	})
 }
 
-// tokens decodes server.tokens: a mapping of names to bearer tokens.
+// tokens decodes server.tokens: a mapping of names to bearer tokens. A
+// token is a value (the short form, with the role DefaultRole) or a
+// mapping with token, role and pipelines.
 func (dec *decoder) tokens(block *node, server *Server) {
 	if block.null {
 		return
 	}
 	if block.kind != mapNode {
-		dec.errorf(block, "server.tokens must be a mapping of names to tokens, such as alice: ${ALICE_TOKEN}, not %s", block.describe())
+		dec.errorf(block, "server.tokens must be a mapping of names to tokens, such as alice: ${ALICE_TOKEN} or alice: {token: ${ALICE_TOKEN}, role: editor}, not %s", block.describe())
 		return
 	}
 	for i, key := range block.keys {
@@ -671,18 +673,61 @@ func (dec *decoder) tokens(block *node, server *Server) {
 			dec.errorf(key, "%s: %v", what, err)
 			continue
 		}
+		named := NamedToken{Name: name, Role: DefaultRole}
+		given, tokenWhat := block.vals[i], what
+		if given.kind == mapNode {
+			given, tokenWhat = nil, what+".token"
+			before := len(dec.errs)
+			dec.mapping(block.vals[i], what, tokenKeys, func(entry string, value *node) {
+				switch entry {
+				case "token":
+					given = value
+				case "role":
+					var text string
+					dec.str(value, what+".role", &text)
+					role, err := ParseRole(text)
+					if err != nil {
+						dec.errorf(value, "%s.role: %v", what, err)
+						return
+					}
+					named.Role = role
+				case "pipelines":
+					named.Pipelines = dec.list(value, what+".pipelines")
+					if len(named.Pipelines) == 0 {
+						dec.errorf(value, "%s.pipelines is empty; leave it out to give the role on every pipeline", what)
+					}
+				}
+			})
+			if len(dec.errs) > before {
+				continue
+			}
+			if given == nil {
+				dec.errorf(block.vals[i], "%s has no token; give it, such as token: ${%s_TOKEN}", what, envName(name))
+				continue
+			}
+		}
 		var value string
-		dec.str(block.vals[i], what, &value)
+		dec.str(given, tokenWhat, &value)
 		if value == "" {
-			dec.errorf(block.vals[i], "%s is empty; give the token, such as %s: ${%s_TOKEN}", what, name, strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
+			dec.errorf(given, "%s is empty; give the token, such as %s: ${%s_TOKEN}", tokenWhat, name, envName(name))
 			continue
 		}
 		if placeholder(value) {
-			dec.errorf(block.vals[i], "%s is %q, which is a placeholder, not a token (a printed config shows secrets that way); write ${VARIABLE} and set the variable", what, value)
+			dec.errorf(given, "%s is %q, which is a placeholder, not a token (a printed config shows secrets that way); write ${VARIABLE} and set the variable", tokenWhat, value)
 			continue
 		}
-		server.Tokens = append(server.Tokens, NamedToken{Name: name, Token: Secret(value)})
+		named.Token = Secret(value)
+		if err := named.checkAccess(); err != nil {
+			dec.errorf(block.vals[i], "%v", err)
+			continue
+		}
+		server.Tokens = append(server.Tokens, named)
 	}
+}
+
+// envName is a token name as an environment variable would spell it.
+func envName(name string) string {
+	return strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(name))
 }
 
 // CheckTokenName checks the name of a token: it starts with a letter and
@@ -706,7 +751,8 @@ func CheckTokenName(name string) error {
 
 // CheckTokens checks the bearer tokens of a server: every name once,
 // every token once (two names with one token could not be told apart),
-// and auth_token's name, DefaultTokenName, not used again.
+// auth_token's name, DefaultTokenName, not used again, and every role
+// and pipeline scope valid.
 func CheckTokens(server Server) error {
 	names := map[string]bool{}
 	tokens := map[Secret]string{}
@@ -720,6 +766,9 @@ func CheckTokens(server Server) error {
 		}
 		if named.Token == "" {
 			return fmt.Errorf("server.tokens.%s is empty", named.Name)
+		}
+		if err := named.checkAccess(); err != nil {
+			return err
 		}
 		if names[named.Name] {
 			if named.Name == DefaultTokenName {
@@ -808,6 +857,7 @@ var (
 		"freshness", "secrets", "notifications", "compute", "maintenance", "saved_settings", "defaults", "pipelines", "targets"}
 	s3Keys               = []string{"endpoint", "region", "path_style", "access_key_id", "secret_access_key", "session_token"}
 	serverKeys           = []string{"address", "dashboard", "metrics", "auth_token", "tokens", "allow_unauthenticated"}
+	tokenKeys            = []string{"token", "role", "pipelines"}
 	historyKeys          = []string{"max_updates", "retention", "settings_versions"}
 	logKeys              = []string{"level", "format"}
 	freshnessServiceKeys = []string{"check"}

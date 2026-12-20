@@ -108,12 +108,35 @@
         "auth_token": {"type": "string", "description": "The bearer token. Default: STREAM_TOKEN."},
         "tokens": {
           "type": ["object", "null"],
-          "description": "More bearer tokens, each with a name that events and the settings history record.",
+          "description": "More bearer tokens, each with a name that events and the settings history record. A token is a value (role admin) or {token, role, pipelines}.",
           "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"},
-          "additionalProperties": {"type": "string", "minLength": 1}
+          "additionalProperties": {
+            "oneOf": [
+              {"type": "string", "minLength": 1, "description": "The token, with the role admin on every pipeline."},
+              {"$ref": "#/$defs/token"}
+            ]
+          }
         },
         "allow_unauthenticated": {"$ref": "#/$defs/boolean"}
       }
+    },
+    "token": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["token"],
+      "description": "A bearer token with what it may do.",
+      "properties": {
+        "token": {"type": "string", "minLength": 1, "description": "The token. Write it as ${VARIABLE}, never as text in the file."},
+        "role": {"$ref": "#/$defs/role"},
+        "pipelines": {
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1},
+          "description": "The only pipelines the role applies to; on the others the token is a viewer. Default: every pipeline."
+        }
+      }
+    },
+    "role": {
+      "enum": ["viewer", "operator", "editor", "admin"],
+      "description": "viewer reads; operator also runs, pauses, resumes and cancels; editor also changes settings, deploys and asks for a full refresh; admin can do everything. Default admin."
     },
     "history": {
       "type": ["object", "null"],

@@ -100,7 +100,7 @@ func TestStreamSchema(t *testing.T) {
 		"parameter": parameterKeys, "trigger": triggerKeys, "ingestion": ingestionKeys, "expectations": expectationKeys,
 		"lineage": lineageKeys, "budget": budgetKeys, "limit": limitKeys, "freshness": freshnessKeys,
 		"retries": retriesKeys, "notifications": notificationsKeys, "notifyTarget": notifyTargetKeys,
-		"notifyRule": notifyRuleKeys, "maintenanceWindow": maintenanceKeys, "target": targetKeys,
+		"notifyRule": notifyRuleKeys, "maintenanceWindow": maintenanceKeys, "target": targetKeys, "token": tokenKeys,
 	} {
 		if defs[where] == nil {
 			t.Errorf("the schema has no $defs/%s", where)
@@ -123,6 +123,7 @@ func TestStreamSchema(t *testing.T) {
 	root.enumOf(t, "parameter types", defs["parameterType"], ParameterTypes)
 	root.enumOf(t, "saved_settings", defs["savedSettings"], SavedSettingsPolicies)
 	root.keysOf(t, "targets", root.Properties["targets"].additional(t), targetKeys)
+	root.enumOf(t, "token roles", defs["role"], RoleNames)
 	root.enumOf(t, "refresh_policy", defs["refreshPolicy"], RefreshPolicies)
 	root.enumOf(t, "schema_evolution", defs["schemaEvolution"], EvolutionModes)
 	root.enumOf(t, "on_violation", defs["expectations"].Properties["on_violation"], ViolationActions)
