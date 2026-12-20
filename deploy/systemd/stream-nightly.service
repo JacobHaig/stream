@@ -1,0 +1,19 @@
+# Runs scripts/nightly.sh once. stream-nightly.timer starts it every night.
+# A user unit: replace @REPO@ with the path of a clone of stream and copy
+# both files to ~/.config/systemd/user. The steps are in README.md, "Run the
+# tests every night". Each run's log is in ~/.cache/stream/nightly; the
+# summary line is in the journal (journalctl --user -u stream-nightly).
+[Unit]
+Description=stream: the Linux suite and the service tests
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO@
+# go, git and podman (or docker) must be on this PATH.
+Environment=PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash @REPO@/scripts/nightly.sh
+# The Linux suite takes 15 to 25 minutes, the service tests a few more.
+TimeoutStartSec=3h
+Nice=10

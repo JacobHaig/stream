@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Runs scripts/nightly.sh every night at 03:00 as the user who loads it.
+  Replace @REPO@ with the path of a clone of stream and @HOME@ with your
+  home folder, copy the file to ~/Library/LaunchAgents, and load it. The
+  steps are in README.md, "Run the tests every night".
+  A Mac that sleeps at 03:00 runs the job when it wakes.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.uhstray.stream.nightly</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@REPO@/scripts/nightly.sh</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@REPO@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- launchd starts jobs with a short PATH; go, git and podman must be on it. -->
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <!-- The summary line of each run. Each run's full log is in
+       ~/Library/Caches/stream/nightly. -->
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/stream-nightly.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/stream-nightly.log</string>
+</dict>
+</plist>
