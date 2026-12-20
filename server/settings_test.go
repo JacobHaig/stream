@@ -60,12 +60,15 @@ type settingsReply struct {
 	Error       string
 }
 
+// tableChange is one table's planned change in a reply.
+type tableChange struct{ Table, Decision, Action, Category string }
+
 type changeReply struct {
 	DefinitionChanged bool `json:"definition_changed"`
 	ComputeChanged    bool `json:"compute_changed"`
 	NeedsFullRefresh  bool `json:"needs_full_refresh"`
-	Changes           []struct{ Table, Decision string }
-	RevertChanges     []struct{ Table, Decision string } `json:"revert_changes"`
+	Changes           []tableChange
+	RevertChanges     []tableChange `json:"revert_changes"`
 	Warnings          []string
 	UpdateID          string `json:"update_id"`
 	Pending           bool

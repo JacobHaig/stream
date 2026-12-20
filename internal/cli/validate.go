@@ -25,7 +25,7 @@ func init() {
 	Register(&Command{
 		Name:    "validate",
 		Summary: "parse and bind every SQL file; print each table's schema and plan",
-		Usage:   "stream validate DIR|stream.yaml [--changes] [--json] [flags]",
+		Usage:   "stream validate DIR|stream.yaml [--changes] [--explain] [--json] [flags]",
 		Help: `Every folder under DIR with .sql files is one pipeline, or stream.yaml lists
 them (see 'stream run -h'); the config is checked too.
 validate reads the schema of every source (not its data), binds every query
@@ -38,6 +38,14 @@ checkpoint. It includes removed tables and does not update any table or
 checkpoint. Breaking changes need a full refresh to run, but do not fail
 validation.
 
+--explain prints the plan of --changes in full: for each table the action
+(create, recompute, full refresh, keep, check only or remove), the category
+of its change and the reason. A change is direct when the table's own
+definition changed and indirect when only a table or source above it did;
+it is breaking when the rows the table holds can change and non-breaking
+when they stay. An indirectly non-breaking table is kept: it is not
+computed again. It implies --changes.
+
 A table's contract is compared with the newest version the catalog
 recorded, from the side of the table's readers (see 'stream contract -h').
 A change that breaks its readers fails validation unless the contract
@@ -49,6 +57,7 @@ Exit status: 0 when valid, 1 on validation or checkpoint read errors.`,
 			fs.BoolVar(&opts.asJSON, "json", false, "print the report as JSON")
 			opts.target.register(fs)
 			fs.BoolVar(&opts.changes, "changes", false, "preview table changes since the last commit")
+			fs.BoolVar(&opts.explain, "explain", false, "with --changes: the action, category and reason of each table")
 			fs.StringVar(&opts.storage, "storage", "", "table storage URL (default DIR/_lake)")
 			fs.StringVar(&opts.checkpoints, "checkpoints", "", "checkpoint URL for --changes (default <storage>/_checkpoints)")
 			return func(ctx context.Context, env *Env, args []string) error {
@@ -65,6 +74,7 @@ type validateOptions struct {
 	loadOptions
 	asJSON  bool
 	changes bool
+	explain bool
 }
 
 // report is what validate prints, as text or JSON.
@@ -79,6 +89,8 @@ type report struct {
 	// unachievable: warn.
 	Warnings []string `json:"warnings,omitempty"`
 	OK       bool     `json:"ok"`
+	// explain prints each change with its action and category.
+	explain bool
 }
 
 type pipelineReport struct {
@@ -98,6 +110,10 @@ type changeReport struct {
 	Table    string          `json:"table"`
 	Decision engine.Decision `json:"decision"`
 	Reason   string          `json:"reason"`
+	Action   engine.Action   `json:"action"`
+	// Category is absent for a table that nothing changed and for a new
+	// one.
+	Category engine.Category `json:"category,omitempty"`
 }
 
 type tableReport struct {
@@ -209,7 +225,8 @@ func validate(ctx context.Context, env *Env, dir string, opts validateOptions) e
 	if pr.opener != nil {
 		ctx = storage.WithOpener(ctx, pr.opener)
 	}
-	rep := describe(ctx, pr, opts.changes)
+	rep := describe(ctx, pr, opts.changes || opts.explain)
+	rep.explain = opts.explain
 	// Match the engine's startup check once discovery has counted the pipelines.
 	if pr.memoryLimit != 0 {
 		if _, err := membudget.Divide(pr.memoryLimit, len(pr.pipelines), 0); err != nil {
@@ -573,7 +590,9 @@ func printReport(env *Env, rep report) {
 		if p.Capture != nil {
 			fmt.Fprintf(w, "  file lineage capture  %t\n", *p.Capture)
 		}
-		if len(p.Changes) > 0 {
+		if len(p.Changes) > 0 && rep.explain {
+			printPlan(env, p.Changes)
+		} else if len(p.Changes) > 0 {
 			fmt.Fprintln(w, "  changes since the last commit")
 			for _, change := range p.Changes {
 				action := decisionText(change.Decision)

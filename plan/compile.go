@@ -59,6 +59,11 @@ type TableInfo struct {
 	// pipeline or another: the clock of its time to live, and what its
 	// State may be bounded by.
 	Watermarks []WatermarkSource
+	// Shape splits the definition into the part that decides which rows
+	// the table has and the parts that only add columns or checks, so a
+	// plan can tell a change that keeps every stored row from one that
+	// does not.
+	Shape *Shape
 }
 
 // Explain is one operator of a compiled table, as the dashboard shows it.
@@ -743,6 +748,7 @@ func (c *compiler) table(ts *tableState) error {
 		ts.info.Definition = c.p.Mask(ts.info.Definition)
 	}
 	ts.info.Fingerprint = c.fingerprint(ts)
+	ts.info.Shape = c.shape(ts)
 	ts.info.Lineage = tableLineage(c.p.Name, ts.info, root)
 	return nil
 }
@@ -834,9 +840,15 @@ func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.
 // definition is the normalized text a table's fingerprint is computed
 // from: what decides the table's contents. Comment, location, sinks and
 // properties are not part of it.
-func definition(t *Table) string {
+func definition(table *Table) string {
+	return definitionOf(table, nodeString(table.Query), func(Expectation) bool { return true })
+}
+
+// definitionOf writes the definition of t with query as the text of its
+// query, and only the expectations that keep says to write.
+func definitionOf(t *Table, query string, keep func(Expectation) bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s\nAS %s\n", t.Kind, quoteIdent(t.Name), nodeString(t.Query))
+	fmt.Fprintf(&b, "%s %s\nAS %s\n", t.Kind, quoteIdent(t.Name), query)
 	if t.Watermark != nil {
 		fmt.Fprintf(&b, "%s\n", t.Watermark)
 	}
@@ -846,7 +858,9 @@ func definition(t *Table) string {
 		fmt.Fprintf(&b, "%s = %s\n", StateTTLProperty, ttl)
 	}
 	for _, e := range t.Expectations {
-		fmt.Fprintf(&b, "EXPECT %s: %s ON VIOLATION %s\n", quoteIdent(e.Name), str(e.Cond), e.Policy)
+		if keep(e) {
+			fmt.Fprintf(&b, "EXPECT %s: %s ON VIOLATION %s\n", quoteIdent(e.Name), str(e.Cond), e.Policy)
+		}
 	}
 	// A gate decides what the table may hold, so it belongs in the
 	// definition and so in the fingerprint: change a gate and the table is

@@ -469,7 +469,7 @@ func TestRunWithBreakingWayBackIsRefused(t *testing.T) {
 	}
 }
 
-func breaking(changes []struct{ Table, Decision string }) bool {
+func breaking(changes []tableChange) bool {
 	for _, change := range changes {
 		if change.Decision == "breaking" {
 			return true

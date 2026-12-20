@@ -1,6 +1,6 @@
 // Shared UI pieces used by several pages.
 
-import { h, s, clear, esc, fmtNum, fmtDur, fmtAgo, fmtTime, fmtBytes, fmtPct, fmtIn, stateClass, typeFamily, label, DECISION_LABEL, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural, pipelineHref, tableHref, updateHref } from './util.js';
+import { h, s, clear, esc, fmtNum, fmtDur, fmtAgo, fmtTime, fmtBytes, fmtPct, fmtIn, stateClass, typeFamily, label, DECISION_LABEL, CATEGORY_LABEL, CATEGORY_HELP, CAUSE_LABEL, KIND_LABEL, ORIGIN_LABEL, plural, pipelineHref, tableHref, updateHref } from './util.js';
 import { tip } from './charts.js';
 import * as api from './api.js';
 
@@ -47,6 +47,13 @@ export function decisionBadge(d) {
   const el = h('span', { class: 'dec dec-' + d.kind }, label(DECISION_LABEL, d.kind));
   if (d.reason) tip(el, `<b>${esc(label(DECISION_LABEL, d.kind))}</b><div class="tt-note" style="border:0;margin:2px 0 0;padding:0">${esc(d.reason)}</div>`);
   return el;
+}
+
+// categoryChip names the category of a planned change, with what it means
+// as its title. A table that nothing changed has none.
+export function categoryChip(category) {
+  if (!category) return null;
+  return h('span', { class: 'chip category category-' + category, title: CATEGORY_HELP[category] || '' }, CATEGORY_LABEL[category] || category);
 }
 
 export const causeText = (c) => h('span', { class: 'cause' }, label(CAUSE_LABEL, c));

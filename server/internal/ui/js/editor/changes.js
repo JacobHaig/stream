@@ -1,13 +1,14 @@
 // An explicit comparison with the latest committed checkpoint. A sample
 // never approves a deployment. Only this check can enable Deploy.
 import { h, plural } from '../util.js';
-import { decisionBadge, icon } from '../components.js';
+import { categoryChip, decisionBadge, icon } from '../components.js';
 import { post } from '../api.js';
 import { edgeId, kindOf, summary } from './model.js';
 import { watchUpdate } from './watch.js';
 
 const effects = {
   schema_grew: 'Stored rows stay valid. No rewrite is needed.',
+  keep: 'Stored rows and state stay. Only new data goes in.',
   recompute: 'The engine would read input history and write only the difference.',
   new_data_only: 'Existing rows would keep their old values.',
   breaking: 'This change needs a full refresh.',
@@ -155,7 +156,7 @@ export function createChanges(canvas, open, deployment) {
       const result = await post('/api/editor/changes', { document: canvas.state.doc }, { signal });
       if (signal.aborted) return;
       if (!Array.isArray(result.changes) || result.changes.some(change => !change?.table ||
-          !['new', 'unchanged', 'schema_grew', 'new_data_only', 'recompute', 'breaking', 'full_refresh'].includes(change.decision))) {
+          !['new', 'unchanged', 'keep', 'schema_grew', 'new_data_only', 'recompute', 'breaking', 'full_refresh'].includes(change.decision))) {
         throw new Error('The server returned an incomplete comparison.');
       }
       if (submitted !== JSON.stringify(canvas.state.doc)) return invalidate();
@@ -175,7 +176,7 @@ export function createChanges(canvas, open, deployment) {
       if (kindOf(node.kind)?.group === 'sink') outputs.set(node.fields.name?.trim(), node.id);
     }
     const decisions = new Map();
-    for (const { table, decision, reason } of changes) {
+    for (const { table, decision, reason, category } of changes) {
       const output = outputs.get(table);
       if (output) decisions.set(output, decision);
       // A removed table still has a decision, but no step to jump to.
@@ -184,7 +185,7 @@ export function createChanges(canvas, open, deployment) {
         canvas.root.scrollIntoView({ block: 'nearest' });
       } }, table) : h('span', null, table);
       list.append(h('li', null,
-        h('div', { class: 'ed-change-head' }, name, decisionBadge({ kind: decision })),
+        h('div', { class: 'ed-change-head' }, name, decisionBadge({ kind: decision }), categoryChip(category)),
         reason, !live && output && effects[decision] ? h('div', null, effects[decision]) : null));
     }
     canvas.setDecisions(decisions);
@@ -192,7 +193,7 @@ export function createChanges(canvas, open, deployment) {
 
   function show(changes, submitted) {
     const broken = changes.some(change => change.decision === 'breaking');
-    const changed = changes.filter(change => change.decision !== 'unchanged').length;
+    const changed = changes.filter(change => change.decision !== 'unchanged' && change.decision !== 'keep').length;
     const summary = broken ? 'Full refresh required' : !changes.length ? 'No tables to compare'
       : !changed ? 'No table changes' : plural(changed, 'table') + ' would change';
     status.replaceChildren(h('strong', { class: broken ? 'ed-breaking' : '' }, summary),

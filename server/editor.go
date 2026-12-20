@@ -311,15 +311,7 @@ func (srv *Server) handleEditorChanges(writer http.ResponseWriter, request *http
 		writeError(writer, http.StatusInternalServerError, "could not compare with the last checkpoint: "+err.Error())
 		return
 	}
-	type change struct {
-		Table    string          `json:"table"`
-		Decision engine.Decision `json:"decision"`
-		Reason   string          `json:"reason"`
-	}
-	report := make([]change, len(changes))
-	for index, item := range changes {
-		report[index] = change{item.Table, item.Decision, item.Reason}
-	}
+	report, _ := viewsOf(changes)
 	writeJSON(writer, http.StatusOK, map[string]any{"changes": report})
 }
 

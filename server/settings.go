@@ -155,11 +155,14 @@ type pendingView struct {
 	FullRefresh bool             `json:"full_refresh,omitempty"`
 }
 
-// tableChangeView is one table's decision for a proposed definition.
+// tableChangeView is one table's decision for a proposed definition, with
+// the action a plan shows and the category of the change (ADR-0035).
 type tableChangeView struct {
 	Table    string `json:"table"`
 	Decision string `json:"decision"`
 	Reason   string `json:"reason,omitempty"`
+	Action   string `json:"action,omitempty"`
+	Category string `json:"category,omitempty"`
 }
 
 // changeResult says what a settings change or a run with its own settings
@@ -1281,7 +1284,8 @@ func compile(ctx context.Context, pipeline *sqlproject.Pipeline) (*plan.Program,
 func viewsOf(changes []engine.TableChange) (views []tableChangeView, breaking bool) {
 	views = []tableChangeView{}
 	for _, change := range changes {
-		views = append(views, tableChangeView{Table: change.Table, Decision: string(change.Decision), Reason: change.Reason})
+		views = append(views, tableChangeView{Table: change.Table, Decision: string(change.Decision), Reason: change.Reason,
+			Action: string(change.Action), Category: string(change.Category)})
 		breaking = breaking || change.Decision == engine.DecisionBreaking
 	}
 	return views, breaking

@@ -281,6 +281,7 @@ select.sel, .select { padding-right: var(--space-5); cursor: pointer; }
   letter-spacing: .04em; text-transform: uppercase; white-space: nowrap;
   background: var(--surface-raised); color: var(--text-muted); border: 1px solid var(--border);
 }
+.chip.category { text-transform: none; letter-spacing: 0; font-weight: var(--weight-semibold); }
 .chip.kind { text-transform: none; letter-spacing: 0; font-weight: var(--weight-semibold); font-size: var(--text-xs); }
 .chip.kind-source { color: var(--kind-source); }
 .chip.kind-auto_cdc, .chip.kind-auto_cdc_history { color: var(--kind-auto-cdc); }
@@ -309,7 +310,7 @@ select.sel, .select { padding-right: var(--space-5); cursor: pointer; }
 }
 .dec-new { --dec-color: var(--status-running-fg); }
 .dec-new_data, .dec-new_data_only { --dec-color: var(--status-ok-fg); }
-.dec-unchanged, .dec-none, .dec-skipped { --dec-color: var(--text-muted); }
+.dec-unchanged, .dec-none, .dec-skipped, .dec-keep { --dec-color: var(--text-muted); }
 .dec-schema_grew, .dec-grow { --dec-color: var(--kind-source); }
 .dec-recompute { --dec-color: var(--status-recompute-fg); }
 .dec-full_refresh { --dec-color: var(--kind-sink); }

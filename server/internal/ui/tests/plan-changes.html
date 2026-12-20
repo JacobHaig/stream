@@ -1,0 +1,73 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan change checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<script type="module">
+// The category of each planned change (ADR-0035) in the run dialog: the
+// preview of a run with its own settings lists, for the run and for the
+// update after it, each table's decision, category and reason.
+const result = document.querySelector('#result');
+function check(condition, message) {
+  if (!condition) throw Error(message);
+}
+async function until(ready, what) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + (what || ready));
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+async function run() {
+  const settings = await fetch('../fixtures/api/pipelines/ingest/settings.json').then((response) => response.json());
+  const requests = [];
+  const realFetch = window.fetch;
+  window.fetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'POST' && url.startsWith('/api/pipelines/ingest/run')) {
+      requests.push(url);
+      return Response.json({ pipeline: 'ingest', dry_run: true, definition_changed: true, compute_changed: false, needs_full_refresh: false,
+        changes: [
+          { table: 'events', decision: 'unchanged', action: 'keep', reason: 'same definition and schema' },
+          { table: 'events_clean', decision: 'recompute', action: 'recompute', category: 'directly_non_breaking', reason: 'definition changed, but it only adds columns' },
+          { table: 'daily', decision: 'keep', action: 'keep', category: 'indirectly_non_breaking', reason: 'an input changed (events_clean), but not the rows this table reads' },
+        ],
+        revert_changes: [
+          { table: 'events_clean', decision: 'recompute', action: 'recompute', category: 'directly_breaking', reason: 'definition changed' },
+          { table: 'daily', decision: 'recompute', action: 'recompute', category: 'indirectly_breaking', reason: 'an input changed (events_clean)' },
+        ] });
+    }
+    return realFetch(url, init);
+  };
+  const { runWithDialog } = await import('../js/pages/settings.js');
+  await runWithDialog('ingest', settings);
+  const dialog = document.querySelector('dialog.settings-dialog[open]');
+  check(dialog, 'The run dialog did not open');
+  [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Preview').click();
+  await until(() => dialog.querySelectorAll('.run-preview .change-list').length === 2, 'the two lists of the preview');
+  check(requests.some((url) => url.includes('dry_run=true')), 'The preview is not a dry run');
+
+  const [during, after] = [...dialog.querySelectorAll('.run-preview .change-list')];
+  const item = (list, table) => [...list.querySelectorAll('li')].find((entry) => entry.querySelector('b')?.textContent === table);
+  const chip = (list, table) => item(list, table)?.querySelector('.chip.category');
+  check(!chip(during, 'events'), 'An unchanged table shows a category');
+  check(chip(during, 'events_clean')?.textContent === 'Directly non-breaking', 'Missing the category of events_clean');
+  check(chip(during, 'daily')?.textContent === 'Indirectly non-breaking', 'Missing the category of daily');
+  check(item(during, 'daily').textContent.includes('kept: not computed again'), 'The kept table does not say that it is kept');
+  check(chip(during, 'daily').title.includes('not the rows it reads'), 'The category has no explanation');
+  check(chip(after, 'events_clean')?.textContent === 'Directly breaking', 'Missing the category on the way back');
+  check(chip(after, 'daily')?.textContent === 'Indirectly breaking', 'Missing the indirect category on the way back');
+  check(document.documentElement.scrollWidth <= innerWidth, 'Horizontal overflow');
+  dialog.close();
+}
+
+try {
+  await run();
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = 'FAIL ' + error.message;
+  throw error;
+}
+</script>

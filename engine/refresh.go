@@ -232,7 +232,7 @@ func refreshDecisions(ds []TableChange, cause string) []TableChange {
 	}
 	out := make([]TableChange, len(ds))
 	for i, d := range ds {
-		out[i] = TableChange{d.Table, DecisionFullRefresh, reason}
+		out[i] = TableChange{Table: d.Table, Decision: DecisionFullRefresh, Reason: reason, Action: ActionFullRefresh, Category: d.Category}
 	}
 	return out
 }

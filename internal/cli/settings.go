@@ -251,6 +251,7 @@ type settingsResult struct {
 		Table    string `json:"table"`
 		Decision string `json:"decision"`
 		Reason   string `json:"reason"`
+		Category string `json:"category"`
 	} `json:"changes"`
 	ChangesUnknown   string   `json:"changes_unknown"`
 	Warnings         []string `json:"warnings"`
@@ -1071,13 +1072,13 @@ func printSettingsResult(env *Env, out io.Writer, action string, result *setting
 	}
 	if len(result.Changes) > 0 {
 		fmt.Fprintln(out)
-		table := &grid{header: []string{"TABLE", "DECISION", "REASON"}, full: true}
+		table := &grid{header: []string{"TABLE", "DECISION", "CHANGE", "REASON"}, full: true}
 		for _, change := range result.Changes {
 			decision := decisionText(engine.Decision(change.Decision))
 			if change.Decision == string(engine.DecisionBreaking) {
 				decision = env.style(ansiYellow, decision+" (full refresh needed)")
 			}
-			table.add(change.Table, decision, humanize(change.Reason))
+			table.add(change.Table, decision, categoryText(engine.Category(change.Category)), humanize(change.Reason))
 		}
 		table.write(out, env, "  ")
 	}

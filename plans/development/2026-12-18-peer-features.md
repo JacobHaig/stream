@@ -86,7 +86,7 @@ These map onto the [settings roadmap](2026-12-18-pipeline-settings-roadmap.md).
 
 | # | Feature | From | Serves |
 | --- | --- | --- | --- |
-| 10 | **Indirect change categories** in the plan: say for each downstream table whether it is "indirectly breaking" or "indirectly non-breaking", and skip the backfill of indirect non-breaking ones. `plan --explain` lists per table the action (create, recompute, full refresh, check). | SQLMesh | Fix B2 (plan the way back); clearer previews |
+| 10 | **Indirect change categories** in the plan: say for each downstream table whether it is "indirectly breaking" or "indirectly non-breaking", and skip the backfill of indirect non-breaking ones. `plan --explain` lists per table the action (create, recompute, full refresh, check). **Built** (`feat/plan-explain`, ADR-0035): `stream validate --explain`, `action` and `category` in every API plan, and kept tables in the engine. | SQLMesh | Fix B2 (plan the way back); clearer previews |
 | 11 | **Environments as views over versioned tables.** A dev environment points at its own table versions; promoting it to prod swaps pointers with no recompute. | SQLMesh | Phase 3 targets; stream's versioned tables make this cheap |
 | 12 | **`stream render`**: print the exact SQL after `{{name}}` expansion, including the full-refresh form. | Bruin | Parameters: users can see what will run |
 | 13 | **Protect history from full refresh**: an AUTO CDC type 2 table can refuse a full refresh unless forced, because a rebuild loses history the source no longer has. | Bruin | Safety of full refresh and of one-off runs |

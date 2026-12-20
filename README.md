@@ -664,6 +664,7 @@ take a project folder (every folder with `.sql` files is a pipeline) or its
 ```sh
 stream validate DIR             # parse and bind every SQL file; print each table's schema and plan
 stream validate DIR --changes   # compare with the last committed pipeline, including removed tables
+stream validate DIR --explain   # the same plan with each table's action, category and reason
 stream render DIR               # print the SQL with its {{name}} parameters bound as literals
 stream quarantine DIR orders    # show the first 20 retained changes, oldest first
 stream run DIR                  # keep checking for new input until stopped
@@ -685,6 +686,33 @@ A valid definition can still require a full refresh. Check the decisions
 in `stream validate DIR --changes --json` before deploying. A checkpoint
 read error fails the command. A breaking change appears in the report and
 can still pass SQL validation.
+
+`stream validate DIR --explain` prints the plan in full. For each table it
+gives the action (create, recompute, full refresh, keep, check only or
+remove), the category of its change and the reason:
+
+```
+  plan since the last commit
+    table   action     change                  reason
+    orders  keep       -                       same definition and schema
+    silver  recompute  direct, non-breaking    definition changed, but it only adds columns: the other columns keep their values
+    totals  keep       indirect, non-breaking  an input changed (silver), but not the rows this table reads: it keeps its rows and is not computed again
+```
+
+A change is *direct* when the table's own definition changed and
+*indirect* when only a table or source above it did. It is *breaking*
+when the rows the table holds can change, and *non-breaking* when they
+stay: the change only adds columns, or only changes checks that report
+(an expectation with no `ON VIOLATION` clause). A table whose inputs
+changed in a non-breaking way, and that reads none of their new columns,
+is kept: it is not computed again, keeps its operator state and takes in
+only the new data. It is computed again all the same when a table of the
+pipeline has `refresh_policy = new_data_only`, when a table that is
+computed again has a lookup join, or when it gains the new columns
+through `SELECT *`; its reason then says so. `--json` gives each change
+an `action` and a `category` (`directly_breaking`,
+`directly_non_breaking`, `indirectly_breaking`,
+`indirectly_non_breaking`).
 
 For quarantine history, give the original table name. Positive weights
 count rows held and negative weights count rows released. The command

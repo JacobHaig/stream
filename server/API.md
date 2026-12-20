@@ -55,7 +55,11 @@ Conventions:
   `unchanged`, `schema_grew`, `recompute`, `new_data_only`, `breaking`,
   `full_refresh` (a full refresh rebuilt the table: reason
   `full refresh requested` on the pipeline asked for, `full refresh of
-  upstream <pipeline>` on the ones downstream of it).
+  upstream <pipeline>` on the ones downstream of it), `keep` (an input
+  changed, but not the rows this table reads: it keeps its rows and
+  state and is not computed again).
+- Planned changes (see "Planned changes") carry an `action` and a
+  `category` per table.
 - Update causes: `schedule`, `new_data`, `manual`, `startup`, `upstream`,
   `full_refresh`, `once`, `run`.
 - Update states: `queued`, `running`, `completed`, `failed`, `canceled`,
@@ -1458,13 +1462,15 @@ saved. The result:
 
 ```json
 {"dry_run": false, "definition_changed": true, "trigger_changed": true, "compute_changed": false,
- "changes": [{"table": "orders", "decision": "recompute", "reason": "definition changed"}],
+ "changes": [{"table": "orders", "decision": "recompute", "reason": "definition changed",
+              "action": "recompute", "category": "directly_breaking"}],
  "needs_full_refresh": false, "update_id": "4", "settings": {"...": "as GET"}, "message": "saved"}
 ```
 
 A trigger change applies at once. A change to the definition (parameters,
 parallelism, compute, table settings) replaces the running pipeline and
-queues an update; `changes` says what each table will do. With
+queues an update; `changes` says what each table will do, with its
+`action` and `category` (see "Planned changes"). With
 `dry_run=true` nothing is saved. A change whose `changes` has a
 `breaking` decision returns 409 unless `full_refresh=true`. A bad value
 returns 400, and so does a parameter name that no SQL file of the
@@ -1693,7 +1699,8 @@ already opened.
 
 A dry run returns the result above without running. When the run changes
 the definition, the result also has `revert_changes`, the decision of each
-table at the update after the run, when the saved definition comes back,
+table at the update after the run, when the saved definition comes back
+(with `action` and `category`, as `changes` has them),
 and `warnings`, such as a table that is computed again from its history
 twice, or rows of the run that stay in a table. A run whose way back is
 `breaking` returns 409 with that result, even with `full_refresh`: change
@@ -1704,6 +1711,44 @@ add, drop or move a source (a source keeps its progress under its name):
 those return 409. An empty body is the plain `run` action, or with
 `full_refresh=true` the `full-refresh` action. A body that changes
 nothing (the values in effect already) is the plain action too.
+
+### Planned changes
+
+Every list of planned changes (`changes` and `revert_changes` of a
+settings change, of a rollback and of a run with its own settings, and
+`changes` of `POST /api/editor/changes`) gives each table its `decision`,
+its `reason`, an `action` and a `category` (ADR-0035):
+
+```json
+[{"table": "orders", "decision": "unchanged", "reason": "same definition and schema", "action": "keep"},
+ {"table": "silver", "decision": "recompute", "action": "recompute", "category": "directly_non_breaking",
+  "reason": "definition changed, but it only adds columns: the other columns keep their values"},
+ {"table": "totals", "decision": "keep", "action": "keep", "category": "indirectly_non_breaking",
+  "reason": "an input changed (silver), but not the rows this table reads: it keeps its rows and is not computed again"}]
+```
+
+| `action` | What the update does with the table |
+| --- | --- |
+| `create` | a new table: computed from the history of its inputs |
+| `recompute` | computed again from the history of its inputs; only the difference is written |
+| `full_refresh` | dropped and rebuilt from its sources; a `breaking` decision needs `full_refresh=true` |
+| `keep` | its rows and state stay; it takes in new data only |
+| `check_only` | only checks that report changed (expectations with no `ON VIOLATION` clause): the rows stay, and the table is computed again to check them |
+| `remove` | the table left the pipeline; its stored data stays |
+
+| `category` | Meaning |
+| --- | --- |
+| `directly_breaking` | the table's own definition changed, and its rows can change |
+| `directly_non_breaking` | the table's own definition changed, but only by added columns or report-only checks: the rows of its other columns stay |
+| `indirectly_breaking` | its own definition is the same; a table or source above it changed in a way that can change its rows |
+| `indirectly_non_breaking` | its own definition is the same; what changed above it leaves the rows it reads as they were |
+
+`category` is absent for a table that nothing changed and for a new one.
+An `indirectly_non_breaking` table has the decision `keep`, except when
+the reason says it is computed again all the same: when a table of the
+pipeline has `refresh_policy = new_data_only`, when a table computed again
+has a lookup join, or when its table gains columns through `SELECT *`.
+A backfill's `changes` carry no action or category.
 
 ### Backfills
 

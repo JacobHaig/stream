@@ -48,8 +48,10 @@ async function run() {
     if (method === 'POST' && path === '/api/pipelines/ingest/settings/rollback') {
       const dryRun = new URLSearchParams(query).get('dry_run') === 'true';
       if (!dryRun) rolledBack = true;
-      return Response.json({ pipeline: 'ingest', dry_run: dryRun, definition_changed: false, compute_changed: false,
-        changes: [], needs_full_refresh: false, restores: 2, history_version: dryRun ? undefined : 4, message: dryRun ? '' : 'saved' });
+      return Response.json({ pipeline: 'ingest', dry_run: dryRun, definition_changed: true, compute_changed: false,
+        changes: [{ table: 'events_clean', decision: 'recompute', action: 'recompute', category: 'directly_breaking', reason: 'definition changed' },
+          { table: 'daily', decision: 'keep', action: 'keep', category: 'indirectly_non_breaking', reason: 'an input changed (events_clean), but not the rows this table reads' }],
+        needs_full_refresh: false, restores: 2, history_version: dryRun ? undefined : 4, message: dryRun ? '' : 'saved' });
     }
     return realFetch(url, init);
   };
@@ -85,6 +87,8 @@ async function run() {
   await until(() => document.querySelector('dialog.settings-dialog[open]'), 'the rollback dialog');
   const dialog = document.querySelector('dialog.settings-dialog[open]');
   check(dialog.textContent.includes('Roll back to version 2'), 'The dialog has no title');
+  const categories = [...dialog.querySelectorAll('.change-list .chip.category')].map((chip) => chip.textContent);
+  check(categories.join() === 'Directly breaking,Indirectly non-breaking', 'The dry run does not show the categories: ' + categories);
   const dry = requests.find((request) => request.method === 'POST');
   check(dry.url.includes('dry_run=true') && dry.ifMatch === '"5be0c7d21f9a3e64"' && dry.body.version === 2, 'The dry run is wrong: ' + JSON.stringify(dry));
   const reason = dialog.querySelector('.change-reason');

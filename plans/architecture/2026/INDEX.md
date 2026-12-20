@@ -40,6 +40,7 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0031 | 2026-12-19 | Run a backfill value as an update of the pipeline that reads its own input and keeps the tables' stored definitions | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0032 | 2026-12-19 | Describe each environment as a target that overlays stream.yaml, and let a target refuse saved settings | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0033 | 2026-12-19 | Read older versions in SQL with AT (...) and table_changes, and pin versions with tags stored beside the table | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0035 | 2026-12-20 | Give each planned table change an action and a category, and keep the tables an upstream change leaves as they were | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0036 | 2026-12-20 | Keep history by count or time with table properties, run maintenance per tier on a schedule, and make tags and clean-up safe against each other | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0037 | 2026-12-20 | Give AUTO CDC per-column merge rules with ON UPDATE SET, applied in sequence order | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0038 | 2026-12-20 | Compare contracts from the reader's side, refuse an unannounced break, and sort declared rules into four quality dimensions | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
@@ -49,4 +50,4 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0033, ADR-0036 to ADR-0041
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0033, ADR-0035 to ADR-0041

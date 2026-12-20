@@ -806,8 +806,9 @@ func (r *runner) widened(widen map[string]string) {
 	reason := (&recomputePlan{Reasons: widen}).String() + ": stored values are rewritten as the wider type"
 	var ds []TableChange
 	for i, d := range r.decisions {
-		if d.Decision == DecisionUnchanged || d.Decision == DecisionSchemaGrew {
-			r.decisions[i] = TableChange{d.Table, DecisionRecompute, reason + lookupNote(r.prog.table(d.Table))}
+		if d.Decision == DecisionUnchanged || d.Decision == DecisionSchemaGrew || d.Decision == DecisionKeep {
+			r.decisions[i] = TableChange{Table: d.Table, Decision: DecisionRecompute, Reason: reason + lookupNote(r.prog.table(d.Table)),
+				Action: ActionRecompute, Category: CategoryIndirectlyBreaking}
 			ds = append(ds, r.decisions[i])
 		}
 	}
@@ -858,7 +859,8 @@ func samePlan(a, b *recomputePlan) bool {
 		return a == b
 	}
 	return maps.Equal(a.Reasons, b.Reasons) &&
-		slices.Equal(slices.Sorted(slices.Values(a.NewDataOnly)), slices.Sorted(slices.Values(b.NewDataOnly)))
+		slices.Equal(slices.Sorted(slices.Values(a.NewDataOnly)), slices.Sorted(slices.Values(b.NewDataOnly))) &&
+		slices.Equal(slices.Sorted(slices.Values(a.Keep)), slices.Sorted(slices.Values(b.Keep)))
 }
 
 // restoreError explains a state snapshot that does not fit the graph.
@@ -1195,6 +1197,9 @@ func (r *runner) plan(ctx context.Context) (*offsetRecord, error) {
 				rec.Recompute = &recomputePlan{Reasons: map[string]string{}, NewDataOnly: r.newDataOnly()}
 			}
 			maps.Copy(rec.Recompute.Reasons, widen)
+			// A widened column changes the rows below it, so no table
+			// keeps its rows past this recompute.
+			rec.Recompute.Keep = nil
 			r.widened(widen)
 		}
 		var logAlloc memstat.Counter
@@ -1396,7 +1401,7 @@ func (r *runner) execute(ctx context.Context, rec offsetRecord, attempt int) err
 	if r.prog.dynamic {
 		meta = map[string]tableMeta{}
 		for _, t := range r.prog.tables {
-			m := tableMeta{Fingerprint: t.Fingerprint, Definition: t.Definition, Schema: r.meta[t.Name].Schema, OlderRows: r.older[t.Name]}
+			m := tableMeta{Fingerprint: t.Fingerprint, Definition: t.Definition, Schema: r.meta[t.Name].Schema, OlderRows: r.older[t.Name], Shape: t.Shape}
 			if m.Schema == nil {
 				m.Schema = t.Schema
 			}
