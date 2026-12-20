@@ -104,9 +104,10 @@ const (
 	// ActionKeep: the stored rows and state stay; the table takes in new
 	// data only.
 	ActionKeep Action = "keep"
-	// ActionCheckOnly: only checks that report changed (expectations ON
-	// VIOLATION WARN). The rows stay; the table is computed again to run
-	// the checks over them, and no row changes.
+	// ActionCheckOnly: only checks that report changed (expectations with
+	// the warn policy: in SQL, no ON VIOLATION clause). The rows stay; the
+	// table is computed again to run the checks over them, and no row
+	// changes.
 	ActionCheckOnly Action = "check_only"
 	// ActionRemove: the table left the pipeline; its stored data stays.
 	ActionRemove Action = "remove"

@@ -26,8 +26,9 @@ type Shape struct {
 	// A query that is not a SELECT list over its input (a DISTINCT, a
 	// union, a filter over a grouping) has none: all of it is in Rows.
 	Columns []string `json:"columns,omitempty"`
-	// Checks are the expectations that only report a row (ON VIOLATION
-	// WARN): they never change which rows the table holds.
+	// Checks are the expectations that only report a row (the warn
+	// policy; in SQL, no ON VIOLATION clause): they never change which
+	// rows the table holds.
 	Checks string `json:"checks,omitempty"`
 	// Sources are the sources the table reads, as the fingerprint
 	// describes them.
