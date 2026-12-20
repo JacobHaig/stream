@@ -24,6 +24,7 @@ async function run() {
   const listed = await fetch('../fixtures/api/pipelines/ingest/backfills.json').then((response) => response.json());
   const requests = [];
   let canceled = false;
+  let caller = null;
   const plan = [
     { value: '2026-12-04', sources: [{ source: 'orders', reads: 'files /landing/day=2026-12-04', as: 'orders__backfill_1a2b3c4d5e6f' }],
       changes: [{ table: 'orders', decision: 'new_data' }, { table: 'totals', decision: 'new_data' }] },
@@ -34,6 +35,7 @@ async function run() {
     const method = init.method || 'GET';
     const body = init.body ? JSON.parse(init.body) : null;
     requests.push({ method, url, body });
+    if (method === 'GET' && url === '/api/info') return Response.json({ auth: true, caller });
     if (method === 'GET' && url === '/api/pipelines/ingest/backfills') {
       if (!canceled) return Response.json(listed);
       const [running, ...rest] = listed.backfills;
@@ -114,6 +116,28 @@ async function run() {
   button('Start backfill').click();
   await until(() => document.querySelector('.toast')?.textContent.includes('Backfill #3 started'), 'the started toast');
   check(document.documentElement.scrollWidth <= innerWidth, 'Horizontal overflow');
+
+  // An operator sees the backfills, but starting, canceling and resuming
+  // are off, with a tooltip that names the editor role.
+  const api = await import('../js/api.js');
+  caller = { name: 'ops', role: 'operator' };
+  canceled = false;
+  await api.info();
+  const viewer = backfillsPanel('ingest');
+  document.body.append(viewer.el);
+  await viewer.load();
+  const controls = [...viewer.el.querySelectorAll('button')];
+  check(controls.length === 4, 'Expected Dry run, Start, Cancel and Resume, got ' + controls.map((one) => one.textContent));
+  for (const control of controls) {
+    check(control.disabled && control.dataset.needsRole === 'editor' && control.title.includes('Needs the editor role on ingest.'),
+      `${control.textContent} is not off for an operator: ${control.title}`);
+  }
+  caller = { name: 'deploy', role: 'editor' };
+  await api.info();
+  const editor = backfillsPanel('ingest');
+  document.body.append(editor.el);
+  await editor.load();
+  check([...editor.el.querySelectorAll('button')].every((one) => !one.disabled), 'A control is off for an editor');
 }
 
 try {

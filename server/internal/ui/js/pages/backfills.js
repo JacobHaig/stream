@@ -4,13 +4,17 @@
 // update, the rows it read and wrote, and how long it took. A running
 // backfill can be canceled, and a stopped one resumed. The form starts a
 // backfill, and its dry run shows what each value reads and what each
-// table does before anything runs.
+// table does before anything runs. Starting, canceling and resuming need
+// the editor role: for a caller below it they stay in place, off, with a
+// tooltip that names the role.
 
 import { h, fill, fmtNum, fmtDur, plural } from '../util.js';
 import * as api from '../api.js';
 import { card, table, stateBadge, decisionBadge, updateLink, whenCell, field, toast, errorBox } from '../components.js';
 
 const RESUMABLE = new Set(['failed', 'canceled', 'interrupted']);
+// allowed turns a control off when the caller's role is below editor.
+const allowed = (name) => (api.can('editor', name) ? {} : { disabled: true, title: api.whyNot('editor', name), 'data-needs-role': 'editor' });
 const path = (name, ...rest) => ['/api/pipelines', encodeURIComponent(name), 'backfills', ...rest].join('/');
 
 // backfillsPanel builds the tab once; load reads the backfills again and
@@ -59,10 +63,10 @@ function backfillCard(name, backfill, act) {
   const completed = values.filter((value) => value.state === 'completed').length;
   const tools = [];
   if (backfill.state === 'running' && !api.FIXTURES && !api.INFO.read_only) {
-    tools.push(h('button', { class: 'btn sm', type: 'button', 'aria-label': `Cancel backfill ${backfill.id}`, onclick: () => act(backfill, 'cancel') }, 'Cancel'));
+    tools.push(h('button', { class: 'btn sm', type: 'button', 'aria-label': `Cancel backfill ${backfill.id}`, ...allowed(name), onclick: () => act(backfill, 'cancel') }, 'Cancel'));
   }
   if (RESUMABLE.has(backfill.state) && !api.FIXTURES && !api.INFO.read_only) {
-    tools.push(h('button', { class: 'btn sm', type: 'button', 'aria-label': `Resume backfill ${backfill.id}`, onclick: () => act(backfill, 'resume') }, 'Resume'));
+    tools.push(h('button', { class: 'btn sm', type: 'button', 'aria-label': `Resume backfill ${backfill.id}`, ...allowed(name), onclick: () => act(backfill, 'resume') }, 'Resume'));
   }
   const facts = h('div', { class: 'row backfill-facts' },
     stateBadge(backfill.state),
@@ -121,8 +125,8 @@ function startForm(name, after) {
     field('Values', values, { help: 'Separate the values with commas, or leave this empty and give a range.' }),
     h('div', { class: 'grid g3' }, field('From', from), field('To', until), field('Step', step, { help: 'Such as 1 or 7d for dates.' })),
     h('div', { class: 'row' },
-      h('button', { class: 'btn', type: 'button', onclick: () => send(true) }, 'Dry run'),
-      h('button', { class: 'btn primary', type: 'button', onclick: () => send(false) }, 'Start backfill')),
+      h('button', { class: 'btn', type: 'button', ...allowed(name), onclick: () => send(true) }, 'Dry run'),
+      h('button', { class: 'btn primary', type: 'button', ...allowed(name), onclick: () => send(false) }, 'Start backfill')),
     preview), { hint: 'a dry run first shows what each value does' });
   return { el };
 }
