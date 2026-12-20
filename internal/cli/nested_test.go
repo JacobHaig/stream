@@ -94,9 +94,9 @@ func TestSQLNestedJSON(t *testing.T) {
 		"2": `{"customer":{"name":"bob"},"items":[]}`,
 		"3": `null`,
 	}
-	for id, document := range want {
-		if documents[id] != document {
-			t.Errorf("parsed --json, order %s: %s, want %s", id, documents[id], document)
+	for orderID, document := range want {
+		if documents[orderID] != document {
+			t.Errorf("parsed --json, order %s: %s, want %s", orderID, documents[orderID], document)
 		}
 	}
 
