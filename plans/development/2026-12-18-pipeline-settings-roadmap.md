@@ -13,14 +13,15 @@
   where stream stands, what must be true before the feature can be trusted,
   and in which order to build the rest.
 
-## 0. Where things stand (2026-12-19)
+## 0. Where things stand (2026-12-20)
 
 Three tracks share this roadmap: pipeline settings (sections 1 to 5), the
 features taken from peer projects (section 8) and the dashboard's
 information architecture (section 9).
 
-Waves 1 and 2 merged to `main` on 2026-12-19: PRs #9, #11 to #28. Wave 3
-streams are listed with their branch; each opens its own PR.
+Waves 1 to 3 merged to `main` on 2026-12-19 and 2026-12-20, except
+quality checks, which is still in review. Wave 4 streams are listed with
+their branch; each opens its own PR.
 
 | Item | Status | Where |
 | --- | --- | --- |
@@ -39,14 +40,21 @@ streams are listed with their branch; each opens its own PR.
 | Nested routes, pipeline tabs, column panel, G1, G2 (IA phase 5) | On main | #25 |
 | The editor's role and discovery (IA phase 6, G4); the editor opens every example's SQL | On main | #13, #28 |
 | The check script's engine timeout; epochs regression test counts allocations | On main | #20, `221e8ae` |
-| Backfills over parameter values (Phase 2 item 4): API, `stream backfill`, a Backfills tab; values run one at a time | Built; ADR-0031 Proposed | `feat/backfills`, #34 |
-| Environments (targets), drift and promotion, `saved_settings: refuse` (Phase 3 items 1, 2; decision 2) | Wave 3; ADR-0032 Proposed | `feat/environments`, #33 |
-| Roles and permissions (Phase 3 item 3): viewer, operator, editor, admin per token, optional pipeline scopes, one route table with a completeness test, role-aware dashboard, CLI and `stream mcp` | Wave 3, ADR-0030 Proposed | `feat/roles`, #30 |
-| State bounds part 2: state TTL, outer, semi and anti joins, late-row quarantine, joins on disk | Wave 3 | `feat/state-ttl` |
-| Time travel in SQL, keyed diff of two versions, retention tags (peer items 4, 7, 19) | Wave 3: built, PR open; ADR-0033 Proposed | #31, `feat/time-travel` |
-| Quality checks: blocking and graded checks, a check library, checks-only re-run, failure view with compiled SQL (peer items 14, 17, 18, 23) | Wave 3, done on the branch; ADR-0034 Proposed | `feat/quality-checks`, #35 |
-| Linux test runs and tests against real S3, ADLS and Kafka services; checkpoint on SIGTERM (direction review blockers 3, 5; peer item 22) | Done, in review: `scripts/test-linux.sh`, `scripts/test-services.sh`, `Engine.Drain` | `feat/platform-tests`, PR #29 |
-| Run-as identity (Phase 3 item 4); compute on separate machines (Phase 4) | Open | with the access-control work, M8, M9 |
+| Backfills over parameter values (Phase 2 item 4): API, `stream backfill`, a Backfills tab; values run one at a time | On main; ADR-0031 Proposed | #34 |
+| Environments (targets), drift and promotion, `saved_settings: refuse` (Phase 3 items 1, 2; decision 2) | On main; ADR-0032 Proposed | #33 |
+| Roles and permissions (Phase 3 item 3): viewer, operator, editor, admin per token, optional pipeline scopes, one route table with a completeness test, role-aware dashboard, CLI and `stream mcp` | On main; ADR-0030 Proposed | #30 |
+| State bounds part 2: state TTL, outer, semi and anti joins, late-row quarantine, joins on disk | On main | #32 |
+| Time travel in SQL, keyed diff of two versions, retention tags (peer items 4, 7, 19) | On main; ADR-0033 Proposed | #31 |
+| Linux test runs and tests against real S3, ADLS and Kafka services; checkpoint on SIGTERM (direction review blockers 3, 5; peer item 22) | On main | #29 |
+| Contract diff for readers, the announce rule, quality dimensions (peer item 20) | On main; ADR-0038 Proposed | #38 |
+| Hardening: one-off run tests, Delta copy replay (peer item 5), restart after a kill on the same machine, `server.shutdown_grace` | On main; ADR-0040 Proposed | #39 |
+| Quality checks: blocking and graded checks, a check library, checks-only re-run, failure view with compiled SQL (peer items 14, 17, 18, 23) | Wave 3, in review; ADR-0034 Proposed | `feat/quality-checks`, #35 |
+| Indirect change categories, `stream plan --explain` (peer item 10) | Wave 4; ADR-0035 | `feat/plan-explain` |
+| Tag and clean-up race, a per-write history limit, per-table maintenance (peer items 7, 8) | Wave 4; ADR-0036 | `feat/retention` |
+| AUTO CDC merge rules per column (peer item 15) | Wave 4; ADR-0037 | `feat/cdc-merge-rules` |
+| Run-as identity (Phase 3 item 4); secrets masked on disk; MCP settings dry run with the version; secret references in the editor | Wave 4; ADR-0039 | `feat/run-as` |
+| Watermarks from a table of another pipeline | Wave 4; ADR-0041 | `feat/cross-pipeline-watermarks` |
+| Compute on separate machines (Phase 4) | Open | M8, M9 |
 | Licence, module path, 1.0 scope, ratifying the Proposed ADRs (direction review blockers 4, 6, 8) | Owner decisions | |
 
 ### What B1 and B2 now do
@@ -85,8 +93,8 @@ expectations. "Have" means the first change gives it.
 | Values in SQL from config | SDP `${key}`, dbt `var()`, Airflow Jinja | Have, as text (`{{name}}`) |
 | Run once with other values | Airflow "trigger with config", Dagster run config, Databricks job parameters | Have |
 | Pick a compute size per pipeline | SDP clusters and serverless, Airflow and Dagster pools | Have, inside one process |
-| Typed parameters, safe in SQL | Databricks named parameter markers, dbt typed vars | Missing: values are pasted as text |
-| Secrets that never show in the UI or logs | Databricks secret scopes, Airflow connections | Missing |
+| Typed parameters, safe in SQL | Databricks named parameter markers, dbt typed vars | Have: a value is bound as a literal of its type; only `identifier` is spliced, after a grammar check (ADR-0027) |
+| Secrets that never show in the UI or logs | Databricks secret scopes, Airflow connections | Have: secret references, resolved on the server and never shown (ADR-0028) |
 | Each run records the exact settings it used | Dagster run config, Airflow `conf` on the DAG run | Have: a content hash per update, and its record |
 | Who changed what, and when; roll back | Databricks pipeline event log, Git history | Have: every version with its actor and reason, diffs, rollback |
 | Two editors cannot overwrite each other silently | ETags on every config API | Have: `If-Match` on the settings |
@@ -94,7 +102,7 @@ expectations. "Have" means the first change gives it.
 | Settings as code: export to the repo, review in a PR | Bundles, dbt, Dagster definitions | Have: drift on the settings page and the Overview, the keys to commit, `stream settings drift` for CI (`feat/environments`) |
 | Retries, timeouts, alerts on failure | Every scheduler | Have: a timeout and a retry policy per pipeline; webhooks with rules (`feat/ops-policies`) |
 | Backfill over a range of values | Airflow and Dagster backfills | Have: one update per value, with a dry run, cancel and resume (`feat/backfills`); not N in parallel |
-| Permission to view, run or configure, apart | Databricks ACLs, Airflow roles | Missing: one token for everything |
+| Permission to view, run or configure, apart | Databricks ACLs, Airflow roles | Have: viewer, operator, editor and admin roles per named token, with optional pipeline scopes (ADR-0030) |
 | Compute that is really separate machines | All of them | Planned (M8, M9) |
 
 ## 2. How a principal engineer builds this
