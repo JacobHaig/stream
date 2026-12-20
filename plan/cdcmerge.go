@@ -184,6 +184,41 @@ func ruleFrom(expression Expr, ruleRel rel, width int, stored []int, own int) co
 	return from
 }
 
+// orderFreeRules reports whether the merge rules of an SCD type 1 table
+// give a row that does not depend on the order of its events, so that
+// the table can keep one row per key (dataflow.SCD1FoldStage, ADR-0048)
+// and not every event. That holds when there is no delete rule (a late
+// delete in the middle of a row needs the events after it), no IGNORE
+// NULL UPDATES (the newest value that is not NULL needs the order), and
+// every rule is one of: target.c (keep), GREATEST(target.c, source.c) and
+// LEAST(target.c, source.c), in either order, for the rule's own column
+// c. A column with no rule takes the newest event's value, which needs
+// only the newest event.
+func orderFreeRules(cdc *CDC) bool {
+	if !hasMergeRules(cdc) || cdc.IgnoreNullUpdates || cdc.DeleteWhen != nil {
+		return false
+	}
+	own := func(expression Expr, table, column string) bool {
+		reference, ok := expression.(Col)
+		return ok && reference.Table == table && strings.EqualFold(reference.Name, column)
+	}
+	for _, rule := range cdc.OnUpdate {
+		if own(rule.Value, MergeTarget, rule.Column) {
+			continue
+		}
+		call, ok := rule.Value.(Call)
+		if !ok || len(call.Args) != 2 || !strings.EqualFold(call.Name, "greatest") && !strings.EqualFold(call.Name, "least") {
+			return false
+		}
+		first, second := call.Args[0], call.Args[1]
+		if !(own(first, MergeTarget, rule.Column) && own(second, MergeSource, rule.Column)) &&
+			!(own(first, MergeSource, rule.Column) && own(second, MergeTarget, rule.Column)) {
+			return false
+		}
+	}
+	return true
+}
+
 // mergeText returns the merge rules of a table as SQL, for its definition:
 // "IGNORE NULL UPDATES ON UPDATE SET a = ..., b = ...". It is "" when the
 // table has none. The rules are in the order they are written.

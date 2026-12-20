@@ -103,6 +103,14 @@ func StateOf(table *Table) []State {
 	var out []State
 	switch table.Kind {
 	case AutoCDC:
+		if orderFreeRules(table.CDC) {
+			// The row of each key is a function of the set of its events,
+			// so a late event needs only the row and its first and last
+			// events (ADR-0048).
+			out = append(out, State{Operator: "auto cdc", Detail: cdcDetail(table.CDC) + " with merge rules",
+				Keeps: "the current row of each key, with its first and last events"})
+			break
+		}
 		if hasMergeRules(table.CDC) {
 			// The rules fold a key's events in sequence order, so a late
 			// event needs the events of the key's row.

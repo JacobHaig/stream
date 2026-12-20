@@ -399,7 +399,13 @@ and `stream render` shows them in the SQL.
 The cost: to put a late event at its place, a table with rules keeps the
 events of each key (for SCD type 1, from its last delete on), not only
 its row. `stream validate` reports this state as growing with every input
-row. A change of the rules is a change of the table's definition, so the
+row. One case is cheaper: an SCD type 1 table with no `APPLY AS DELETE
+WHEN` and no `IGNORE NULL UPDATES`, whose rules are all `target.c`,
+`GREATEST(target.c, source.c)` or `LEAST(target.c, source.c)` for their
+own column, keeps only the row of each key and its first and last events
+(ADR-0048). Its row does not depend on the order of the events, so a late
+event needs nothing more. In such a table two different events of a key
+with the same sequence both count, ordered by their content. A change of the rules is a change of the table's definition, so the
 table is computed again. `pipelines.state.ttl` is not supported with rules
 yet. See [ADR-0037](plans/architecture/2026/2026-12.md#adr-0037--give-auto-cdc-per-column-merge-rules-with-on-update-set-applied-in-sequence-order)
 and [examples/cdc-merge-rules](examples/cdc-merge-rules/).

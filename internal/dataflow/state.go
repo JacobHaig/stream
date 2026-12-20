@@ -31,9 +31,13 @@ import (
 //     last touched them, for a time to live (StateTTL); an AUTO CDC delta
 //     lists the keys it dropped, and says when it holds the whole state.
 //     A reader of version 3 reads versions 1 and 2.
+//   - 4: the state of an AUTO CDC table whose merge rules do not depend on
+//     the order of the events holds one row per key (cdcFold, ADR-0048),
+//     where it held the events of each key. That stage refuses an earlier
+//     version; every other stage writes as in version 3 and reads 1 to 3.
 const (
 	stateMagic      = 0xB1
-	stateVersion    = 3
+	stateVersion    = 4
 	minStateVersion = 1
 )
 

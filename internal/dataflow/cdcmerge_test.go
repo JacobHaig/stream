@@ -3,6 +3,7 @@ package dataflow
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -44,6 +45,13 @@ var mergeRules = map[string]func(target, source row.Row) row.Row{
 	"greatest": func(target, source row.Row) row.Row {
 		old, value := target.Get(2), source.Get(2)
 		if value.IsNull() || (!old.IsNull() && old.Int() > value.Int()) {
+			value = old
+		}
+		return withValue(source, value)
+	},
+	"least": func(target, source row.Row) row.Row {
+		old, value := target.Get(2), source.Get(2)
+		if value.IsNull() || (!old.IsNull() && old.Int() < value.Int()) {
 			value = old
 		}
 		return withValue(source, value)
@@ -275,6 +283,11 @@ func mergeReference(events []row.Row, merge func(target, source row.Row) row.Row
 // repeat and come out of order, NULL values and deletes, split at random
 // into batches.
 func randomMergeEvents(rng *rand.Rand) []zset.Batch[row.Row] {
+	return randomEventBatches(rng, true)
+}
+
+// randomEventBatches is randomMergeEvents, with deletes or without.
+func randomEventBatches(rng *rand.Rand, deletes bool) []zset.Batch[row.Row] {
 	keys := 1 + rng.IntN(4)
 	count := rng.IntN(40)
 	var batches []zset.Batch[row.Row]
@@ -284,7 +297,7 @@ func randomMergeEvents(rng *rand.Rand) []zset.Batch[row.Row] {
 		if rng.IntN(5) == 0 {
 			value = row.Null()
 		}
-		event := mergeEventRow(rng.Int64N(int64(keys)), rng.Int64N(30), value, rng.IntN(6) == 0)
+		event := mergeEventRow(rng.Int64N(int64(keys)), rng.Int64N(30), value, deletes && rng.IntN(6) == 0)
 		batch = append(batch, zset.Change[row.Row]{Row: event, Weight: 1})
 		if rng.IntN(4) == 0 {
 			batches = append(batches, batch)
@@ -456,5 +469,131 @@ func TestMergeStateGob(t *testing.T) {
 	}
 	if got, want := strings.Join(changes, ", "), "-1 1=11, 1 1=12"; got != want {
 		t.Fatalf("changes %q, want %q", got, want)
+	}
+}
+
+// orderFree are the rule kinds whose result does not depend on the order
+// of the events, which SCD1FoldStage takes.
+var orderFree = []string{"overwrite", "keep", "greatest", "least"}
+
+// foldReference folds the events of each key as SCD1FoldStage defines it
+// for a full recompute: the distinct events in the order of their
+// sequence, then their content.
+func foldReference(events []row.Row, merge func(target, source row.Row) row.Row) []string {
+	byKey := map[int64][]row.Row{}
+	for _, event := range events {
+		key := event.Get(0).Int()
+		if !slices.Contains(byKey[key], event) {
+			byKey[key] = append(byKey[key], event)
+		}
+	}
+	var current []string
+	for _, list := range byKey {
+		slices.SortFunc(list, func(left, right row.Row) int {
+			if order := cmp.Compare(mergeSeq(left), mergeSeq(right)); order != 0 {
+				return order
+			}
+			return CompareRows(left, right)
+		})
+		folded := list[0]
+		for _, event := range list[1:] {
+			folded = merge(folded, event)
+		}
+		current = append(current, mergeCurrent(folded).String())
+	}
+	slices.Sort(current)
+	return current
+}
+
+// TestFoldMatchesRecompute is the brute-force test of SCD1FoldStage,
+// which keeps one row per key: over random events with no deletes, with
+// sequences that repeat and come out of order, split at random into
+// batches and with saves and restores between them, the table equals a
+// full recompute: the reference fold, and the stage over all the events
+// in one batch. When no sequence of a key repeats, it also equals the
+// stage that keeps every event (SCD1MergeStage).
+func TestFoldMatchesRecompute(t *testing.T) {
+	for _, name := range orderFree {
+		merge := mergeRules[name]
+		t.Run(name, func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(41, uint64(len(name))))
+			newFold := func() Stage[row.Row, row.Row] {
+				return SCD1FoldStage(firstCol, mergeSeq, CompareRows, merge, mergeCurrent)
+			}
+			for round := range 400 {
+				batches := randomEventBatches(rng, false)
+				var all []row.Row
+				for _, batch := range batches {
+					for _, change := range batch {
+						all = append(all, change.Row)
+					}
+				}
+				want := foldReference(all, merge)
+				if got := integrateWithCrashes(t, newFold, batches, rng.Uint64()); !slices.Equal(got, want) {
+					t.Fatalf("round %d: incremental\n got %v\nwant %v\nevents %v", round, got, want, all)
+				}
+				var whole zset.Batch[row.Row]
+				for _, batch := range batches {
+					whole = append(whole, batch...)
+				}
+				if got := integrateMerge(t, newFold(), []zset.Batch[row.Row]{whole}); !slices.Equal(got, want) {
+					t.Fatalf("round %d: one batch\n got %v\nwant %v", round, got, want)
+				}
+				// The same events with no sequence twice for a key.
+				seen := map[[2]int64]bool{}
+				var unique []zset.Batch[row.Row]
+				for _, batch := range batches {
+					var kept zset.Batch[row.Row]
+					for _, change := range batch {
+						place := [2]int64{change.Row.Get(0).Int(), mergeSeq(change.Row)}
+						if !seen[place] {
+							seen[place] = true
+							kept = append(kept, change)
+						}
+					}
+					unique = append(unique, kept)
+				}
+				events := integrateMerge(t, SCD1MergeStage(firstCol, mergeSeq, mergeDeletes, merge, mergeCurrent), unique)
+				if got := integrateMerge(t, newFold(), unique); !slices.Equal(got, events) {
+					t.Fatalf("round %d: unique sequences\n got %v\nwant %v (the stage that keeps the events)", round, got, events)
+				}
+			}
+		})
+	}
+}
+
+// TestFoldStateIsOneRowPerKey checks that the state does not grow with
+// the events: a thousand updates of one key leave one entry, saved in
+// about the size of three rows, and a state of the earlier layout (the
+// events of each key) is refused.
+func TestFoldStateIsOneRowPerKey(t *testing.T) {
+	stage := SCD1FoldStage(firstCol, mergeSeq, CompareRows, mergeRules["greatest"], mergeCurrent).(*cdcFold[row.Row, row.Row, row.Row])
+	for seq := range int64(1000) {
+		batch := zset.Batch[row.Row]{{Row: mergeEventRow(1, 1000-seq, row.Int(seq%97), false), Weight: 1}}
+		if _, err := stage.step(batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stage.stateSize() != 1 {
+		t.Fatalf("state has %d keys, want 1", stage.stateSize())
+	}
+	var saved bytes.Buffer
+	if err := stage.snapshot(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Len() > 200 {
+		t.Fatalf("the state of one key takes %d bytes", saved.Len())
+	}
+	events := SCD1MergeStage(firstCol, mergeSeq, mergeDeletes, mergeRules["greatest"], mergeCurrent)
+	if _, err := events.step(zset.Batch[row.Row]{{Row: mergeEventRow(1, 1, row.Int(1), false), Weight: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	var old bytes.Buffer
+	if err := events.snapshot(&old); err != nil {
+		t.Fatal(err)
+	}
+	old.Bytes()[1] = 3 // as the stage that keeps the events wrote it before
+	if err := stage.restore(bytes.NewReader(old.Bytes())); !errors.Is(err, ErrStateFormat) {
+		t.Fatalf("restore of the events layout: %v, want ErrStateFormat", err)
 	}
 }

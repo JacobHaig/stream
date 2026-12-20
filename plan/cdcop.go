@@ -187,6 +187,8 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 				stage = dataflow.SCD2MergeStage(key, seq, isDelete, rules.merge, version)
 			}
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, stage)
+		} else if rules != nil && orderFreeRules(d) {
+			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD1FoldStage(key, seq, dataflow.CompareRows, rules.merge, project))
 		} else if rules != nil {
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD1MergeStage(key, seq, isDelete, rules.merge, project))
 		} else {
