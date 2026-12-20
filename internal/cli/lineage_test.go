@@ -485,3 +485,11 @@ func TestColumnVersionMissingData(t *testing.T) {
 		t.Errorf("unknown column: exit %d, %s", code, stderr.String())
 	}
 }
+
+// The help of --write names the folder the snapshots go to.
+func TestLineageWriteHelpNamesTheFolder(t *testing.T) {
+	_, out, errText := runCommand(t, "lineage", "-h")
+	if !strings.Contains(out+errText, "under <storage>/_catalog/_lineage/") {
+		t.Errorf("the help of stream lineage does not name _catalog/_lineage/:\n%s%s", out, errText)
+	}
+}

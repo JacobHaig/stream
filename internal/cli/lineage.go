@@ -54,7 +54,7 @@ Exit status: 0 on success, 1 when the query fails.`,
 			storage := flags.String("storage", "", "table storage URL (default DIR/_lake)")
 			version := flags.Int64("version", 0, "show the runtime lineage of this version of TABLE: the epochs and files that produced it")
 			impact := flags.Bool("impact", false, "with TABLE.COLUMN, list the columns that depend on it instead")
-			write := flags.Bool("write", false, "write a lineage snapshot per table under <storage>/_catalog/")
+			write := flags.Bool("write", false, "write a lineage snapshot per table under <storage>/_catalog/_lineage/")
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) < 1 || len(args) > 2 {
 					return usageError("want a folder or stream.yaml, and at most one table, got %d arguments", len(args))
