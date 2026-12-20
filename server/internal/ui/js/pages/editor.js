@@ -18,6 +18,7 @@ import { reviewConflict } from '../editor/conflicts.js';
 import { createChanges } from '../editor/changes.js';
 import { createPanel } from '../editor/panel.js';
 import { createPreview } from '../editor/preview.js';
+import { editingMark } from '../editor/mark.js';
 
 export async function mount(ctx) {
   const pipeline = ctx.args.pipeline || ctx.query.get('pipeline') || 'untitled';
@@ -32,25 +33,21 @@ export async function mount(ctx) {
   const deployable = editable() && (catalog.deploy_targets
     ? (Object.hasOwn(catalog.deploy_targets, pipeline) || (!live && catalog.discover))
     : catalog.deployable === true);
-  const guidance = !editable()
-    ? (catalog.project ? 'Read only. Open the service locally or ask the operator to configure an access token.' : 'Start stream serve in a project folder to save changes.')
-    : !deployable ? (!live && catalog.configured
-      ? 'Save SQL, add ' + pipeline + '/' + pipeline + '.sql to the project’s pipeline list, then restart stream serve.'
-      : 'Live deployment requires a running service and a repeatable, single-file SQL pipeline. Save SQL and restart to load it.')
-    : '';
   const documentPath = '/api/editor/document/' + encodeURIComponent(pipeline);
   let loaded;
   try {
     loaded = await api.get(documentPath);
   } catch (error) {
     if (error.status !== 422) throw error;
-    return { el: h('div', { class: 'stack' },
-      h('h1', null, pipeline),
-      h('div', { class: 'warn-box', role: 'alert' }, error.message),
-      h('p', null, 'Edit the original SQL files in your project. The canvas can open a supported single file named ' + pipeline + '/' + pipeline + '.sql.'),
-      h('a', { href: '#/editor' }, 'Choose another pipeline')) };
+    return { el: cannotOpen(pipeline, error.message, live) };
   }
-  const { revision: opened = '', ...document } = loaded;
+  const { revision: opened = '', path: filePath = pipeline + '/' + pipeline + '.sql', ...document } = loaded;
+  const guidance = !editable()
+    ? (catalog.project ? 'Read only. Open the service locally or ask the operator to configure an access token.' : 'Start stream serve in a project folder to save changes.')
+    : !deployable ? (!live && catalog.configured
+      ? 'Save SQL, add ' + filePath + ' to the project’s pipeline list, then restart stream serve.'
+      : 'Live deployment requires a running service and a repeatable, single-file SQL pipeline. Save SQL and restart to load it.')
+    : '';
   let revision = opened;
   let savedText = JSON.stringify(document);
   let saving = false;
@@ -62,8 +59,11 @@ export async function mount(ctx) {
   const health = h('button', { class: 'badge', id: 'ed-health', disabled: true }, '');
   const trouble = h('span', { class: 'ed-trouble', id: 'ed-trouble' }, '');
   const saveButton = h('button', { class: 'btn primary', id: 'ed-save-btn', title: 'Write the project file without starting an update' }, icon('save'), 'Save as SQL');
+  // The heading says this is the writing tool: the pipeline view, with
+  // how the pipeline runs, is one link away.
   const bar = h('div', { class: 'toolbar' },
-    h('strong', null, pipeline),
+    h('h1', { class: 'ed-title' }, editingMark(), h('span', { class: 'ed-level' }, 'pipeline'), h('strong', null, pipeline)),
+    h('span', { class: 'ed-file mono', title: 'The SQL file this canvas saves' }, filePath),
     health, trouble, status,
     h('span', { class: 'spacer' }),
     h('button', { class: 'btn', title: 'Ctrl+K · Add, find and edit steps', onclick: () => openCommands() }, 'Commands'),
@@ -581,7 +581,7 @@ export async function mount(ctx) {
     try {
       const response = await api.get(documentPath);
       if (destroyed) return;
-      const { revision: latest = '', ...saved } = response;
+      const { revision: latest = '', path: _path, ...saved } = response;
       if (saved.pipeline !== pipeline || saved.schema_version !== document.schema_version ||
           !Array.isArray(saved.nodes) || !Array.isArray(saved.edges) || (!latest && saved.nodes.length)) {
         throw Error('Could not verify the saved document.');
@@ -737,4 +737,21 @@ export async function mount(ctx) {
       events?.close();
     },
   };
+}
+
+// cannotOpen is the page for a pipeline the editor cannot open: a Go
+// pipeline, several SQL files, or SQL the canvas cannot draw. It says why
+// and where to go instead. It is never an empty canvas, because a save
+// from there would make a second copy of a running pipeline.
+function cannotOpen(pipeline, reason, live) {
+  return h('div', { class: 'ed-blocked-page' },
+    h('div', { class: 'page-head' }, h('div', null,
+      h('div', { class: 'ed-eyebrow' }, editingMark()),
+      h('h1', null, pipeline))),
+    h('div', { class: 'warn-box', role: 'alert' },
+      h('div', null, h('b', null, 'The editor cannot open this pipeline. '), reason)),
+    h('p', null, 'Change it in its own files. The canvas opens a pipeline that has one SQL file, named after the pipeline, that it can draw.'),
+    h('div', { class: 'row' },
+      live ? h('a', { class: 'btn primary', href: '#/pipeline/' + encodeURIComponent(pipeline) }, 'View pipeline') : null,
+      h('a', { class: 'btn', href: '#/editor' }, 'All pipeline files')));
 }

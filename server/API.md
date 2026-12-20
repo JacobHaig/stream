@@ -791,6 +791,46 @@ rows per source and requests cancellation after ten seconds. `limit` sets
 the displayed row count. Omit `auto` for an explicit larger sample.
 Intermediate results, especially joins, can exceed the input row count.
 
+### GET /api/editor/pipelines
+
+The editor's index: every pipeline the service runs, wherever its SQL is,
+and every folder directly under the project that holds `.sql` files and
+does not run yet. A folder whose SQL another pipeline runs is listed under
+that pipeline's name, not its own. The list is sorted by name and holds no
+run state; that is on the pipeline page.
+
+```json
+{"pipelines": [
+  {"name": "audit", "path": "pipelines/audit/audit.sql", "editable": true,
+   "deployed": true, "changed": false, "saved": "2026-12-19T10:04:11Z"},
+  {"name": "ingest", "path": "pipelines/ingest/ingest.sql", "editable": false,
+   "reason": "table orders has declarations the canvas cannot preserve: the editor cannot draw this SQL yet",
+   "deployed": true, "changed": false, "saved": "2026-12-19T10:04:11Z"},
+  {"name": "golang", "editable": false,
+   "reason": "Pipeline golang is built in Go. Change it in its Go code.",
+   "deployed": true, "changed": false}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `path` | the SQL file the editor reads and saves, inside the project, with forward slashes; absent when there is no one file |
+| `editable` | the editor can open the pipeline on its canvas |
+| `reason` | why it cannot, when `editable` is false: built in Go, several SQL files, a file not named `{name}.sql`, other SQL files in its folder, a file outside the project, or SQL the canvas cannot draw |
+| `deployed` | the service runs this pipeline |
+| `changed` | the saved file differs from the SQL the service runs: a save that is not deployed yet (false when that cannot be known, for example with parameters) |
+| `saved` | when the SQL file last changed |
+
+The editor opens and saves a running pipeline in the file it runs from, so
+`pipelines/ingest/ingest.sql`, not a new `ingest/ingest.sql`. A name that
+does not run is a new folder `{name}/{name}.sql` under the project.
+
+`GET /api/editor/document/{pipeline}` answers with the document, its
+`revision` and its `path`. For a pipeline the editor cannot open it answers
+422 with the reason, never an empty canvas. A new name is an empty canvas
+with the `path` a save would write. `POST /api/editor/save` refuses with 409
+a document whose name the editor cannot open, so a save never makes a
+second copy of a running pipeline.
+
 ### Saving and deploying editor pipelines
 
 `GET /api/editor/catalog` returns `editable`, the `deploy_targets` map of

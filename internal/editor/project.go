@@ -10,9 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 )
 
 // Project is a folder of SQL pipelines the editor reads and writes. It is
@@ -20,6 +23,47 @@ import (
 // the engine runs: there is no editor-only file format in the way.
 type Project struct {
 	Root string
+	// Running are the pipelines the service runs, by name. The editor
+	// opens and saves a running pipeline in the file it runs from, so a
+	// save never makes a second copy of it. A name that does not run is a
+	// folder of that name directly under Root.
+	Running map[string]Running
+}
+
+// Running is a pipeline the service runs, as the editor sees it.
+type Running struct {
+	// Files are its SQL files, as absolute paths. None means that the
+	// pipeline is built in Go.
+	Files []string
+	// Text is the SQL it runs from its one file, or "" when that is not
+	// known (several files, or parameters that change the text).
+	Text string
+}
+
+// NotEditableError says why the editor cannot open or save a pipeline.
+type NotEditableError struct {
+	Pipeline string
+	Reason   string
+}
+
+func (err *NotEditableError) Error() string { return err.Reason }
+
+// Listed is one pipeline on the editor's index.
+type Listed struct {
+	Name string `json:"name"`
+	// Path is its SQL file inside the project, with forward slashes, or
+	// "" when it has no one file there.
+	Path     string `json:"path,omitempty"`
+	Editable bool   `json:"editable"`
+	// Reason says why the editor cannot open it, when it cannot.
+	Reason string `json:"reason,omitempty"`
+	// Deployed reports whether the service runs this pipeline.
+	Deployed bool `json:"deployed"`
+	// Changed reports a saved change that is not deployed: the file
+	// differs from the SQL the service runs.
+	Changed bool `json:"changed"`
+	// Saved is when its SQL file last changed.
+	Saved *time.Time `json:"saved,omitempty"`
 }
 
 // ErrChanged means the SQL or the canvas changed after the caller loaded it.
@@ -52,15 +96,78 @@ func ValidPipelineName(name string) bool {
 		!strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_") && strings.TrimSpace(name) != ""
 }
 
-func readProject(root *os.Root, name string) (projectFileset, error) {
+// locate finds the folder, inside the project, that holds the SQL file of
+// a pipeline. A running pipeline is where it runs from. Any other name is
+// a new folder under the project, unless another running pipeline
+// already runs the SQL in that folder.
+func (project Project) locate(name string) (string, error) {
+	if !ValidPipelineName(name) {
+		return "", fmt.Errorf("invalid pipeline name %q", name)
+	}
+	refuse := func(format string, values ...any) (string, error) {
+		return "", &NotEditableError{Pipeline: name, Reason: fmt.Sprintf(format, values...)}
+	}
+	running, ok := project.Running[name]
+	if !ok {
+		names := slices.Sorted(maps.Keys(project.Running))
+		for _, other := range names {
+			for _, file := range project.Running[other].Files {
+				if relative, inside := project.relative(file); inside && filepath.Dir(relative) == name {
+					return refuse("The SQL in the folder %s runs as pipeline %s. Open %s in the editor instead.", name, other, other)
+				}
+			}
+		}
+		return name, nil
+	}
+	switch {
+	case len(running.Files) == 0:
+		return refuse("Pipeline %s is built in Go. Change it in its Go code.", name)
+	case len(running.Files) > 1:
+		return refuse("Pipeline %s runs %d SQL files. The editor opens a pipeline that has one SQL file. Edit these files in a text editor.", name, len(running.Files))
+	}
+	relative, inside := project.relative(running.Files[0])
+	if !inside {
+		return refuse("The SQL file of pipeline %s is outside the project folder.", name)
+	}
+	if filepath.Base(relative) != name+".sql" {
+		return refuse("Pipeline %s runs %s. The editor opens one SQL file named %s.sql.", name, filepath.ToSlash(relative), name)
+	}
+	return filepath.Dir(relative), nil
+}
+
+// relative is a path inside the project, relative to its folder.
+func (project Project) relative(path string) (string, bool) {
+	relative, err := filepath.Rel(project.Root, path)
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", false
+	}
+	return relative, true
+}
+
+// File is the SQL file of a pipeline inside the project, with forward
+// slashes: where the editor reads and saves it.
+func (project Project) File(name string) (string, error) {
+	folder, err := project.locate(name)
+	if err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(filepath.Join(folder, name+".sql")), nil
+}
+
+func readProject(root *os.Root, name, folder string) (projectFileset, error) {
 	var files projectFileset
 	if !ValidPipelineName(name) {
 		return files, fmt.Errorf("invalid pipeline name %q", name)
 	}
-	files.sqlPath = filepath.Join(name, name+".sql")
+	files.sqlPath = filepath.Join(folder, name+".sql")
 	files.layoutPath = filepath.Join("_editor", name+".json")
-	// Even a link within the project can alias a different pipeline.
-	for _, path := range []string{name, "_editor", files.sqlPath, files.layoutPath} {
+	// Even a link within the project can alias a different pipeline, so
+	// no part of the path may be a link.
+	var paths []string
+	for part := folder; part != "." && part != ""; part = filepath.Dir(part) {
+		paths = append(paths, part)
+	}
+	for _, path := range append(paths, "_editor", files.sqlPath, files.layoutPath) {
 		info, err := root.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -72,13 +179,15 @@ func readProject(root *os.Root, name string) (projectFileset, error) {
 			return files, fmt.Errorf("unsafe project path %q", path)
 		}
 	}
-	entries, err := fs.ReadDir(root.FS(), name)
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(folder))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return files, err
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() && strings.EqualFold(filepath.Ext(entry.Name()), ".sql") && entry.Name() != name+".sql" {
-			return files, fmt.Errorf("open %s in a text editor. The canvas supports one SQL file named %s.sql", name, name)
+			return files, &NotEditableError{Pipeline: name, Reason: fmt.Sprintf(
+				"The folder %s holds other SQL files. The editor opens one SQL file named %s.sql. Edit these files in a text editor.",
+				filepath.ToSlash(folder), name)}
 		}
 	}
 	files.sql, err = root.ReadFile(files.sqlPath)
@@ -119,6 +228,10 @@ func (project Project) write(document *Document, base string, install func(*Docu
 	if err := document.checkGraph(); err != nil {
 		return Saved{}, err
 	}
+	folder, err := project.locate(document.Pipeline)
+	if err != nil {
+		return Saved{}, err
+	}
 	root, err := os.OpenRoot(project.Root)
 	if err != nil {
 		return Saved{}, err
@@ -129,7 +242,7 @@ func (project Project) write(document *Document, base string, install func(*Docu
 		return Saved{}, err
 	}
 	defer lock.Close()
-	files, err := readProject(root, document.Pipeline)
+	files, err := readProject(root, document.Pipeline, folder)
 	if err != nil {
 		return Saved{}, err
 	}
@@ -178,7 +291,7 @@ func (project Project) write(document *Document, base string, install func(*Docu
 	}
 	persist := func() (Saved, error) {
 		// An external text editor may have written during compilation.
-		current, err := readProject(root, document.Pipeline)
+		current, err := readProject(root, document.Pipeline, folder)
 		if err != nil {
 			return Saved{}, err
 		}
@@ -295,6 +408,10 @@ func replaceFile(root *os.Root, path string, body, previous []byte) error {
 // Load restores stable node IDs and positions only for the SQL that
 // produced this layout. External edits are parsed from the SQL file.
 func (project Project) Load(pipeline string) (*Document, string, error) {
+	folder, err := project.locate(pipeline)
+	if err != nil {
+		return nil, "", err
+	}
 	root, err := os.OpenRoot(project.Root)
 	if err != nil {
 		return nil, "", err
@@ -305,7 +422,7 @@ func (project Project) Load(pipeline string) (*Document, string, error) {
 		return nil, "", err
 	}
 	defer lock.Close()
-	files, err := readProject(root, pipeline)
+	files, err := readProject(root, pipeline, folder)
 	if err != nil {
 		return nil, "", err
 	}
@@ -371,17 +488,22 @@ func (project Project) AttachSource(document *Document) error {
 	return nil
 }
 
-// Pipelines lists the pipelines of the project: one folder of .sql files
-// each, as sqlproject.LoadDir sees them.
-func (project Project) Pipelines() ([]string, error) {
+// Pipelines lists the pipelines of the project: every pipeline the
+// service runs, wherever its SQL is, and every folder directly under the
+// project that holds .sql files and does not run yet. Each says whether
+// the editor can open it, and why not when it cannot.
+func (project Project) Pipelines() ([]Listed, error) {
 	entries, err := os.ReadDir(project.Root)
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	names := map[string]bool{}
+	for name := range project.Running {
+		names[name] = true
+	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.IsDir() || strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+		if !entry.IsDir() || !ValidPipelineName(name) {
 			continue
 		}
 		files, err := os.ReadDir(filepath.Join(project.Root, name))
@@ -390,12 +512,62 @@ func (project Project) Pipelines() ([]string, error) {
 		}
 		for _, file := range files {
 			if strings.HasSuffix(file.Name(), ".sql") {
-				names = append(names, name)
+				names[name] = true
 				break
 			}
 		}
 	}
-	return names, nil
+	root, err := os.OpenRoot(project.Root)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	lock, err := lockProject(root, false)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	listed := []Listed{}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		running, deployed := project.Running[name]
+		item := Listed{Name: name, Deployed: deployed}
+		folder, err := project.locate(name)
+		if err != nil && !deployed {
+			// Another pipeline runs the SQL in this folder, and it is
+			// listed under its own name.
+			continue
+		}
+		if err == nil {
+			item.Path = filepath.ToSlash(filepath.Join(folder, name+".sql"))
+			err = project.check(root, name, folder, running, &item)
+		}
+		if err != nil {
+			item.Reason = err.Error()
+		} else {
+			item.Editable = true
+		}
+		listed = append(listed, item)
+	}
+	return listed, nil
+}
+
+// check reads a pipeline the way Load does and notes when it was saved
+// and whether it has a change the service does not run yet.
+func (project Project) check(root *os.Root, name, folder string, running Running, item *Listed) error {
+	files, err := readProject(root, name, folder)
+	if err != nil {
+		return err
+	}
+	if files.revision == "" {
+		return &NotEditableError{Pipeline: name, Reason: fmt.Sprintf("There is no %s in the project.", item.Path)}
+	}
+	if info, err := root.Stat(files.sqlPath); err == nil {
+		saved := info.ModTime().UTC()
+		item.Saved = &saved
+	}
+	item.Changed = running.Text != "" && running.Text != string(files.sql)
+	_, err = files.document(name)
+	return err
 }
 
 func hashOf(text string) string {

@@ -87,10 +87,9 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 			options = append(options, schedule.RefreshAtStart("a full refresh for saved settings that the service stopped before"))
 		}
 		o = append(o, Pipeline(built, trigger, options...))
-		// A Go pipeline or a different file layout cannot be rebuilt from
-		// the editor's single SQL file. Once triggers cannot be replaced.
-		if declared.Trigger.Kind != config.TriggerOnce && len(built.Files) == 1 &&
-			built.Files[0] == filepath.Join(cfg.Dir, declared.Name, declared.Name+".sql") {
+		// The editor rebuilds a pipeline from one SQL file named after it,
+		// in any folder of the project. Once triggers cannot be replaced.
+		if declared.Trigger.Kind != config.TriggerOnce && len(built.Files) == 1 && editorFile(cfg.Dir, declared.Name, built.Files[0]) {
 			spec := specs[i]
 			spec.Files = []string{built.Files[0]}
 			deployments[declared.Name] = spec
@@ -186,6 +185,13 @@ func loadWithSettings(cfg *config.Config, open storage.Opener, store *settingsSt
 		store.forget(name)
 	}
 	return project, specs, nil
+}
+
+// editorFile reports whether the editor saves pipeline name in file: one
+// SQL file named after the pipeline, inside the project folder.
+func editorFile(dir, name, file string) bool {
+	relative, err := filepath.Rel(dir, file)
+	return err == nil && filepath.IsLocal(relative) && filepath.Base(relative) == name+".sql"
 }
 
 // withSettings gives the server the settings FromConfig read.

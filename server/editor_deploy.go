@@ -57,7 +57,7 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 	var trigger schedule.Trigger
 	if !known {
 		if _, exists := srv.svc.Pipeline(name); exists || srv.cfg.discovery == nil {
-			writeError(writer, http.StatusConflict, "Live deployment requires a repeatable SQL pipeline in "+name+"/"+name+".sql. If your project lists pipelines explicitly, add it to the configuration and restart stream serve.")
+			writeError(writer, http.StatusConflict, "Live deployment requires a repeatable SQL pipeline with one file named "+name+".sql. If your project lists pipelines explicitly, add it to the configuration and restart stream serve.")
 			return
 		}
 		if body.BaseRevision == "" {
