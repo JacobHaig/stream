@@ -345,23 +345,23 @@ func (c *exprCtx) call(e *ast.FuncCall) plan.Expr {
 // gateArgs binds the arguments of a gate rule. Besides expressions they
 // may be a named argument (tolerance => 0.01) and a total of a table
 // (sum(amount), count(*)), which reconcile compares; plan reads both.
-func (c *exprCtx) gateArgs(args []ast.Expr) []plan.Expr {
+func (scope *exprCtx) gateArgs(args []ast.Expr) []plan.Expr {
 	out := make([]plan.Expr, len(args))
 	for i, arg := range args {
 		switch arg := arg.(type) {
 		case *ast.NamedArg:
-			out[i] = plan.Named{Name: strings.ToLower(arg.Name.Name), Value: c.expr(arg.Value)}
+			out[i] = plan.Named{Name: strings.ToLower(arg.Name.Name), Value: scope.expr(arg.Value)}
 			continue
 		case *ast.FuncCall:
-			if f, ok := funcs.Lookup(arg.Name); ok && f.Class == funcs.Aggregate {
+			if found, known := funcs.Lookup(arg.Name); known && found.Class == funcs.Aggregate {
 				if arg.Distinct {
-					c.b.fail(arg.Pos(), "a total in a gate rule takes no DISTINCT", "")
+					scope.b.fail(arg.Pos(), "a total in a gate rule takes no DISTINCT", "")
 				}
-				out[i] = plan.Call{Name: strings.ToLower(arg.Name), Args: c.exprs(arg.Args), Pos: c.b.pos(arg.Pos())}
+				out[i] = plan.Call{Name: strings.ToLower(arg.Name), Args: scope.exprs(arg.Args), Pos: scope.b.pos(arg.Pos())}
 				continue
 			}
 		}
-		out[i] = c.expr(arg)
+		out[i] = scope.expr(arg)
 	}
 	return out
 }

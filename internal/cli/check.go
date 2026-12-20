@@ -35,15 +35,15 @@ POST /api/pipelines/{pipeline}/checks/run.
 
 Exit status: 0 when no gate reached the --fail-on level (default error),
 1 when one did or a table could not be checked, 2 for a usage error.`,
-		Flags: func(fs *flag.FlagSet) func(context.Context, *Env, []string) error {
+		Flags: func(flags *flag.FlagSet) func(context.Context, *Env, []string) error {
 			options := checkOptions{failOn: failOnFlag{severity: dataflow.SeverityError, set: true}}
-			fs.StringVar(&options.pipeline, "pipeline", "", "check only the pipeline `NAME`")
-			fs.Var((*listFlag)(&options.tables), "table", "check only `TABLE`; may repeat")
-			fs.Var(&options.failOn, "fail-on", "exit 1 when a gate reaches `LEVEL`: warn, error, critical or none")
-			fs.BoolVar(&options.asJSON, "json", false, "print the result as JSON")
-			fs.StringVar(&options.storage, "storage", "", "table storage `URL` (default DIR/_lake)")
-			fs.StringVar(&options.checkpoints, "checkpoints", "", "checkpoint `URL` (default DIR/_lake/_checkpoints, or <storage>/_checkpoints)")
-			paramFlag(fs, &options.overrides)
+			flags.StringVar(&options.pipeline, "pipeline", "", "check only the pipeline `NAME`")
+			flags.Var((*listFlag)(&options.tables), "table", "check only `TABLE`; may repeat")
+			flags.Var(&options.failOn, "fail-on", "exit 1 when a gate reaches `LEVEL`: warn, error, critical or none")
+			flags.BoolVar(&options.asJSON, "json", false, "print the result as JSON")
+			flags.StringVar(&options.storage, "storage", "", "table storage `URL` (default DIR/_lake)")
+			flags.StringVar(&options.checkpoints, "checkpoints", "", "checkpoint `URL` (default DIR/_lake/_checkpoints, or <storage>/_checkpoints)")
+			paramFlag(flags, &options.overrides)
 			return func(ctx context.Context, env *Env, args []string) error {
 				if len(args) != 1 {
 					return usageError("want one folder or stream.yaml, got %d arguments", len(args))
@@ -81,8 +81,8 @@ func (flagValue *failOnFlag) Set(text string) error {
 		flagValue.set = false
 		return nil
 	}
-	severity, ok := dataflow.ParseSeverity(strings.ToLower(text))
-	if !ok {
+	severity, known := dataflow.ParseSeverity(strings.ToLower(text))
+	if !known {
 		return fmt.Errorf("want warn, error, critical or none, got %q", text)
 	}
 	flagValue.severity, flagValue.set = severity, true
@@ -316,15 +316,15 @@ func printFailure(ctx context.Context, env *Env, loaded *project, failure engine
 // project, and its SQL with the parameters bound and the secrets masked,
 // as 'stream render' prints it. Both are "" when no file defines it.
 func (pipeline *sqlPipeline) sourceOf(loaded *project, table string) (string, string) {
-	at := pipeline.at[table]
-	if at == "" {
+	place := pipeline.at[table]
+	if place == "" {
 		return "", ""
 	}
-	if index := strings.LastIndexByte(at, ':'); index >= 0 {
-		at = at[:index]
+	if index := strings.LastIndexByte(place, ':'); index >= 0 {
+		place = place[:index]
 	}
 	for index, file := range pipeline.files {
-		if name := rel(loaded.root, file); name == at && index < len(pipeline.src) {
+		if name := rel(loaded.root, file); name == place && index < len(pipeline.src) {
 			return name, pipeline.src[index]
 		}
 	}

@@ -211,8 +211,8 @@ func ratOf(value row.Value) (*big.Rat, error) {
 		}
 		return new(big.Rat).SetFloat64(number), nil
 	case row.KindDecimal:
-		number, ok := new(big.Rat).SetString(value.String())
-		if !ok {
+		number, read := new(big.Rat).SetString(value.String())
+		if !read {
 			return nil, fmt.Errorf("cannot read decimal %s", value.String())
 		}
 		return number, nil

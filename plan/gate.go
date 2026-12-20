@@ -327,16 +327,16 @@ func bindOutliers(gate Gate, call Call, out rel) (dataflow.Gate[row.Row], error)
 		if err != nil {
 			return dataflow.Gate[row.Row]{}, err
 		}
-		number, ok := toFloat(given.val)
-		if !given.konst || !ok || number <= 0 || math.IsInf(number, 0) || math.IsNaN(number) {
+		number, isNumber := toFloat(given.val)
+		if !given.konst || !isNumber || number <= 0 || math.IsInf(number, 0) || math.IsNaN(number) {
 			return dataflow.Gate[row.Row]{}, bindErr("%s is not a positive number; the factor of outliers_iqr() must be one", str(call.Args[1]))
 		}
 		factor = number
 	}
 	eval := value.eval
 	number := func(stored row.Row) (float64, bool) {
-		measured, ok := toFloat(eval(stored))
-		return measured, ok && !math.IsNaN(measured)
+		measured, isNumber := toFloat(eval(stored))
+		return measured, isNumber && !math.IsNaN(measured)
 	}
 	return dataflow.Gate[row.Row]{Name: gate.Name, Grading: gate.Grading, Kind: dataflow.GateOutliers,
 		Number: number, Factor: factor, Written: str(call)}, nil

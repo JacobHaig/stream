@@ -263,12 +263,12 @@ func policy(v ast.Violation) plan.Policy {
 
 // grading reads the levels of a gate, or its simple form: no clause warns,
 // and ON VIOLATION FAIL UPDATE refuses the update.
-func (b *binder) grading(gate *ast.Gate) plan.Grading {
+func (binding *binder) grading(gate *ast.Gate) plan.Grading {
 	grading := plan.Grading{NonBlocking: gate.NonBlocking}
 	if gate.Retries != nil {
 		retries, err := strconv.Atoi(gate.Retries.Value)
 		if err != nil || gate.Retries.Kind != ast.LitInt {
-			b.fail(gate.Retries.Pos(), "RETRIES takes a whole number, such as RETRIES 2", "")
+			binding.fail(gate.Retries.Pos(), "RETRIES takes a whole number, such as RETRIES 2", "")
 		}
 		grading.Retries = retries
 	}
@@ -281,7 +281,7 @@ func (b *binder) grading(gate *ast.Gate) plan.Grading {
 		return grading
 	}
 	if gate.OnViolation != ast.ViolationWarn {
-		b.fail(gate.Levels[0].Start, "a gate takes either ON VIOLATION or levels, not both", "write ERROR AT 1 THEN FAIL UPDATE")
+		binding.fail(gate.Levels[0].Start, "a gate takes either ON VIOLATION or levels, not both", "write ERROR AT 1 THEN FAIL UPDATE")
 	}
 	for _, written := range gate.Levels {
 		severity, _ := dataflow.ParseSeverity(written.Severity)
@@ -299,13 +299,13 @@ func (b *binder) grading(gate *ast.Gate) plan.Grading {
 		case ast.LitInt:
 			count, err := strconv.ParseInt(threshold.Value, 10, 64)
 			if err != nil || count < 1 {
-				b.fail(threshold.Pos(), "a count must be a whole number of 1 or more", "")
+				binding.fail(threshold.Pos(), "a count must be a whole number of 1 or more", "")
 			}
 			level.Count = count
 		default:
 			fraction, err := strconv.ParseFloat(strings.TrimRight(threshold.Value, "BDFbdf"), 64)
 			if err != nil || fraction <= 0 || fraction >= 1 {
-				b.fail(threshold.Pos(), "a fraction must be above 0 and below 1, such as 0.05", "write a whole number for a count of failures")
+				binding.fail(threshold.Pos(), "a fraction must be above 0 and below 1, such as 0.05", "write a whole number for a count of failures")
 			}
 			level.Fraction = fraction
 		}

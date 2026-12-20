@@ -224,20 +224,20 @@ func (s *summary) final(st []engine.Status, d time.Duration) {
 }
 
 // keepGates keeps the gates of an event's tables, for --fail-on.
-func (s *summary) keepGates(ev engine.Event) {
-	for _, measured := range ev.Tables {
+func (report *summary) keepGates(event engine.Event) {
+	for _, measured := range event.Tables {
 		if len(measured.Gates) > 0 {
-			s.gates = append(s.gates, measured)
+			report.gates = append(report.gates, measured)
 		}
 	}
 }
 
 // failuresAndGates returns the failed epochs and the measured gates of the
 // run so far.
-func (s *summary) failuresAndGates() ([]engine.Event, []engine.TableEvent) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.failures), slices.Clone(s.gates)
+func (report *summary) failuresAndGates() ([]engine.Event, []engine.TableEvent) {
+	report.mu.Lock()
+	defer report.mu.Unlock()
+	return slices.Clone(report.failures), slices.Clone(report.gates)
 }
 
 // gateNotes says which gates of a table reached a level, or could not be

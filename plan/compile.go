@@ -901,11 +901,11 @@ func (c *compiler) fingerprint(ts *tableState) string {
 // locate returns where the table of the given name is stored: where this
 // pipeline put it, or in the pipeline's storage for a table of another
 // pipeline.
-func (c *compiler) locate(name string) string {
-	for _, table := range c.p.Tables {
+func (compiling *compiler) locate(name string) string {
+	for _, table := range compiling.p.Tables {
 		if table != nil && strings.EqualFold(table.Name, name) {
-			return cmp(table.Location, TableLocation(c.p.Storage, table.Name))
+			return cmp(table.Location, TableLocation(compiling.p.Storage, table.Name))
 		}
 	}
-	return TableLocation(c.p.Storage, name)
+	return TableLocation(compiling.p.Storage, name)
 }
