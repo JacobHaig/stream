@@ -48,6 +48,9 @@ type TableInfo struct {
 	Properties map[string]string
 	// Contract is the table's data contract, or nil.
 	Contract *Contract
+	// State lists the operators that keep state, as StateOf does, with
+	// what bounds each one.
+	State []State
 	// Lineage is where every output column comes from, derived from the
 	// bound plan. It needs no data, so it is here before the table has
 	// ever run. See the lineage package.
@@ -697,6 +700,7 @@ func (c *compiler) table(ts *tableState) error {
 	if len(t.Properties) > 0 {
 		ts.info.Properties = maps.Clone(t.Properties)
 	}
+	ts.info.State = boundState(StateOf(t), root)
 	ts.info.Definition = definition(t)
 	if c.p.Mask != nil {
 		ts.info.Definition = c.p.Mask(ts.info.Definition)

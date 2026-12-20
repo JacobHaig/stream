@@ -10,9 +10,9 @@ import (
 // stateWarnings warns about every table whose query keeps state that grows
 // with every input row: a join, a DISTINCT, or a MIN, MAX or DISTINCT
 // aggregate. Such state is held in memory and has no bound while the input
-// grows, so a long-running pipeline can run out of memory. A table that
-// sets state.expected_rows has said its inputs stay small, and gets no
-// warning.
+// grows, so a long-running pipeline can run out of memory. State that a
+// watermark bounds does not grow so, and gets no warning; nor does a table
+// that sets state.expected_rows, which has said its inputs stay small.
 func stateWarnings(rep report) []string {
 	var out []string
 	for _, pipeline := range rep.Pipelines {
@@ -30,7 +30,8 @@ func stateWarnings(rep report) []string {
 				continue
 			}
 			out = append(out, fmt.Sprintf("pipeline %s: table %s keeps state in memory that grows with every input row (%s). "+
-				"It has no bound while the input grows. If the inputs stay small, say so with "+
+				"It has no bound while the input grows. Declare a WATERMARK on the streaming table it reads "+
+				"and group or join on that time; or if the inputs stay small, say so with "+
 				"TBLPROPERTIES ('%s' = '<rows>')",
 				pipeline.Name, table.Name, strings.Join(growing, "; "), plan.ExpectedRowsProperty))
 		}
@@ -43,6 +44,8 @@ func printState(env *Env, table tableReport) {
 	for _, state := range table.State {
 		line := fmt.Sprintf("%s %s: keeps %s", state.Operator, state.Detail, state.Keeps)
 		switch {
+		case state.BoundBy != "":
+			line += env.style(ansiDim, " (bounded by the watermark on "+state.BoundBy+")")
 		case state.GrowsWithInput && table.ExpectedStateRows > 0:
 			line += env.style(ansiDim, fmt.Sprintf(" (grows with the input; expected at most %d rows)", table.ExpectedStateRows))
 		case state.GrowsWithInput:

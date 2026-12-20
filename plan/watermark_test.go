@@ -348,6 +348,9 @@ func TestWatermarkJoinRestart(t *testing.T) {
 // order can.
 func TestWatermarkBoundsAnIntervalJoin(t *testing.T) {
 	prog, orderSource, paymentSource := paymentsPipeline(t)
+	if states := prog.Table("paid").State; len(states) != 1 || states[0].BoundBy != "payments.paid_at, orders.ordered_at" || states[0].GrowsWithInput {
+		t.Errorf("the join's state is %+v, want it bounded by both watermarks", states)
+	}
 	run := newRunner(t, prog)
 	random := rand.New(rand.NewPCG(5, 6))
 	largest := 0

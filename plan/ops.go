@@ -46,6 +46,9 @@ type op struct {
 	// reads, for a scan, is the table or source the op reads; nil for
 	// every other op. A scan is where a lineage walk stops.
 	reads *lineage.Ref
+	// keeps is set on an op that keeps state: what bounds it, if anything.
+	// See boundState.
+	keeps *stateNote
 }
 
 // gctx is the state of one graph build.
@@ -474,7 +477,7 @@ func conform(r rel, cols []relCol) func(row.Row) row.Row {
 
 // distinctOp removes duplicate rows.
 func distinctOp(in *op) *op {
-	o := &op{rel: in.rel, schema: in.schema, inputs: []*op{in}}
+	o := &op{rel: in.rel, schema: in.schema, inputs: []*op{in}, keeps: &stateNote{bound: floorsText(in.rel.cols)}}
 	o.explain = newExplain("distinct", "", in.schema, in)
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
 		d := dataflow.NewDistinct(ids[0], func(r row.Row) row.Row { return r })

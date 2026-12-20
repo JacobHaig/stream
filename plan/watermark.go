@@ -46,17 +46,6 @@ type floorPart struct {
 	lowest func(watermark int64) row.Value
 }
 
-// source names the watermarks of a floor, for messages.
-func (floor *timeFloor) source() string {
-	var names []string
-	for _, part := range floor.parts {
-		if !slices.Contains(names, part.column) {
-			names = append(names, part.column)
-		}
-	}
-	return strings.Join(names, " and ")
-}
-
 // through returns the floor of a monotonic function of a column with this
 // floor: each part's bound goes through the same function.
 func (floor *timeFloor) through(apply func(row.Value) row.Value) *timeFloor {

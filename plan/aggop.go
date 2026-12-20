@@ -89,6 +89,7 @@ func aggregateOp(a Aggregate, in *op) (*op, error) {
 	o := &op{rel: rel{cols: cols, retracts: "an aggregate updates its rows"}.withEmpty(in.rel), inputs: []*op{in},
 		provenance: from, indirect: grouping}
 	o.schema = o.rel.schema()
+	o.keeps = &stateNote{bound: floorsText(cols[:len(keys)])}
 	detail := strings.Join(parts, ", ")
 	if len(a.Keys) > 0 {
 		var ks []string

@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -20,6 +21,69 @@ type State struct {
 	// not with a set of groups or keys. Such state has no bound while the
 	// input keeps growing.
 	GrowsWithInput bool `json:"grows_with_input"`
+	// BoundBy names the watermarks that bound the state, such as
+	// "clicks.event_time": the operator drops what they have passed. It
+	// is set only on a compiled table (TableInfo.State).
+	BoundBy string `json:"bound_by,omitempty"`
+}
+
+// stateNote is what bounds the state of one op: the watermarks, or ""
+// when nothing does.
+type stateNote struct {
+	bound string
+}
+
+// boundState marks the states of a table (StateOf, outermost first) with
+// what bounds them. The ops that keep state are met in the same order, by
+// a walk from the root that takes each op before its inputs. A table that
+// declares a watermark keeps it too, as one more state.
+func boundState(states []State, root *op) []State {
+	var notes []*stateNote
+	var walk func(node *op)
+	walk = func(node *op) {
+		if node.keeps != nil {
+			notes = append(notes, node.keeps)
+		}
+		for _, input := range node.inputs {
+			walk(input)
+		}
+	}
+	walk(root)
+	out := slices.Clone(states)
+	if len(notes) != len(out) {
+		return out
+	}
+	for index, note := range notes {
+		if note.bound != "" {
+			out[index].BoundBy = note.bound
+			out[index].GrowsWithInput = false
+		}
+	}
+	return out
+}
+
+// floorsText names the watermarks that bound the floored columns of cols.
+func floorsText(cols []relCol) string {
+	var bounds []entryBound
+	for _, col := range cols {
+		if col.floor != nil {
+			bounds = append(bounds, entryBound{floor: col.floor})
+		}
+	}
+	return boundsText(bounds)
+}
+
+// boundsText names the watermarks of bounds, each once.
+func boundsText(bounds []entryBound) string {
+	var names []string
+	for _, bound := range bounds {
+		for _, part := range bound.floor.parts {
+			if !slices.Contains(names, part.column) {
+				names = append(names, part.column)
+			}
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 // StateOf returns the operators of a table that keep state, outermost

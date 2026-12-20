@@ -102,7 +102,8 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 		// thing a second time under another name.
 		in.indirect = nil
 	}
-	o := &op{rel: rel{cols: cols, live: live, retracts: "AUTO CDC table " + t.Name + " updates its rows"}.withEmpty(q.rel), inputs: []*op{in}}
+	o := &op{rel: rel{cols: cols, live: live, retracts: "AUTO CDC table " + t.Name + " updates its rows"}.withEmpty(q.rel), inputs: []*op{in},
+		keeps: &stateNote{}}
 	// Lineage. A stored column is the event column it was taken from. The
 	// history columns are generated, and hold the sequence value. The
 	// keys, the sequence and the delete rule are indirect: they decide

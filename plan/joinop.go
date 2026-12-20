@@ -255,7 +255,10 @@ func (jp *joinPlan) detail() string {
 // op builds the join op; out is its output relation.
 func (jp *joinPlan) op(out rel) *op {
 	semi := jp.kind == SemiJoin || jp.kind == AntiJoin
-	o := &op{rel: out, inputs: []*op{jp.l, jp.r}}
+	o := &op{rel: out, inputs: []*op{jp.l, jp.r}, keeps: &stateNote{}}
+	if len(jp.leftBounds) > 0 && len(jp.rightBounds) > 0 {
+		o.keeps.bound = boundsText(append(slices.Clone(jp.leftBounds), jp.rightBounds...))
+	}
 	switch {
 	case semi:
 		// A match that arrives or leaves changes old left rows.

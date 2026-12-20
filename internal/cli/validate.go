@@ -301,6 +301,9 @@ func describe(ctx context.Context, pr *project, changes bool) report {
 				tr.Plan = explainOf(ti.Explain)
 				tr.Contract = contractOf(ctx, pr, sp.name, ti)
 				tr.Lineage = ti.Lineage
+				if ti.State != nil {
+					tr.State = ti.State // with what bounds each operator
+				}
 				setSchema(&tr, ti.Schema)
 				p.Tables = append(p.Tables, tr)
 				hints[table.NormalizeLocation(ti.Location)] = ti.Schema

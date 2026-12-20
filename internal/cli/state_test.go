@@ -82,3 +82,40 @@ func TestRunRefusesToResetAProtectedTable(t *testing.T) {
 		t.Errorf("history has %d rows after the refused refresh, want 2", got)
 	}
 }
+
+const watermarkQueries = `CREATE STREAMING TABLE clicks (
+  WATERMARK FOR ts AS ts - INTERVAL '10' MINUTE
+) AS SELECT CAST(ts AS TIMESTAMP) AS ts, page FROM STREAM read_files('landing/', format => 'json');
+CREATE MATERIALIZED VIEW per_hour AS
+  SELECT date_trunc('hour', ts) AS hour, page, count(*) AS n FROM clicks GROUP BY 1, 2;
+CREATE MATERIALIZED VIEW pages AS SELECT DISTINCT page FROM clicks;
+`
+
+// validate says which state a watermark bounds, and warns only about the
+// rest; a run drops the rows that come too late.
+func TestValidateShowsWatermarkBounds(t *testing.T) {
+	dir := settingsProject(t, "pipelines: [{ name: web, sql: web }]\n", map[string]string{"web": watermarkQueries})
+	land(t, dir, "1.json", `{"ts":"2026-12-01T10:30:00Z","page":"a"}`, `{"ts":"2026-12-01T11:30:00Z","page":"b"}`)
+
+	out := runCLI(t, "validate", dir)
+	for _, want := range []string{
+		"state     aggregate GROUP BY hour, page: keeps one running value per aggregate in each group (bounded by the watermark on clicks.ts)",
+		"state     distinct SELECT DISTINCT over clicks: keeps every distinct row of its input (grows with every input row)",
+		"warning: pipeline web: table pages keeps state in memory that grows with every input row",
+		"Declare a WATERMARK on the streaming table it reads",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("validate output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "table per_hour keeps state") {
+		t.Errorf("state bounded by a watermark got a warning:\n%s", out)
+	}
+
+	runCLI(t, "run", dir, "--once")
+	land(t, dir, "2.json", `{"ts":"2026-12-01T09:00:00Z","page":"late"}`, `{"ts":"2026-12-01T11:25:00Z","page":"c"}`)
+	runCLI(t, "run", dir, "--once")
+	if got := rowCount(t, dir, "clicks"); got != 3 {
+		t.Errorf("clicks has %d rows, want 3: the row an hour and a half behind is late", got)
+	}
+}
