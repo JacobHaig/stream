@@ -33,6 +33,13 @@ of its type fails the run with "number out of range"; it never wraps
 around and never becomes NULL. This includes BIGINT `+`, `-`, `*`,
 unary minus and `abs`. Write `DOUBLE` for an 8-byte float: bare `FLOAT`
 and `REAL` are refused, because Spark reads them as 4-byte floats.
+A file source reads a `DECIMAL` column from the digits in the file when
+the table declares it and selects it unchanged, or when `schemaHints`
+names it (see below), so 38 digits survive the read.
+`var_pop`, `var_samp` (`variance`), `stddev_pop` and `stddev_samp`
+(`stddev`, `std`) return a `DOUBLE`, as in Spark. They keep exact sums of
+the values and of their squares, so an update or a delete gives what a
+full recompute gives.
 
 ## Quick start
 
