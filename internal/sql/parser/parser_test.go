@@ -415,6 +415,16 @@ func TestExprs(t *testing.T) {
 		{"f()", "f()"},
 		{"f(a => 1, b => 'x')", "f(a => 1, b => 'x')"},
 		{"struct(a, b)", "struct(a, b)"},
+
+		// Parts of nested values.
+		{"xs[0]", "xs[0]"},
+		{"t.body.items[i + 1].sku", "t.body.items[i + 1].sku"},
+		{"m['k']", "m['k']"},
+		{"from_json(raw, 'a INT').a", "from_json(raw, 'a INT').a"},
+		{"(a).`b c`", "(a).`b c`"},
+		{"xs[0][1]", "xs[0][1]"},
+		{"-xs[0]", "-xs[0]"},
+		{"explode(from_json(raw, 'ARRAY<INT>'))", "explode(from_json(raw, 'ARRAY<INT>'))"},
 	}
 	for _, tt := range tests {
 		e := mustExpr(t, tt.src)

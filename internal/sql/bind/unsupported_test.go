@@ -17,7 +17,7 @@ func TestUnsupportedSQL(t *testing.T) {
 		{"SELECT a FROM t QUALIFY row_number() OVER (ORDER BY a) = 1", "QUALIFY is not supported", "QUALIFY filters on window functions, which are not supported yet"},
 		{"SELECT a FROM t GROUP BY a QUALIFY a = 1", "QUALIFY is not supported", "QUALIFY filters on window functions, which are not supported yet"},
 		{"SELECT a FROM t WINDOW w AS (ORDER BY a)", "WINDOW clauses are not supported", "window functions (OVER ...) are not supported yet"},
-		{"SELECT a FROM t LATERAL VIEW explode(xs) e AS x", "LATERAL VIEW is not supported", "generator functions such as explode are not supported yet"},
+		{"SELECT a FROM t LATERAL VIEW explode(xs) e AS x", "LATERAL VIEW is not supported", "write the generator as a select item instead: SELECT a, explode(xs) AS x FROM t"},
 		{"SELECT * FROM t PIVOT (sum(v) FOR k IN ('a', 'b'))", "PIVOT is not supported", "write one aggregate per value: sum(CASE WHEN k = 'a' THEN v END) AS a"},
 		{"SELECT * FROM t UNPIVOT (v FOR k IN (a, b))", "UNPIVOT is not supported", "UNION ALL one SELECT per column"},
 		{"SELECT * FROM t TABLESAMPLE (10 PERCENT)", "TABLESAMPLE is not supported", "a pipeline table keeps every row; filter with WHERE"},
@@ -30,10 +30,13 @@ func TestUnsupportedSQL(t *testing.T) {
 
 		// Functions.
 		{"SELECT window(ts, '5 minutes'), count(*) FROM t GROUP BY 1", "function window is not supported", "event-time windows and watermarks are planned but not built"},
-		{"SELECT explode(xs) FROM t", "function explode is not supported", "generator functions are not supported yet"},
-		{"SELECT collect_list(a) FROM t", "function collect_list is not supported", "arrays, maps and structs are not supported yet"},
+		{"SELECT inline(xs) FROM t", "function inline is not supported", "only explode, explode_outer, posexplode and posexplode_outer are supported"},
+		{"SELECT explode(xs) + 1 FROM t", "explode is a generator: it makes rows, so it can only be a whole item of a select list", "write SELECT ..., explode(...) AS name FROM ..., and use name in an outer query"},
+		{"SELECT a FROM t WHERE explode(xs) = 1", "explode is a generator: it makes rows, so it can only be a whole item of a select list", "write SELECT ..., explode(...) AS name FROM ..., and use name in an outer query"},
+		{"SELECT a, explode(xs), count(*) FROM t GROUP BY a", "explode cannot be used with GROUP BY or aggregates in the same SELECT", "explode in a subquery or a table first, and aggregate over that"},
+		{"SELECT collect_list(a) FROM t", "function collect_list is not supported", "arrays, maps and structs come only from from_json for now; read a part with x.field, x[0] or m['key']"},
 		{"SELECT approx_count_distinct(a) FROM t", "function approx_count_distinct is not supported", "use count(DISTINCT x) for an exact count"},
-		{"SELECT FROM_JSON(j, 'a INT') FROM t", "function from_json is not supported", "use get_json_object(column, '$.path') to read one field of JSON text"},
+		{"SELECT schema_of_json(j) FROM t", "function schema_of_json is not supported", "use from_json(column, 'a INT, ...') to read JSON text, or get_json_object(column, '$.path') for one field"},
 	}
 	for _, tt := range tests {
 		_, err := bind.Query(nil, "q.sql", tt.src)

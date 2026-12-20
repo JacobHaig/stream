@@ -372,7 +372,7 @@ func (p *parser) implicitAlias(candidates []string) bool {
 var unsupported = map[string]struct{ msg, hint string }{
 	"QUALIFY":     {"QUALIFY is not supported", "QUALIFY filters on window functions, which are not supported yet"},
 	"WINDOW":      {"WINDOW clauses are not supported", "window functions (OVER ...) are not supported yet"},
-	"LATERAL":     {"LATERAL VIEW is not supported", "generator functions such as explode are not supported yet"},
+	"LATERAL":     {"LATERAL VIEW is not supported", "write the generator as a select item instead: SELECT a, explode(xs) AS x FROM t"},
 	"PIVOT":       {"PIVOT is not supported", "write one aggregate per value: sum(CASE WHEN k = 'a' THEN v END) AS a"},
 	"UNPIVOT":     {"UNPIVOT is not supported", "UNION ALL one SELECT per column"},
 	"TABLESAMPLE": {"TABLESAMPLE is not supported", "a pipeline table keeps every row; filter with WHERE"},

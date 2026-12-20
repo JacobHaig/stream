@@ -17,6 +17,7 @@ type aggSpec struct {
 	distinct bool
 	kind     row.Kind    // result kind
 	decimal  decimalType // result type of a decimal
+	nested   string      // result type of an array, struct or map
 	argument exprType    // type of the (first) argument
 	text     string      // the call as written, for an error
 }

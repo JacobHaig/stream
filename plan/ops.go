@@ -100,7 +100,11 @@ func schemaText(s *row.Schema) string {
 	parts := make([]string, s.Len())
 	for i := range s.Len() {
 		c := s.Column(i)
-		parts[i] = quoteIdent(c.Name) + " " + sqlType(c.Kind)
+		typeText := sqlType(c.Kind)
+		if c.Kind.Nested() {
+			typeText = c.Type().SQL()
+		}
+		parts[i] = quoteIdent(c.Name) + " " + typeText
 	}
 	return strings.Join(parts, ", ")
 }
@@ -398,7 +402,7 @@ func unionOp(ins []*op) (*op, error) {
 				return nil, bindErr("UNION ALL: column %d (%s) is %s in input 1 and %s in input %d; CAST one of them",
 					j+1, quoteIdent(cols[j].name), cols[j].typ(), c.typ(), i+1)
 			}
-			cols[j].kind, cols[j].decimal = common.kind, common.decimal
+			cols[j].kind, cols[j].decimal, cols[j].nested = common.kind, common.decimal, common.nested
 		}
 	}
 	for j := range cols {
@@ -507,20 +511,20 @@ func unionByNameOp(ins []*op, columns []string, stored *row.Schema) (*op, error)
 	}
 	var cols []relCol
 	index := map[string]int{}
-	add := func(name string, k row.Kind, decimal decimalType) {
+	add := func(name string, k row.Kind, decimal decimalType, nested string) {
 		index[name] = len(cols)
-		cols = append(cols, relCol{name: name, kind: k, decimal: decimal})
+		cols = append(cols, relCol{name: name, kind: k, decimal: decimal, nested: nested})
 	}
 	for _, name := range columns {
 		if _, dup := index[name]; dup {
 			return nil, bindErr("UNION ALL BY NAME: column %s is listed twice", quoteIdent(name))
 		}
-		add(name, row.KindNull, decimalType{})
+		add(name, row.KindNull, decimalType{}, "")
 	}
 	if stored != nil {
 		for j := range stored.Len() {
 			column := stored.Column(j)
-			add(column.Name, column.Kind, decimalType{precision: column.Precision, scale: column.Scale})
+			add(column.Name, column.Kind, decimalType{precision: column.Precision, scale: column.Scale}, column.Nested)
 		}
 	}
 	fixedCols := len(columns) > 0
@@ -547,7 +551,7 @@ func unionByNameOp(ins []*op, columns []string, stored *row.Schema) (*op, error)
 					}
 					return nil, bindErr("%s", msg)
 				}
-				add(c.name, c.kind, c.decimal)
+				add(c.name, c.kind, c.decimal, c.nested)
 				continue
 			}
 			k, ok := commonKind(cols[j].kind, c.kind)
@@ -556,7 +560,7 @@ func unionByNameOp(ins []*op, columns []string, stored *row.Schema) (*op, error)
 			}
 			// The inputs are matched by name when they run, and cast by kind
 			// alone, so a decimal must have one type in every input.
-			if k == row.KindDecimal && cols[j].kind != row.KindNull && cols[j].typ() != c.typ() {
+			if (k == row.KindDecimal || k.Nested()) && cols[j].kind != row.KindNull && cols[j].typ() != c.typ() {
 				ok = false
 			}
 			if !ok {
@@ -566,6 +570,9 @@ func unionByNameOp(ins []*op, columns []string, stored *row.Schema) (*op, error)
 			cols[j].kind = k
 			if k == row.KindDecimal {
 				cols[j].decimal = c.decimal
+			}
+			if k.Nested() {
+				cols[j].nested = c.nested
 			}
 		}
 	}

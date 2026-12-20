@@ -31,10 +31,13 @@ const (
 	Bytes                 // BINARY
 	Date                  // DATE
 	Timestamp             // TIMESTAMP (UTC, microseconds)
+	Array                 // ARRAY<T>
+	Struct                // STRUCT<...>
+	Map                   // MAP<STRING, T>
 	numTypes
 )
 
-var typeNames = [...]string{"NULL", "BOOLEAN", "BIGINT", "DOUBLE", "DECIMAL", "STRING", "BINARY", "DATE", "TIMESTAMP"}
+var typeNames = [...]string{"NULL", "BOOLEAN", "BIGINT", "DOUBLE", "DECIMAL", "STRING", "BINARY", "DATE", "TIMESTAMP", "ARRAY", "STRUCT", "MAP"}
 
 func (t Type) String() string {
 	if t < numTypes {
@@ -67,6 +70,8 @@ func (s TypeSet) String() string {
 		return "a number"
 	case Temporal:
 		return "a DATE or TIMESTAMP"
+	case Nested:
+		return "an ARRAY, STRUCT or MAP"
 	}
 	var names []string
 	for t := Bool; t < numTypes; t++ {
@@ -91,6 +96,7 @@ var (
 	Text     = Of(String)
 	Boolean  = Of(Bool)
 	Temporal = Of(Date, Timestamp)
+	Nested   = Of(Array, Struct, Map)
 )
 
 // Class says whether a function is scalar, aggregate or a table function.
@@ -100,10 +106,11 @@ const (
 	Scalar    Class = iota // one value per row
 	Aggregate              // one value per group
 	Table                  // a table-valued function in FROM, such as read_files
+	Generator              // rows from one value, as a whole select item, such as explode
 )
 
 func (c Class) String() string {
-	return [...]string{"scalar", "aggregate", "table"}[c]
+	return [...]string{"scalar", "aggregate", "table", "generator"}[c]
 }
 
 // Rule is how a function's result type follows from its argument types.

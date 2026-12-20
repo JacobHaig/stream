@@ -209,6 +209,12 @@ func Walk(v Visitor, n Node) {
 	case *Cast:
 		Walk(v, n.X)
 		walkType(v, n.Type)
+	case *Subscript:
+		Walk(v, n.Collection)
+		Walk(v, n.Index)
+	case *FieldAccess:
+		Walk(v, n.Struct)
+		Walk(v, n.Name)
 	case *FuncCall:
 		for _, a := range n.Args {
 			Walk(v, a)

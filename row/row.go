@@ -45,6 +45,8 @@ import (
 //	Decimal                   1 byte of scale (0 to 38), then the unscaled
 //	                          number in two's complement little-endian,
 //	                          minimal length (0 to 16 bytes)
+//	Array, Struct, Map        a count and an encoded row (see Array, Struct
+//	                          and Map)
 //
 // Every choice above is forced, so the encoding of a value sequence is
 // unique, and string equality of enc is value equality. FromEncoding rejects
@@ -214,7 +216,10 @@ var ErrEncoding = errors.New("row: invalid encoding")
 
 // FromEncoding returns the row with encoding s. It checks that s is a
 // canonical encoding, so that the result keeps the identity guarantees.
-func FromEncoding(s string) (Row, error) {
+func FromEncoding(s string) (Row, error) { return fromEncoding(s, 0) }
+
+// fromEncoding is FromEncoding for a row that is depth nested values deep.
+func fromEncoding(s string, depth int) (Row, error) {
 	if s == "" {
 		return Row{}, nil
 	}
@@ -278,6 +283,10 @@ func FromEncoding(s string) (Row, error) {
 				return bad("column %d: bad decimal", i)
 			}
 		case KindString, KindBytes:
+		case KindArray, KindStruct, KindMap:
+			if err := checkNested(k, p, depth+1); err != nil {
+				return bad("column %d: %v", i, err)
+			}
 		default:
 			return bad("column %d: unknown kind %d", i, k)
 		}
