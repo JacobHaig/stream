@@ -820,8 +820,8 @@ func plainTableOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.
 // definition is the normalized text a table's fingerprint is computed
 // from: what decides the table's contents. Comment, location, sinks and
 // properties are not part of it.
-func definition(t *Table) string {
-	return definitionOf(t, nodeString(t.Query), func(Expectation) bool { return true })
+func definition(table *Table) string {
+	return definitionOf(table, nodeString(table.Query), func(Expectation) bool { return true })
 }
 
 // definitionOf writes the definition of t with query as the text of its

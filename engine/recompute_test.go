@@ -51,6 +51,9 @@ type revision struct {
 	where, small string
 	// keeps says that silver takes a change for new data only.
 	keeps bool
+	// twice adds a column to silver that nothing reads: gold and joined
+	// keep their rows and state (ADR-0035).
+	twice bool
 }
 
 var firstRevision = revision{rule: "user IS NOT NULL", where: "amount > 1", small: "amount < 9"}
@@ -68,6 +71,8 @@ var (
 	allRevised = firstRevision.with(func(next *revision) { next.rule = "user IS NOT NULL AND amount > 0" })
 	// keptRevised changes silver for new data, and recomputes gold.
 	keptRevised = silverRevised.with(func(next *revision) { next.keeps = true })
+	// twiceRevised adds a column to silver, and keeps the tables below it.
+	twiceRevised = firstRevision.with(func(next *revision) { next.twice = true })
 )
 
 // revisedPipeline has a table whose rows pass straight through, one that
@@ -81,7 +86,11 @@ func revisedPipeline(lake *lake, bound int64, revised revision) *dyn.Pipeline {
 	if revised.keeps {
 		options = append(options, dyn.RefreshPolicy(dyn.RefreshNewDataOnly))
 	}
-	pipeline.StreamingTable("silver", pipeline.ReadTable("bronze").Select("id", "user", "amount").Where(revised.where), options...)
+	columns := []string{"id", "user", "amount"}
+	if revised.twice {
+		columns = append(columns, "amount * 2 AS twice")
+	}
+	pipeline.StreamingTable("silver", pipeline.ReadTable("bronze").SelectExpr(columns...).Where(revised.where), options...)
 	pipeline.MaterializedView("gold", pipeline.ReadTable("silver").GroupBy("user").
 		Agg(dyn.Sum("amount").As("total"), dyn.Count().As("n")))
 	pipeline.AutoCDC("people", pipeline.ReadTable("bronze").Select("person", "id", "user"),
@@ -98,7 +107,7 @@ var revisedTables = []string{"bronze", "bronze_quarantine", "silver", "silver_qu
 var whichRevisions = []struct {
 	name string
 	next revision
-}{{"some", silverRevised}, {"all", allRevised}, {"new_data_only", keptRevised}}
+}{{"some", silverRevised}, {"all", allRevised}, {"new_data_only", keptRevised}, {"kept_below", twiceRevised}}
 
 // TestRecomputeInPiecesCommitsWhatOneReadCommits: every table, its
 // quarantined rows and what the events say of them are those of a recompute

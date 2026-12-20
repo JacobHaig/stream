@@ -176,6 +176,20 @@ func TestPlanCategories(t *testing.T) {
 			want: map[string]want{"orders": unchanged, "silver": unchanged, "totals": addsColumns, "report": kept},
 		},
 		{
+			name:   "an added aggregate under HAVING keeps the tables below",
+			before: []string{orders, silver, `CREATE MATERIALIZED VIEW totals AS SELECT region, SUM(amount) AS total FROM silver GROUP BY region HAVING SUM(amount) > 1;`, `CREATE MATERIALIZED VIEW report AS SELECT region FROM totals;`},
+			after: []string{orders, silver, `CREATE MATERIALIZED VIEW totals AS SELECT region, SUM(amount) AS total, COUNT(*) AS lines FROM silver GROUP BY region HAVING SUM(amount) > 1;`,
+				`CREATE MATERIALIZED VIEW report AS SELECT region FROM totals;`},
+			want: map[string]want{"orders": unchanged, "silver": unchanged, "totals": addsColumns, "report": kept},
+		},
+		{
+			name:   "a changed HAVING changes the rows below",
+			before: []string{orders, silver, `CREATE MATERIALIZED VIEW totals AS SELECT region, SUM(amount) AS total FROM silver GROUP BY region HAVING SUM(amount) > 1;`, `CREATE MATERIALIZED VIEW report AS SELECT region FROM totals;`},
+			after: []string{orders, silver, `CREATE MATERIALIZED VIEW totals AS SELECT region, SUM(amount) AS total FROM silver GROUP BY region HAVING SUM(amount) > 5;`,
+				`CREATE MATERIALIZED VIEW report AS SELECT region FROM totals;`},
+			want: map[string]want{"orders": unchanged, "silver": unchanged, "totals": changesRows, "report": followsRows},
+		},
+		{
 			name:   "a star below takes the new column and is computed again",
 			before: []string{orders, silver, everyone, big},
 			after:  []string{orders, `CREATE MATERIALIZED VIEW silver AS SELECT id, region, amount, amount * 2 AS twice FROM orders;`, everyone, big},

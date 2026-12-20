@@ -58,8 +58,8 @@ func (shape *Shape) OnlyChecks(before *Shape) bool {
 }
 
 // shape takes the definition of a table apart (see Shape).
-func (c *compiler) shape(ts *tableState) *Shape {
-	table := ts.def
+func (compiling *compiler) shape(state *tableState) *Shape {
+	table := state.def
 	rows, columns := splitQuery(table.Query)
 	reportOnly := func(expectation Expectation) bool { return expectation.Policy == Warn }
 	rowsText := definitionOf(table, rows, func(expectation Expectation) bool { return !reportOnly(expectation) })
@@ -70,10 +70,10 @@ func (c *compiler) shape(ts *tableState) *Shape {
 		}
 	}
 	mask := func(text string) string { return text }
-	if c.p.Mask != nil {
-		mask = c.p.Mask
+	if compiling.p.Mask != nil {
+		mask = compiling.p.Mask
 	}
-	shape := &Shape{Rows: digest(mask(rowsText)), Sources: digest(c.sourceText(ts))}
+	shape := &Shape{Rows: digest(mask(rowsText)), Sources: digest(compiling.sourceText(state))}
 	if checks.Len() > 0 {
 		shape.Checks = digest(mask(checks.String()))
 	}
@@ -86,16 +86,16 @@ func (c *compiler) shape(ts *tableState) *Shape {
 
 // sourceText describes the sources a table reads, as its fingerprint
 // does.
-func (c *compiler) sourceText(ts *tableState) string {
+func (compiling *compiler) sourceText(state *tableState) string {
 	var text strings.Builder
-	reads := slices.Clone(ts.reads)
+	reads := slices.Clone(state.reads)
 	slices.Sort(reads)
 	for _, name := range reads {
-		if known := c.tables[name]; known != nil && known.info != nil {
+		if known := compiling.tables[name]; known != nil && known.info != nil {
 			continue
 		}
 		fmt.Fprintf(&text, "source %s", name)
-		if described := c.sources[name]; described != nil {
+		if described := compiling.sources[name]; described != nil {
 			if stringer, ok := described.src.(fmt.Stringer); ok {
 				fmt.Fprintf(&text, " %s", stringer.String())
 			}
@@ -107,9 +107,16 @@ func (c *compiler) sourceText(ts *tableState) string {
 
 // splitQuery splits a query into the text of what decides its rows and the
 // entries of its output list. A plain scan is SELECT * over itself. A
-// grouping's keys decide its rows, so they are in both parts.
+// grouping's keys decide its rows, so they are in both parts. A filter over
+// one of these keeps its output list: its condition can name only the
+// columns that list had, whose entries a change that keeps rows keeps.
 func splitQuery(query Node) (rows string, columns []string) {
 	switch node := deref(query).(type) {
+	case Filter:
+		if rows, columns = splitQuery(node.Input); columns == nil {
+			return nodeString(query), nil
+		}
+		return rows + " WHERE " + str(node.Cond), columns
 	case Scan:
 		return "SELECT FROM " + nodeString(node), []string{"*"}
 	case Project:

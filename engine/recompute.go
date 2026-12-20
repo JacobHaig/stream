@@ -215,6 +215,21 @@ func (run *runner) startRecompute(ctx context.Context, rec offsetRecord, prog *p
 	}
 	epoch := &recomputing{rec: rec, prog: prog, own: owners(graph)}
 	epoch.redo = recomputedTables(graph, epoch.own, rec.Recompute)
+	if skips := skipped(graph, rec.Recompute); len(skips) > 0 {
+		// A kept table's first pass reads the tables above it as the
+		// pipeline's last commit left them, which a table that has some
+		// of this epoch already does not give.
+		fresh, err := run.untouched(ctx, graph, run.epoch+1)
+		if err != nil {
+			return nil, errors.Join(err, graph.Close())
+		}
+		if !fresh {
+			for name := range skips {
+				epoch.redo[name] = true
+			}
+			run.recomputedAfterAll(rec.Recompute, "an earlier try of this epoch is in some tables already")
+		}
+	}
 	if len(rec.Recompute.NewDataOnly) == 0 && len(epoch.redo) < len(graph.Tables()) && !slices.Contains(epoch.own, "?") {
 		kept, touched, err := run.restoreKept(ctx, graph, epoch.own, epoch.redo)
 		epoch.partial = kept
@@ -231,13 +246,18 @@ func (run *runner) startRecompute(ctx context.Context, rec offsetRecord, prog *p
 		}
 	}
 	if epoch.partial {
-		epoch.skips = skipped(graph, rec.Recompute)
+		epoch.skips = map[string]bool{}
+		for name := range skipped(graph, rec.Recompute) {
+			if !epoch.redo[name] {
+				epoch.skips[name] = true
+			}
+		}
 	} else {
 		for name := range skipped(graph, rec.Recompute) {
 			epoch.redo[name] = true
 		}
 		epoch.keeps = keptByPolicy(prog, run.meta, epoch.redo)
-		run.recomputedAfterAll(rec.Recompute)
+		run.recomputedAfterAll(rec.Recompute, "the saved operator state does not fit the new graph")
 	}
 	epoch.splitEpoch = &splitEpoch{run: run, epoch: rec.Epoch, flow: graph,
 		recompute: func(name string) bool {
@@ -357,14 +377,13 @@ func skipped(graph *dataflow.Graph, plan *recomputePlan) map[string]bool {
 }
 
 // recomputedAfterAll records that the tables the plan keeps are computed
-// again: their state could not be restored, so every table runs from the
-// beginning. Their rows come out the same.
-func (run *runner) recomputedAfterAll(plan *recomputePlan) {
+// again, and why. Their rows come out the same.
+func (run *runner) recomputedAfterAll(plan *recomputePlan, why string) {
 	var changed []TableChange
 	for index, decision := range run.decisions {
 		if decision.Decision == DecisionKeep && slices.Contains(plan.Keep, decision.Table) {
 			run.decisions[index].Decision, run.decisions[index].Action = DecisionRecompute, ActionRecompute
-			run.decisions[index].Reason = strings.TrimSuffix(decision.Reason, keptNote) + "; it is computed again all the same, because the saved operator state does not fit the new graph"
+			run.decisions[index].Reason = strings.TrimSuffix(decision.Reason, keptNote) + "; it is computed again all the same, because " + why
 			changed = append(changed, run.decisions[index])
 		}
 	}
