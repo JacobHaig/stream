@@ -382,6 +382,42 @@ a **Compare two versions** form, and the API has the same calls
 dashboard, reading tags and diffs needs the viewer role, and creating or
 deleting a tag the editor role.
 
+### Keep less history, and maintain a table on a schedule
+
+By default clean-up keeps every version of the last week. A table can keep
+less, or more, with two properties ([ADR-0036](plans/architecture/2026/2026-12.md)):
+
+```sql
+CREATE STREAMING TABLE events
+TBLPROPERTIES (
+  'pipelines.retention.versions' = '10',        -- the latest 10 versions
+  'pipelines.retention.duration' = '2 days',    -- and every version of the last 2 days
+  'pipelines.maintenance.compact_light' = '1 hour',
+  'pipelines.maintenance.compact_full' = 'window',
+  'pipelines.maintenance.remove_orphans' = '1 day'
+)
+AS ...
+```
+
+A version is kept when either retention rule keeps it, and a tag still
+keeps its version. When a retention property is set, the engine drops the
+older history after the table's writes, at most once a minute in a long
+run. The duration must be at least an hour.
+
+Maintenance is off until a table asks for it, one tier at a time:
+`compact_light` packs small files and writes a checkpoint when the table
+crosses the thresholds; `compact_full` packs every run of small files;
+`expire_snapshots` deletes the log entries of versions the retention no
+longer keeps; `remove_orphans` deletes the data files no kept version
+reads. Each takes `off`, an interval such as `'6 hours'` (the service runs
+it at the first moment the pipeline is idle once that long has passed), or
+`'window'` (once in each [maintenance window](#maintenance-windows) that
+holds the pipeline). A misspelt tier is an error. The table page's
+**Maintenance** tab shows the settings and the last run of each tier.
+
+A tag created while clean-up runs either is kept, or fails with a message
+to try again when the clean-up ends; it never names data that is gone.
+
 ### Protect a table from a full refresh
 
 A full refresh drops a table and rebuilds it from its sources. When the

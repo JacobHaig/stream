@@ -76,8 +76,8 @@ outside readers, bounded state, SQL coverage and operations.
 | --- | --- | --- | --- |
 | 5 | **Idempotent commit replay** for the Delta copy: replaying a commit that was already accepted (same version and file) succeeds instead of failing. | Unity Catalog | The Delta copy (G1, G2), exactly-once |
 | 6 | **Catalog REST API with short-lived credentials**: tables addressed by `catalog.schema.table`, and a call that returns temporary storage access for one table, so an outside engine can read without bucket keys. | Unity Catalog | Outside readers, access control |
-| 7 | **Retention model**: named snapshots or tags pin versions so clean-up cannot delete them, and a per-write option drops old history. **Tags done** (PR #31, ADR-0033); the per-write option is not built. | ArcticDB, Lance | Retention UX, time travel |
-| 8 | **Per-table maintenance settings**: opt-in, with a schedule per tier (light compaction, full compaction, snapshot expiry, orphan-file clean-up). | olake-fusion | Fits the new settings page; extends retention |
+| 7 | **Retention model**: named snapshots or tags pin versions so clean-up cannot delete them, and a per-write option drops old history. **Tags done** (PR #31, ADR-0033); the per-write option is built as `pipelines.retention.*` (`feat/retention`, ADR-0036). | ArcticDB, Lance | Retention UX, time travel |
+| 8 | **Per-table maintenance settings**: opt-in, with a schedule per tier (light compaction, full compaction, snapshot expiry, orphan-file clean-up). **Built** as `pipelines.maintenance.<tier>` (`feat/retention`, ADR-0036). | olake-fusion | Fits the new settings page; extends retention |
 | 9 | **Postgres wire protocol** for reading tables, so psql, BI tools and JDBC work unchanged. | RisingWave | Outside readers; larger effort, consider after the Delta copy |
 
 ### Tier 3: the pipeline-settings roadmap
