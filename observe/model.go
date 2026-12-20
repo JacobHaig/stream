@@ -462,6 +462,10 @@ type Pipeline struct {
 	// lists the sources).
 	Tables  int `json:"tables"`
 	Sources int `json:"sources"`
+	// TableKinds counts its tables by kind ("streaming_table",
+	// "materialized_view", "auto_cdc", "auto_cdc_history"), so the
+	// dashboard can show what a pipeline holds without asking for each one.
+	TableKinds map[string]int `json:"table_kinds"`
 	// Backlog sums the backlog of its sources (files or versions waiting).
 	Backlog       int64   `json:"backlog"`
 	LastUpdate    *Update `json:"last_update"`

@@ -1,7 +1,7 @@
 // Serve server/internal/ui locally and open tests/dashboard.html. Only static
 // assets are read. For comparisons, use the same test files on both revisions.
 // The numbers include layout through offsetHeight, but exclude network and paint.
-import { layout } from '../js/dag.js';
+import { layout, framePipelines } from '../js/dag.js';
 
 const result = document.querySelector('#result');
 const times = {};
@@ -58,7 +58,9 @@ async function run() {
 
   let feed, lists = 0;
   window.EventSource = class extends EventTarget {
-    constructor() { super(); feed = this; }
+    // the data panel of a pipeline page opens its own stream; keep the event feed
+    constructor(url) { super(); if (url.startsWith('/api/events')) feed = this; }
+    close() {}
   };
   window.fetch = async (url, options) => {
     const path = url.split('?')[0];
@@ -123,6 +125,30 @@ async function run() {
   check(sidebar.length === 10, 'Sidebar lists ' + sidebar.length + ' pipelines');
   check(document.querySelector('#nav-pipelines .pl-more')?.textContent === 'All 100 pipelines', 'Sidebar has no link to all pipelines');
 
+  // A pipeline with 100 tables, upstream tables of two other pipelines and
+  // a reading pipeline, drawn in its frames.
+  const detail = data.get('/api/pipelines/ingest');
+  const graphNodes = detail.graph.nodes, graphEdges = detail.graph.edges;
+  const wide = { nodes: [...graphNodes], edges: [...graphEdges] };
+  for (const owner of ['billing', 'crm']) {
+    wide.nodes.push({ id: owner + '.accounts', name: 'accounts', kind: 'external', pipeline: owner, status: 'completed' });
+  }
+  for (let index = 0; index < 100; index++) {
+    const inputs = ['bronze_events', 'users', 'billing.accounts', 'crm.accounts', ...Array.from({ length: index }, (_, earlier) => 'table_' + earlier)];
+    wide.nodes.push({ id: 'table_' + index, name: 'table_' + index, kind: 'materialized_view', status: 'completed', rows: index });
+    wide.edges.push({ from: inputs[(index * 7) % inputs.length], to: 'table_' + index, rows: index });
+    if (index % 3 === 0) wide.edges.push({ from: inputs[(index * 13 + 5) % inputs.length], to: 'table_' + index, rows: index });
+  }
+  detail.graph = wide;
+  await measure('pipeline100', async () => {
+    location.hash = '#/pipeline/ingest';
+    await until(() => count('.dag .nodes > g') >= 100 + graphNodes.length);
+  });
+  const frames = count('.dag .frames > g');
+  const framed = framePipelines('ingest', wide, { links: directory.links });
+  await measure('framedLayout', () => { layout(framed.nodes, framed.edges, { nodeW: 220, nodeH: 64, groups: framed.groups }); });
+  detail.graph = { nodes: graphNodes, edges: graphEdges };
+
   // A fan-out with shared consumers. Include edges with common endpoints.
   const nodes = Array.from({ length: 160 }, (_, index) => ({ id: index }));
   const edges = Array.from({ length: 400 }, (_, index) => ({
@@ -142,6 +168,9 @@ async function run() {
   // ?compare runs only checks that also held before these optimizations.
   if (new URLSearchParams(location.search).has('compare')) return;
   check(times.initialListRequests === 1, 'Sidebar did not share the pipeline list');
+  // layout() runs on every graph repaint; a framed 100-table pipeline stays well under a frame
+  check(frames === 4, 'Missing pipeline frames: ' + frames);
+  check(times.framedLayout < 16, `A framed 100-table layout took ${times.framedLayout} ms`);
   const read = window.fetch;
   let release;
   const delayed = new Promise(resolve => { release = resolve; });

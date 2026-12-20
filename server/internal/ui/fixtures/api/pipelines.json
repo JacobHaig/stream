@@ -13,6 +13,9 @@
    "path": "pipelines/ingest",
    "upstreams": [],
    "tables": 3,
+   "table_kinds": {
+    "streaming_table": 3
+   },
    "sources": 2,
    "backlog": 3,
    "last_update": {
@@ -292,6 +295,10 @@
     "ingest"
    ],
    "tables": 4,
+   "table_kinds": {
+    "materialized_view": 3,
+    "view": 1
+   },
    "sources": 2,
    "backlog": 0,
    "last_update": {
@@ -536,6 +543,11 @@
    "path": "pipelines/billing",
    "upstreams": [],
    "tables": 4,
+   "table_kinds": {
+    "materialized_view": 1,
+    "sink": 1,
+    "streaming_table": 2
+   },
    "sources": 1,
    "backlog": 7,
    "last_update": {
@@ -725,6 +737,9 @@
     "billing"
    ],
    "tables": 1,
+   "table_kinds": {
+    "materialized_view": 1
+   },
    "sources": 2,
    "backlog": 0,
    "last_update": {

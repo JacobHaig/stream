@@ -17,6 +17,11 @@
     "reports"
    ],
    "tables": 6,
+   "table_kinds": {
+    "auto_cdc": 1,
+    "materialized_view": 2,
+    "streaming_table": 3
+   },
    "sources": 2,
    "backlog": 1,
    "last_update": {
@@ -132,6 +137,9 @@
    ],
    "downstreams": [],
    "tables": 1,
+   "table_kinds": {
+    "materialized_view": 1
+   },
    "sources": 1,
    "backlog": 0,
    "last_update": {

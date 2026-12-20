@@ -49,3 +49,36 @@ func TestDescribeSources(t *testing.T) {
 		t.Errorf("sources = %+v", info.Sources)
 	}
 }
+
+// The pipeline summary counts tables by kind, so the dashboard can draw a
+// pipeline's kinds without a request per pipeline.
+func TestDescribeTableKinds(t *testing.T) {
+	dir := t.TempDir()
+	landing := filepath.Join(dir, "landing")
+	if err := os.MkdirAll(landing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pipeline := stream.NewPipeline("shop", stream.Storage(filepath.Join(dir, "lake")))
+	raw := pipeline.StreamingTable("raw", pipeline.ReadFiles("raw_files", landing+"/", stream.JSON))
+	pipeline.StreamingTable("clean", raw)
+	pipeline.AutoCDC("users", raw, stream.Keys("id"), stream.SequenceBy("seq"))
+	pipeline.MaterializedView("totals", raw)
+	info, err := Describe(t.Context(), pipeline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := info.TableKinds()
+	want := map[string]int{KindStreamingTable: 2, KindAutoCDC: 1, KindMaterializedView: 1}
+	if len(kinds) != len(want) {
+		t.Fatalf("table kinds = %v, want %v", kinds, want)
+	}
+	for kind, count := range want {
+		if kinds[kind] != count {
+			t.Errorf("table kinds = %v, want %v", kinds, want)
+		}
+	}
+	var missing *PipelineInfo
+	if kinds := missing.TableKinds(); kinds == nil || len(kinds) != 0 {
+		t.Errorf("table kinds of no pipeline = %v, want an empty map", kinds)
+	}
+}

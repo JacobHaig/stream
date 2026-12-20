@@ -3,7 +3,7 @@
 import { h, fill, fmtNum, fmtBytes, fmtDur, fmtAgo, fmtIn, fmtTime, triggerText, stateClass, stateColor, esc, now, clear, sum, plural, OPEN, countUnit } from '../util.js';
 import * as api from '../api.js';
 import { barChart } from '../charts.js';
-import { renderDAG, nodeTipHTML } from '../dag.js';
+import { renderDAG, nodeTipHTML, framePipelines } from '../dag.js';
 import { kpi, card, pageHead, sectionMenu, table, stateBadge, causeText, controls, errorBox, pipelineLink, whenCell, budgetCard, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader, repaint } from './live.js';
 import { inspector } from '../inspect.js';
@@ -34,14 +34,8 @@ export async function mount(ctx) {
       };
     });
     const edges = p.graph.edges.map((e) => ({ ...e, cross: nodes.find((n) => n.id === e.from)?.kind === 'external' }));
-    // downstream pipelines that read this pipeline's tables
-    for (const l of links) {
-      if (l.from.pipeline !== name || l.to.pipeline === name) continue;
-      const id = `${l.to.pipeline}.${l.to.table}`;
-      if (!nodes.some((n) => n.id === id)) nodes.push({ id, name: l.to.table, kind: 'external', direction: 'down', pipeline: l.to.pipeline, status: 'idle', href: `#/pipeline/${encodeURIComponent(l.to.pipeline)}` });
-      edges.push({ from: l.from.table, to: id, rows: l.rows, cross: true });
-    }
-    return { nodes, edges };
+    // upstream pipelines' tables in their frames, readers as chips on the right
+    return framePipelines(name, { nodes, edges }, { links });
   }
 
   function paint(p, ups, links) {
@@ -101,7 +95,7 @@ export async function mount(ctx) {
     const sig = JSON.stringify(graph);
     if (sig !== lastSig || !dagBox) {
       lastSig = sig;
-      dagBox = renderDAG(graph, { nodeTip: nodeTipHTML, maxHeight: 560, ariaLabel: `Table graph of ${name}` });
+      dagBox = renderDAG(graph, { nodeTip: nodeTipHTML, maxHeight: 560, ariaLabel: `Table graph of ${name}`, pipeline: name });
     }
 
     // updates rail

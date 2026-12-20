@@ -4,7 +4,7 @@
 import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, toMs, esc, clear, sum, plural, KIND_LABEL } from '../util.js';
 import * as api from '../api.js';
 import { lineChart, barChart, meter } from '../charts.js';
-import { renderDAG } from '../dag.js';
+import { renderDAG, framePipelines } from '../dag.js';
 import { kpi, card, table, tabs, decisionBadge, layerChip, kindChip, pipelineLink, eyebrow, updateLink, codeBlock, operatorList } from '../components.js';
 import { liveReloader } from './live.js';
 
@@ -74,7 +74,8 @@ export async function mount(ctx) {
       nodes.push({ id: 'd:' + d, status: 'idle', ...r, direction: 'down', href: r.kind === 'external' ? `#/pipeline/${encodeURIComponent(r.pipeline)}` : r.href });
       edges.push({ from: t.name, to: 'd:' + d });
     }
-    return renderDAG({ nodes, edges }, { maxHeight: 280, legend: false, selected: t.name, nodeW: 200, gapX: 64, ariaLabel: 'Lineage of ' + t.name });
+    const graph = framePipelines(pname, { nodes, edges }, { selfHref: '#/pipeline/' + encodeURIComponent(pname) });
+    return renderDAG(graph, { maxHeight: 320, legend: false, selected: t.name, nodeW: 200, gapX: 80, ariaLabel: 'Lineage of ' + t.name, pipeline: pname });
   }
 
   function paint(t) {

@@ -5,7 +5,7 @@
 import { h, fill, fmtNum, fmtDur, fmtAgo, fmtIn, triggerText, stateClass, stateColor, sum, now, clear, esc, plural, OPEN } from '../util.js';
 import * as api from '../api.js';
 import { sparkline } from '../charts.js';
-import { renderDAG, drawPipelineNode } from '../dag.js';
+import { renderDAG } from '../dag.js';
 import { icon, card, emptyState, table, pageHead, stateBadge, causeText, updateLink, whenCell, budgetBadge, budgetValue, worstLimit, freshnessBadge, worstFreshness } from '../components.js';
 import { liveReloader, repaint } from './live.js';
 import { healthGroups, healthById } from '../health.js';
@@ -82,14 +82,15 @@ export async function mount(ctx) {
     paintChips(ps);
 
     // all-pipelines graph: one node per pipeline, edges from cross-pipeline links
-    const sig = JSON.stringify([links, ps.map((p) => [p.name, p.state, p.last_update?.id, p.current_update?.id, p.upstreams])]);
+    const sig = JSON.stringify([links, ps.map((p) => [p.name, p.state, p.last_update?.id, p.current_update?.id, p.upstreams, p.table_kinds])]);
     if (sig !== lastSig) {
       lastSig = sig;
       const pairs = new Map();
       for (const l of links) {
         const k = l.from.pipeline + '→' + l.to.pipeline;
         const e = pairs.get(k) || { from: l.from.pipeline, to: l.to.pipeline, rows: 0, tables: [] };
-        e.rows += l.rows || 0; e.tables.push(`${l.from.table} → ${l.to.table}`);
+        e.rows += l.rows || 0;
+        if (!e.tables.includes(l.from.table)) e.tables.push(l.from.table);
         pairs.set(k, e);
       }
       for (const pipeline of ps) for (const upstream of pipeline.upstreams) {
@@ -101,14 +102,16 @@ export async function mount(ctx) {
         const nt = typeof p.tables === 'number' ? p.tables : (p.tables || []).length;
         return {
           id: p.name, name: p.name, status: p.state, href: '#/pipeline/' + encodeURIComponent(p.name),
-          sub: `${nt} table${nt === 1 ? '' : 's'} · ${triggerText(p.trigger)}`,
+          table_kinds: p.table_kinds, trigger: triggerText(p.trigger),
+          sub: `${plural(nt, 'table')} · ${triggerText(p.trigger)}`,
           meta: p.current_update ? `update #${p.current_update.id} running · ${fmtDur(now() - p.current_update.started)}`
             : lu ? `#${lu.id} ${lu.state} · ${fmtDur(lu.duration_ms)} · ${fmtAgo(lu.started)}` : 'no updates yet',
         };
       });
-      dagBox = renderDAG({ nodes, edges: [...pairs.values()].map((e) => ({ ...e, label: e.tables.join(', ') })) }, {
-        drawNode: drawPipelineNode, nodeW: 236, nodeH: 74, gapX: 170, legendKinds: false, maxHeight: 360,
-        edgeLabel: (e) => (e.tables.length ? `${plural(e.tables.length, 'table')}${e.rows ? ' · ' + plural(e.rows, 'row') : ''}` : 'depends'),
+      dagBox = renderDAG({ nodes, edges: [...pairs.values()] }, {
+        style: 'pipelines', maxHeight: 380,
+        // an edge names the tables that cross from one pipeline to the other
+        edgeLabel: (edge) => tableNames(edge.tables),
         nodeTip: (n) => {
           const p = ps.find((x) => x.name === n.id);
           return `<div class="tt-title">${esc(n.name)}</div><div class="tt-kv"><span>State</span><b>${esc(p.state)}</b></div><div class="tt-kv"><span>Trigger</span><b>${esc(triggerText(p.trigger))}</b></div>`
@@ -188,4 +191,12 @@ export async function mount(ctx) {
   await load();
   const live = liveReloader(load, { host: el, tick: 5000 });
   return { el, onLive: live.onLive, destroy: live.destroy };
+}
+
+// tableNames is the label of an edge between two pipelines: the tables
+// that cross it, at most two by name.
+function tableNames(tables) {
+  if (!tables.length) return 'depends';
+  if (tables.length <= 2) return tables.join(', ');
+  return `${tables.slice(0, 2).join(', ')} +${tables.length - 2}`;
 }

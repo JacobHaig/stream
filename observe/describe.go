@@ -359,6 +359,20 @@ func SetLayers(info *PipelineInfo, sourceDepth func(source string) int) {
 	}
 }
 
+// TableKinds counts the pipeline's tables by kind, such as
+// {"streaming_table": 2, "auto_cdc": 1}. It is never nil, so the API
+// always sends an object.
+func (info *PipelineInfo) TableKinds() map[string]int {
+	kinds := map[string]int{}
+	if info == nil {
+		return kinds
+	}
+	for _, table := range info.Tables {
+		kinds[table.Kind]++
+	}
+	return kinds
+}
+
 // Clone returns a copy of info whose tables can be changed (SetLayers)
 // without touching info, which others may be reading. The rest (sources,
 // the tables' slices) is shared: treat it as read-only.
