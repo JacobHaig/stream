@@ -97,6 +97,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0013](2026/2026-12.md#adr-0013--keep-a-package-public-only-when-users-need-it-put-the-rest-under-internal) | A package is public only when users need it; the rest lives under `internal/` | Accepted | 2026-12 |
 | [ADR-0023](2026/2026-12.md#adr-0023--make-no-compatibility-promise-before-10-break-apis-formats-and-checkpoints-when-the-cleaner-design-needs-it) | No compatibility promise before 1.0; break APIs, formats and checkpoints when the cleaner design needs it | Accepted | 2026-12 |
 | [ADR-0027](2026/2026-12.md#adr-0027--bind-each-parameter-value-as-one-literal-of-its-declared-type) | A parameter declares a type; each value is checked and goes into the SQL as one literal of it; the short form is a string; no raw form | Proposed | 2026-12 |
+| [ADR-0037](2026/2026-12.md#adr-0037--give-auto-cdc-per-column-merge-rules-with-on-update-set-applied-in-sequence-order) | AUTO CDC takes `ON UPDATE SET col = expr` over `target.c` and `source.c`; rules apply in sequence order, so late events give the same table; `IGNORE NULL UPDATES` is the COALESCE rule | Proposed | 2026-12 |
 
 ### Observability and lineage
 
@@ -119,4 +120,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 32 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 33 | [2026/INDEX.md](2026/INDEX.md) |
