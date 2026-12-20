@@ -103,11 +103,21 @@ func StateOf(table *Table) []State {
 	var out []State
 	switch table.Kind {
 	case AutoCDC:
+		if hasMergeRules(table.CDC) {
+			// The rules fold a key's events in sequence order, so a late
+			// event needs the events of the key's row.
+			out = append(out, State{Operator: "auto cdc", Detail: cdcDetail(table.CDC) + " with merge rules",
+				Keeps: "every event of each key since its last delete", GrowsWithInput: true})
+			break
+		}
 		out = append(out, State{Operator: "auto cdc", Detail: cdcDetail(table.CDC),
 			Keeps: "the current row of each key"})
 	case AutoCDCHistory:
-		out = append(out, State{Operator: "auto cdc", Detail: cdcDetail(table.CDC) + " (SCD type 2)",
-			Keeps: "the current version of each key"})
+		detail := cdcDetail(table.CDC) + " (SCD type 2)"
+		if hasMergeRules(table.CDC) {
+			detail += " with merge rules"
+		}
+		out = append(out, State{Operator: "auto cdc", Detail: detail, Keeps: "the current version of each key"})
 	}
 	walkState(table.Query, &out)
 	return out
@@ -190,6 +200,11 @@ func itemText(item Item) string {
 		return item.Name
 	}
 	return str(item.Expr)
+}
+
+// hasMergeRules reports whether an AUTO CDC table has merge rules.
+func hasMergeRules(cdc *CDC) bool {
+	return cdc != nil && (len(cdc.OnUpdate) > 0 || cdc.IgnoreNullUpdates)
 }
 
 func cdcDetail(cdc *CDC) string {

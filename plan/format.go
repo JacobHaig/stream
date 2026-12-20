@@ -54,6 +54,17 @@ func FormatTable(t *Table) string {
 		if len(c.Except) > 0 {
 			fmt.Fprintf(&b, " columns * except (%s)", strings.Join(c.Except, ", "))
 		}
+		if c.IgnoreNullUpdates {
+			b.WriteString(" ignore null updates")
+		}
+		for index, rule := range c.OnUpdate {
+			if index == 0 {
+				b.WriteString(" on update set ")
+			} else {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, "%s = %s", rule.Column, formatExpr(rule.Value))
+		}
 		b.WriteString("\n")
 	}
 	if t.Comment != "" {

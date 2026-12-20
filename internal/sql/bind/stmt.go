@@ -339,17 +339,18 @@ func (b *binder) autoCDC(a *ast.AutoCDC, t *plan.Table) {
 	if a.TruncateWhen != nil {
 		b.fail(a.TruncateWhen.Pos(), "APPLY AS TRUNCATE WHEN is not supported", "")
 	}
-	if a.IgnoreNullUpdates {
-		b.fail(a.Pos(), "IGNORE NULL UPDATES is not supported", "")
-	}
 	if a.TrackHistory != nil {
 		b.fail(a.TrackHistory.Pos(), "TRACK HISTORY ON is not supported; SCD type 2 tracks every column", "")
 	}
 	t.Query = b.from(a.Source, nil)
 	c := &exprCtx{b: b, clause: "AUTO CDC"}
-	cdc := &plan.CDC{Sequence: c.expr(a.SequenceBy)}
+	cdc := &plan.CDC{Sequence: c.expr(a.SequenceBy), IgnoreNullUpdates: a.IgnoreNullUpdates}
 	for _, k := range a.Keys {
 		cdc.Keys = append(cdc.Keys, k.Name)
+	}
+	rules := &exprCtx{b: b, clause: "ON UPDATE SET"}
+	for _, rule := range a.OnUpdate {
+		cdc.OnUpdate = append(cdc.OnUpdate, plan.MergeRule{Column: rule.Column.Name, Value: rules.expr(rule.Value), Pos: b.pos(rule.Pos())})
 	}
 	if a.DeleteWhen != nil {
 		cdc.DeleteWhen = c.expr(a.DeleteWhen)

@@ -849,6 +849,9 @@ func definition(t *Table) string {
 		if len(d.Except) > 0 {
 			fmt.Fprintf(&b, " COLUMNS * EXCEPT (%s)", identList(d.Except))
 		}
+		if text := mergeText(d); text != "" {
+			fmt.Fprintf(&b, " %s", text)
+		}
 		b.WriteString("\n")
 	}
 	// A contract decides what the table may hold, so the part of it that can
