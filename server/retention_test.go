@@ -93,17 +93,18 @@ AS SELECT * FROM STREAM read_files('landing/', format => 'json');`
 	if _, err := table.Read(t.Context(), detail.Location, table.AtVersion(1)); err == nil {
 		t.Fatal("version 1 still reads")
 	}
-	var events observe.Log
-	api.get("/api/log?pipeline=ingest&type=table_maintenance&limit=500", &events)
-	found := false
-	for _, event := range events.Events {
-		if event.Type == "table_maintenance" && strings.Contains(event.Message, "compact_light (every 1 hour)") {
-			found = true
+	// The service records the event just after the run's record in the
+	// table, so wait for it.
+	waitFor(t, "the light compaction's event", func() bool {
+		var events observe.Log
+		api.get("/api/log?pipeline=ingest&type=table_maintenance&limit=500", &events)
+		for _, event := range events.Events {
+			if event.Type == "table_maintenance" && strings.Contains(event.Message, "compact_light (every 1 hour)") {
+				return true
+			}
 		}
-	}
-	if !found {
-		t.Fatalf("no table_maintenance event of the light compaction in %d events", len(events.Events))
-	}
+		return false
+	})
 }
 
 func lastOf(maintenance observe.TableMaintenance, tier table.Tier) *observe.MaintenanceRun {
