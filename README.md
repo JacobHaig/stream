@@ -520,7 +520,12 @@ Ctrl-C to stop.
   machine only, and needs no token. To listen on another address
   (`--addr` or `server.address`), set a token in `STREAM_TOKEN`. The API
   and `/metrics` then need `Authorization: Bearer <token>`, and the
-  dashboard asks for the token.
+  dashboard asks for the token. To tell people apart, give each one a
+  token with a name under `server.tokens` (`alice: ${ALICE_TOKEN}`); the
+  `STREAM_TOKEN` token is named `default`. Each run, pause, resume,
+  cancel, full refresh, deploy and settings change records the name of
+  the token used, and the dashboard shows it in the event log and the
+  settings history.
 - **Stop:** Ctrl-C or SIGTERM stops cleanly. Running updates resume from
   their checkpoints at the next start.
 
@@ -540,11 +545,24 @@ stream settings set shop --compute large --trigger every --every 30s
 stream settings set shop --unset parameters.region          # stream.yaml applies to that field again
 stream settings reset shop                      # forget the saved settings
 stream settings export shop                     # the saved settings as stream.yaml keys
+stream settings history shop                    # every saved version: who, when, why
+stream settings diff shop --from 3 --to 5       # what changed between two versions
+stream settings rollback shop --version 3 --reason "bad parameter"   # save version 3 again
 ```
 
-`set` and `reset` need a running server: give `--server 127.0.0.1:8081`
+The server keeps every saved version of a pipeline's settings (the last
+100; `history.settings_versions` changes this), with the name of the token
+that saved it, the time, the reason given with `--reason`, and the
+content hash of the settings it put in effect. `rollback` saves an old
+version again as a new one, with the same checks as `set`. The settings
+page of the dashboard has the same history, with the changes of each
+version and a Roll back button.
+
+`set`, `reset`, `history`, `rollback` and `diff --from --to` need a running server: give `--server 127.0.0.1:8081`
 or set `STREAM_SERVER`, and the token in `STREAM_TOKEN` when the server
-has one. `set` keeps the saved settings it does not change. A change that
+has one. `set` keeps the saved settings it does not change. `set`, `reset`
+and `rollback` send the version they read, so a change that someone else
+saved in between is refused, not overwritten: run the command again. A change that
 a table cannot take without a full refresh is refused until you add
 `--full-refresh`. Without a server, `show`, `diff` and `export` read
 `stream.yaml` and the saved file. To make saved settings permanent, paste

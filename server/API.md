@@ -34,8 +34,14 @@ Conventions:
   Every other control action returns 202 when accepted, even when it
   changes nothing (pausing a paused pipeline, resuming a running one).
 - Auth: when a token is set (`server.Token`, config `server.auth_token`, or
-  `STREAM_TOKEN`), every endpoint
-  except `/healthz` and `/readyz` needs `Authorization: Bearer <token>`. The
+  `STREAM_TOKEN`, named `default`; and `server.NamedToken`, config
+  `server.tokens`, each with its own name), every endpoint
+  except `/healthz` and `/readyz` needs `Authorization: Bearer <token>`.
+  The name of the token is the **actor**: control actions, settings
+  changes and deploys record it in their events (`actor`), in the update
+  they queue (`Update.actor`) and in the settings history. A server
+  without tokens records the actor `anonymous`; what the service does on
+  its own (a schedule, new data, an upstream) has no actor. The
   SSE endpoints (`/api/events` and `/api/inspect/{p}/tap`) also accept
   `?token=` because `EventSource` cannot send headers. Without a token, a server that listens on a non-loopback address
   is read-only: control POSTs return 403, unless `server.AllowUnauthenticated()`
@@ -86,8 +92,12 @@ Conventions:
 | `POST /api/inspect/{p}/preview` | `inspect.Report`: every step of a bounded run that writes nothing |
 | `POST /api/editor/preview` | the same shapes, over the document on the editor's canvas |
 | `GET /api/pipelines/{p}/settings` | the pipeline's settings: from stream.yaml, saved, and in effect, with the source of each, see below |
-| `PUT /api/pipelines/{p}/settings?dry_run=&full_refresh=` | save settings (a control action); returns what changes, see below |
-| `DELETE /api/pipelines/{p}/settings?dry_run=&full_refresh=` | forget the saved settings, so stream.yaml applies again (a control action) |
+| `PUT /api/pipelines/{p}/settings?dry_run=&full_refresh=&reason=` | save settings (a control action); returns what changes, see below |
+| `DELETE /api/pipelines/{p}/settings?dry_run=&full_refresh=&reason=` | forget the saved settings, so stream.yaml applies again (a control action) |
+| `GET /api/pipelines/{p}/settings/history` | every saved version of the settings, newest first, see "Settings history" |
+| `GET /api/pipelines/{p}/settings/history/{version}` | one saved version |
+| `GET /api/pipelines/{p}/settings/diff?from=&to=` | what changed between two versions, field by field |
+| `POST /api/pipelines/{p}/settings/rollback?dry_run=&full_refresh=` | save an old version again (a control action) |
 | `POST /api/pipelines/{p}/run` | `ControlResult`: queue an update now (cause `manual`); an optional body runs once with other settings, see below |
 | `POST /api/pipelines/{p}/full-refresh` | `ControlResult`: queue a full refresh (and of its downstreams) |
 | `POST /api/pipelines/{p}/pause` | `ControlResult`: no new updates; a running one finishes |
@@ -635,7 +645,12 @@ Event `type` is the engine's event type (`run_started`, `epoch_planned`,
 `epoch_started`, `epoch_committed`, `epoch_retry`, `epoch_failed`,
 `epoch_skipped`, `run_completed`, `run_stopped`, `run_failed`,
 `table_decision`, `schema_changed`, `waiting`, `full_refresh`, `recovered`)
-or a service event: `update_queued`, `update_canceled`, `paused`, `resumed`.
+or a service event: `update_queued`, `update_canceled`, `paused`, `resumed`,
+`full_refresh_requested`, `settings_changed`, `settings_saved`,
+`settings_failed`, `deployed`. `actor` names the token used for the action
+(see Auth); it is absent when the service acted on its own. A
+`run_started` event, and the update it starts (`actor`), name who asked
+for the update.
 
 ## GET /api/events (SSE)
 
@@ -961,6 +976,7 @@ earlier one, field by field (parameters key by key):
  "updated_at": "2026-12-18T23:19:24Z",
  "version": "3d00beacd9760b66",
  "settings_hash": "559e4fc033483748e63c636f45c0aad6fa8be9f5fa5e994c0810118ae16d2ce1",
+ "history_version": 3,
  "pending": {"since": "2026-12-18T23:20:02Z", "overrides": {"...": "as PUT"}, "full_refresh": false},
  "refresh_pending": false,
  "run_override": {"update_id": "7", "reason": "run with parameters region", "since": "2026-12-18T23:19:30Z",
@@ -1056,8 +1072,72 @@ with the same message; `DELETE` removes the file, and the pipeline runs
 again after a restart.
 
 The event log has a `settings_saved` event for each change that applied
-(with the first 12 digits of its settings hash) and a `settings_failed`
-event for a pending change that could not apply.
+(with its number in the history, the first 12 digits of its settings
+hash, and the reason) and a `settings_failed` event for a pending change
+that could not apply. Both name the actor.
+
+### Settings history
+
+Every change that applies (PUT, DELETE, rollback) is a new **version** of
+the pipeline's settings, numbered from 1. `?reason=` on PUT and DELETE
+(one line, at most 500 bytes) says why. The history keeps the last 100
+versions of each pipeline (config `history.settings_versions`, Go option
+`server.SettingsHistory`), in `<checkpoints>/_settings/history/<pipeline>.json`.
+`GET .../settings` gives the number in effect as `history_version`, and a
+change's result gives its number as `history_version`.
+
+`GET /api/pipelines/{p}/settings/history`:
+
+```json
+{"pipeline": "shop", "current": 3, "keep": 100,
+ "versions": [
+  {"version": 3, "previous": 2, "time": "2026-12-19T10:02:11Z", "actor": "alice", "action": "rollback",
+   "reason": "roll back to version 1", "restores": 1, "etag": "3d00beacd9760b66",
+   "settings_hash": "559e4fc0...", "saved": {"trigger": {"kind": "every", "every": "1h"}},
+   "effective": {"...": "every field, as effective in GET .../settings"}},
+  {"version": 2, "previous": 1, "time": "2026-12-19T09:40:00Z", "actor": "bob", "action": "set",
+   "etag": "5b4a1b612a4fd10a", "settings_hash": "7c1f...", "saved": {"...": "..."}, "effective": {"...": "..."}}]}
+```
+
+`previous` is the version that was in effect before (0: none, stream.yaml
+alone). `action` is `set` (PUT), `reset` (DELETE), `rollback`, or
+`imported`: the server found saved settings with no history (saved before
+the history was kept) and recorded them as they were. `etag` is the
+version of the saved layer, as `version` in `GET .../settings`;
+`settings_hash` names the settings record of the settings in effect;
+`saved` is the saved layer and `effective` the settings in effect, both
+as they were when the version was saved. `full_refresh` is set when the
+change rebuilt the tables. `GET .../settings/history/{version}` returns
+one entry; a version the history no longer keeps, or never had, is 404.
+
+`GET /api/pipelines/{p}/settings/diff?from=2&to=3` compares two versions,
+field by field:
+
+```json
+{"pipeline": "shop", "from": 2, "to": 3,
+ "saved":     [{"field": "parameters.min_amount", "from": "100"}],
+ "effective": [{"field": "parameters.min_amount", "from": "100", "to": "10"},
+               {"field": "trigger.every", "from": "30s", "to": "1h"}]}
+```
+
+`from` and `to` in a change are absent when the field is not set.
+`effective` compares the settings in effect, `saved` the saved layers.
+Without `to`, the version in effect; without `from`, the version before
+`to`. Version 0 is no saved settings: stream.yaml alone, as it is now.
+
+`POST /api/pipelines/{p}/settings/rollback` with `{"version": 1, "reason":
+"..."}` saves the saved layer of that version again, as a new version.
+It takes the path of PUT: the same checks (a compute pool or a parameter
+that is gone is a 400), `dry_run`, the decision of each table,
+`full_refresh` for a breaking change, `If-Match` and 412, and the pending
+rules. Its result is PUT's, with `restores`. The default reason is "roll
+back to version N"; version 0 is a reset.
+
+**Order and crashes.** A change writes its history entry before the saved
+file. If the file cannot be written, the entry is taken out again and
+the result is 500. If the server stops between the two writes, the entry
+describes a change that never applied: the server takes it out when it
+starts. A version number is never given twice.
 
 ### Settings records
 
