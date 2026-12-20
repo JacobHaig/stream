@@ -57,6 +57,7 @@
 .crumbs a:hover { color: var(--text-primary); text-decoration: none; }
 .crumbs .sep { color: var(--text-faint); }
 .crumbs b { color: var(--text-primary); font-weight: var(--weight-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crumbs .level-icon { width: 14px; height: 14px; vertical-align: -2px; margin-right: var(--space-2); }
 .top-actions { flex: none; margin-left: auto; display: flex; align-items: center; gap: var(--space-4); }
 
 .live { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--text-sm); color: var(--text-muted); padding: var(--space-1) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-pill); }
@@ -106,6 +107,19 @@ html:has(#menu[open]) { overflow: hidden; }
 .page-head .sub { color: var(--text-muted); margin-top: var(--space-2); display: flex; gap: var(--space-2) var(--space-6); flex-wrap: wrap; align-items: center; font-size: var(--text-sm); }
 .page-head .sub > span { min-width: 0; max-width: 100%; display: inline-flex; gap: var(--space-2); align-items: center; }
 .page-head .actions { margin-left: auto; display: flex; gap: var(--space-4); flex-wrap: wrap; }
+
+/* ---- levels ----------------------------------------------------------------
+   Every heading says which level it is about (workspace, pipeline, table,
+   column, update, editor) in an eyebrow above the h1. The icon is a shape,
+   so the level does not depend on colour. */
+.level-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.eyebrow { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-2); font-size: var(--text-xs); color: var(--text-muted); min-width: 0; flex-wrap: wrap; }
+.eyebrow .level-icon { width: 14px; height: 14px; }
+.eyebrow b { font-weight: var(--weight-bold); letter-spacing: var(--tracking-wide); text-transform: uppercase; color: var(--text-secondary); }
+.eyebrow > span { overflow-wrap: anywhere; }
+/* A pipeline link shows the pipeline icon in front of the name. */
+a.level-link { white-space: nowrap; }
+a.level-link .level-icon { width: 13px; height: 13px; vertical-align: -2px; margin-right: var(--space-2); }
 
 /* Keep source and scheduling failures readable without a hover. */
 .pipeline-reason { max-width: 32ch; white-space: normal; overflow-wrap: anywhere; }
@@ -192,7 +206,8 @@ html:has(#menu[open]) { overflow: hidden; }
 .st-queued { --state-color: var(--status-waiting-solid); }
 .st-waiting { --state-color: var(--status-warning-solid); }
 .st-canceled, .st-idle, .st-skipped, .st-paused { --state-color: var(--status-blocked-solid); }
-.kind-source, .kind-auto_cdc { --kind-color: var(--kind-source); }
+.kind-source { --kind-color: var(--kind-source); }
+.kind-auto_cdc, .kind-auto_cdc_history { --kind-color: var(--kind-auto-cdc); }
 .kind-streaming_table { --kind-color: var(--kind-streaming-table); }
 .kind-materialized_view { --kind-color: var(--kind-materialized-view); }
 .kind-view { --kind-color: var(--kind-view); }

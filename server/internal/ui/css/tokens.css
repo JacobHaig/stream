@@ -233,10 +233,16 @@
 
   /* ---- table kinds and medallion layers --------------------------------- */
 
+  /* A kind is never the accent blue: blue means a link, the selection or
+     the running state. Streaming tables are cyan, apart from the source
+     teal; AUTO CDC tables have their own magenta; a view is olive, so that
+     it is not one more grey beside external tables and the idle state. The
+     style guide's Levels tab shows the candidates that were weighed. */
   --kind-source: light-dark(#0b7566, #3fc0ad);
-  --kind-streaming-table: light-dark(#1b55cc, #6aa8ff);
+  --kind-streaming-table: light-dark(#0a6a94, #4cc0ef);
   --kind-materialized-view: light-dark(#6936c9, #b492f9);
-  --kind-view: light-dark(#53627a, #93a3bb);
+  --kind-auto-cdc: light-dark(#a12d7e, #ee80c6);
+  --kind-view: light-dark(#5f6f12, #b3c45a);
   --kind-sink: light-dark(#b05a12, #f0974a);
   --kind-external: light-dark(#5a6472, #93a1b2);
 

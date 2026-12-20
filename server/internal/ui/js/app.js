@@ -4,7 +4,7 @@
 import { h, s, clear, debounce, stateClass } from './util.js';
 import * as api from './api.js';
 import { hideTip } from './charts.js';
-import { pageError } from './components.js';
+import { pageError, levelIcon, LEVEL_LABEL } from './components.js';
 import * as pipelinesPage from './pages/pipelines.js';
 import * as pipelinePage from './pages/pipeline.js';
 import * as settingsPage from './pages/settings.js';
@@ -55,6 +55,23 @@ const ROUTES = [
 
 let current = null; // {page, inst, route}
 
+// titleOf names the page for the browser tab: the page, its level, then the
+// parts above it, as in "orders · Table · ingest".
+function titleOf(list) {
+  if (!list.length) return api.INFO.name || 'workspace';
+  const leaf = list[list.length - 1];
+  const parents = list.slice(0, -1);
+  const named = parents.some((crumb) => crumb.level) ? parents.filter((crumb) => crumb.level) : parents;
+  return [leaf.label, levelWord(leaf), ...named.reverse().map((crumb) => crumb.label)].filter(Boolean).join(' · ');
+}
+
+// levelWord is the word a crumb's level adds to its name, or nothing when
+// the label already says it ("Update #6").
+function levelWord(crumb) {
+  const word = crumb.level ? LEVEL_LABEL[crumb.level] : null;
+  return word && !String(crumb.label).startsWith(word) ? word : null;
+}
+
 function parse() {
   const raw = location.hash.replace(/^#/, '') || '/pipelines';
   const [path, qs] = raw.split('?');
@@ -72,13 +89,22 @@ function parse() {
 
 // ctx given to pages
 const ctx = {
+  // setCrumbs draws the trail a page gives, after the workspace. Each part is
+  // { label, href, level }: a part with a level shows the level's icon, and
+  // its accessible name says the level ("Pipeline ingest").
   setCrumbs(list) {
     clear(crumbsEl);
-    list.forEach((c, i) => {
-      if (i) crumbsEl.append(h('span', { class: 'sep' }, '/'));
-      crumbsEl.append(c.href && i < list.length - 1 ? h('a', { href: c.href }, c.label) : h('b', null, c.label));
+    const workspace = { label: api.INFO.name || 'workspace', href: '#/', level: 'workspace' };
+    const trail = [workspace, ...list];
+    trail.forEach((crumb, index) => {
+      if (index) crumbsEl.append(h('span', { class: 'sep', 'aria-hidden': 'true' }, '/'));
+      const last = index === trail.length - 1;
+      const parts = [crumb.level ? levelIcon(crumb.level) : null,
+        levelWord(crumb) ? h('span', { class: 'visually-hidden' }, levelWord(crumb) + ' ') : null, crumb.label];
+      crumbsEl.append(crumb.href && !last ? h('a', { href: crumb.href, 'data-level': crumb.level }, parts)
+        : h('b', { 'aria-current': 'page', 'data-level': crumb.level }, parts));
     });
-    document.title = [...list].reverse().map((c) => c.label).join(' · ') + ' · stream';
+    document.title = titleOf(list) + ' · stream';
   },
   // setQuery updates the query part of the hash without re-mounting the page
   setQuery(q) {

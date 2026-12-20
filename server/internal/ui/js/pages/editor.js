@@ -21,7 +21,7 @@ import { createPreview } from '../editor/preview.js';
 
 export async function mount(ctx) {
   const pipeline = ctx.args.pipeline || ctx.query.get('pipeline') || 'untitled';
-  ctx.setCrumbs([{ label: 'Editor', href: '#/editor' }, { label: pipeline }]);
+  ctx.setCrumbs([{ label: 'Editor', href: '#/editor' }, { label: pipeline, level: 'editor' }]);
 
   if (api.FIXTURES) {
     return { el: h('div', { class: 'empty-state' }, 'Open a live project to edit this pipeline.') };

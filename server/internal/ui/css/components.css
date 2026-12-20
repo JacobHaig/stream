@@ -282,7 +282,8 @@ select.sel, .select { padding-right: var(--space-5); cursor: pointer; }
   background: var(--surface-raised); color: var(--text-muted); border: 1px solid var(--border);
 }
 .chip.kind { text-transform: none; letter-spacing: 0; font-weight: var(--weight-semibold); font-size: var(--text-xs); }
-.chip.kind-source, .chip.kind-auto_cdc { color: var(--kind-source); }
+.chip.kind-source { color: var(--kind-source); }
+.chip.kind-auto_cdc, .chip.kind-auto_cdc_history { color: var(--kind-auto-cdc); }
 .chip.kind-streaming_table { color: var(--kind-streaming-table); }
 .chip.kind-materialized_view { color: var(--kind-materialized-view); }
 .chip.kind-view { color: var(--kind-view); }
@@ -350,8 +351,10 @@ table.tbl { width: 100%; min-width: max-content; border-collapse: separate; bord
 .tbl tr.sel { background: var(--accent-soft); }
 .tbl tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--accent-solid); }
 .tbl .name { font-weight: var(--weight-semibold); color: var(--text-primary); }
-.tbl .name a { color: var(--text-primary); }
-.tbl .name a:hover { color: var(--accent); }
+/* A name that opens a page is a link and has to look like one before it
+   is hovered: the text keeps its weight, with an underline under it. */
+.tbl .name a { color: var(--text-primary); text-decoration: underline; text-decoration-color: var(--border-control); text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.tbl .name a:hover, .tbl .name a:focus-visible { color: var(--accent); text-decoration-color: currentColor; }
 .tbl .sub { color: var(--text-muted); font-size: var(--text-xs); }
 .tbl td.mono, .tbl .mono { font-family: var(--font-mono); font-size: var(--text-xs); }
 .tbl.compact td, .tbl.compact th { padding: var(--space-2) var(--space-4); }

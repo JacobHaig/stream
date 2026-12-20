@@ -13,6 +13,7 @@ import {
   card, table, tabs, stateBadge, kindChip, layerChip, typeTag, kpi, toolbar,
   skeleton, emptyState, histogram, field, exprInput, splitPane, toast,
   confirmDialog, decisionBadge, codeBlock, dot, segmented, typeahead, suggestFrom,
+  eyebrow, levelIcon, LEVELS, LEVEL_LABEL, pipelineLink,
 } from '../components.js';
 import { sparkline, meter } from '../charts.js';
 
@@ -20,6 +21,7 @@ const THEMES = [['light', 'Light'], ['dark', 'Dark']];
 
 const SECTIONS = [
   { id: 'colour', label: 'Colour' },
+  { id: 'levels', label: 'Levels' },
   { id: 'type', label: 'Type' },
   { id: 'space', label: 'Space, radii, elevation' },
   { id: 'components', label: 'Components' },
@@ -168,6 +170,7 @@ export async function mount(ctx) {
   function paint() {
     const body = h('div');
     if (section === 'colour') body.append(colourSection());
+    else if (section === 'levels') body.append(levelSection());
     else if (section === 'type') body.append(typeSection());
     else if (section === 'space') body.append(spaceSection());
     else if (section === 'components') body.append(componentSection());
@@ -175,6 +178,7 @@ export async function mount(ctx) {
     fill(el,
       h('div', { class: 'page-head' },
         h('div', null,
+          eyebrow('workspace', 'design system'),
           h('h1', null, 'Style guide'),
           h('div', { class: 'sub' },
             h('span', null, 'Live examples from the dashboard stylesheets.'),
@@ -295,6 +299,98 @@ export async function mount(ctx) {
         ], { compact: true, class: 'measure-narrow' }))),
       card('Measure', h('div', null,
         h('p', null, 'Prose is capped at --measure so a paragraph never runs the width of a 1600px screen. A data table ignores it: density is the point there, and a table scrolls sideways rather than wrapping its words.'))));
+  }
+
+  // ---- levels -------------------------------------------------------------------
+
+  // The dashboard shows five levels: the workspace, a pipeline, a table, a
+  // column and an update (with sources and the editor beside them). Each
+  // page says its level in words and with an icon, so a pipeline never looks
+  // like a table. "Layer" is the word for bronze, silver and gold only.
+  function levelSection() {
+    const uses = {
+      workspace: 'Overview, Pipelines, Updates, Catalog, Compute, Metrics, Event log',
+      pipeline: 'a pipeline page and its settings; every link to a pipeline',
+      table: 'a table page, in the pipeline view or the catalog',
+      column: 'a column of a table',
+      source: 'a file folder, a Kafka topic, a Delta table or manual rows',
+      update: 'one run of one pipeline',
+      editor: 'a pipeline open in the editor',
+    };
+    const crumbs = (trail) => h('nav', { class: 'crumbs', 'aria-label': 'Breadcrumb example' }, trail.flatMap((crumb, index) => [
+      index ? h('span', { class: 'sep', 'aria-hidden': 'true' }, '/') : null,
+      (index < trail.length - 1 ? h('a', { href: '#/styleguide?s=levels' }, levelIcon(crumb.level), crumb.label)
+        : h('b', null, crumb.level ? levelIcon(crumb.level) : null, crumb.label)),
+    ]));
+    const heads = [
+      ['Workspace', 'Pipelines', 'workspace', null],
+      ['Pipeline', 'ingest', 'pipeline', 'SQL'],
+      ['Table', 'orders', 'table', ['Streaming table · in pipeline ', pipelineLink('ingest')]],
+      ['Update', 'Update #6', 'update', ['of pipeline ', pipelineLink('reports')]],
+      ['Editing', 'ingest', 'editor', 'pipeline ingest'],
+    ];
+    return h('div', { class: 'stack' },
+      card('Level icons', h('div', { class: 'stack' },
+        h('p', { class: 'muted' }, 'Shape and icon say the level. Colour says a state or a kind, never the level. The icons are hidden from screen readers; the level is always in the text.'),
+        table([
+          { label: 'Icon', width: '60px', render: (level) => levelIcon(level) },
+          { label: 'Level', width: '120px', render: (level) => h('b', null, LEVEL_LABEL[level]) },
+          { label: 'Where', render: (level) => h('span', { class: 'muted' }, uses[level]) },
+        ], LEVELS, { compact: true }))),
+      card('Page headings', h('div', { class: 'stack' },
+        h('p', { class: 'muted' }, 'pageHead({ level, detail, title, chips, sub, actions }) puts an eyebrow with the level above every h1, so a pipeline and a table with the same name never have the same heading.'),
+        h('div', { class: 'grid g2' }, THEMES.map(([theme, labelText]) => themePanel(theme, labelText,
+          h('div', { class: 'stack' }, heads.map(([, title, level, detail]) => h('div', { class: 'page-head', style: { margin: 0 } },
+            h('div', null, eyebrow(level, detail), h('h1', { style: { fontSize: 'var(--text-xl)' } }, title)))))))))),
+      card('Breadcrumbs', h('div', { class: 'stack' },
+        h('p', { class: 'muted' }, 'Every trail starts at the workspace. A part with a level carries its icon, and its accessible name says the level: "Pipeline ingest". The browser tab says it too: "orders · Table · ingest · stream".'),
+        crumbs([{ label: 'shop', level: 'workspace' }, { label: 'Pipelines' }, { label: 'ingest', level: 'pipeline' }, { label: 'orders', level: 'table' }]),
+        crumbs([{ label: 'shop', level: 'workspace' }, { label: 'Pipelines' }, { label: 'ingest', level: 'pipeline' }, { label: 'Update #6', level: 'update' }]),
+        crumbs([{ label: 'shop', level: 'workspace' }, { label: 'Catalog' }, { label: 'main.ingest' }, { label: 'orders', level: 'table' }]))),
+      card('Links to a level', h('div', { class: 'stack' },
+        h('p', { class: 'muted' }, 'pipelineLink() puts the pipeline icon in front of the name. A name in a table that opens a page is underlined before it is hovered.'),
+        row('pipelineLink()', pipelineLink('ingest'), pipelineLink('reports')),
+        row('.tbl .name a', h('table', { class: 'tbl compact' }, h('tbody', null, h('tr', null,
+          h('td', null, h('span', { class: 'name' }, pipelineLink('ingest'))),
+          h('td', null, h('span', { class: 'name' }, h('a', { href: '#/styleguide?s=levels' }, 'orders'))))))))),
+      card('Table kinds', h('div', { class: 'stack' },
+        h('p', { class: 'muted' }, 'A kind chip always has its words. No kind uses the accent blue, which means a link, the selection or the running state.'),
+        row('.chip.kind', ...['source', 'streaming_table', 'materialized_view', 'auto_cdc', 'auto_cdc_history', 'view', 'sink', 'external'].map((kind) => kindChip(kind))),
+        h('div', { class: 'grid g2' }, THEMES.map(([theme, labelText]) => themePanel(theme, labelText,
+          h('div', { class: 'sg-row' }, ['source', 'streaming_table', 'materialized_view', 'auto_cdc', 'view', 'sink', 'external'].map((kind) => kindChip(kind)),
+            h('a', { href: '#/styleguide?s=levels' }, 'a link'), stateBadge('running'), stateBadge('idle'))))))),
+      card('Candidate colours', candidateTable(), { flush: true,
+        hint: 'the owner picks; the chosen value is in css/tokens.css' }));
+  }
+
+  // The colours weighed for streaming tables, AUTO CDC tables and views.
+  // Each ratio is measured here against the panel and the chip background,
+  // in both themes. The first of each group is the one in tokens.css.
+  function candidateTable() {
+    const candidates = [
+      { kind: 'Streaming table', name: 'Cyan (chosen)', light: '#0a6a94', dark: '#4cc0ef' },
+      { kind: 'Streaming table', name: 'Teal cyan', light: '#00718a', dark: '#45c6d8' },
+      { kind: 'Streaming table', name: 'Indigo', light: '#4b4fc4', dark: '#a0a3ff' },
+      { kind: 'AUTO CDC', name: 'Magenta (chosen)', light: '#a12d7e', dark: '#ee80c6' },
+      { kind: 'AUTO CDC', name: 'Plum', light: '#8f3aa0', dark: '#d98ae8' },
+      { kind: 'View', name: 'Olive (chosen)', light: '#5f6f12', dark: '#b3c45a' },
+      { kind: 'View', name: 'Slate (before)', light: '#53627a', dark: '#93a3bb' },
+    ];
+    const resolvers = THEMES.map(([theme]) => resolverFor(theme));
+    const grounds = resolvers.map((resolve) => [resolve('surface-panel'), resolve('surface-raised')]);
+    resolvers.forEach((resolve) => resolve.dispose());
+    const hexRGB = (hex) => `rgb(${[1, 3, 5].map((start) => parseInt(hex.slice(start, start + 2), 16)).join(', ')})`;
+    const sample = (colour, theme) => h('span', { class: 'chip kind', style: { color: colour, colorScheme: theme } }, 'Ag 0123');
+    const ratios = (colour, index) => {
+      const worst = Math.min(...grounds[index].map((ground) => contrast(hexRGB(colour), ground)));
+      return h('span', { class: ['sg-ratio', worst >= 4.5 ? 'pass' : 'fail'] }, worst.toFixed(2) + ':1');
+    };
+    return table([
+      { label: 'Kind', render: (entry) => entry.kind },
+      { label: 'Candidate', render: (entry) => h('b', null, entry.name) },
+      { label: 'Light', render: (entry) => h('span', { class: 'row' }, sample(entry.light, 'light'), h('code', null, entry.light), ratios(entry.light, 0)) },
+      { label: 'Dark', render: (entry) => h('span', { class: 'row sg-pane', style: { colorScheme: 'dark', padding: 'var(--space-2) var(--space-3)' } }, sample(entry.dark, 'dark'), h('code', null, entry.dark), ratios(entry.dark, 1)) },
+    ], candidates, { compact: true });
   }
 
   // ---- space, radii, elevation --------------------------------------------------

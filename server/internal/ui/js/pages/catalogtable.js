@@ -4,10 +4,10 @@
 // Everything but the sample comes from one request; the sample is read only
 // when its tab is opened, because it reads the table's files.
 
-import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, plural, typeFamily } from '../util.js';
+import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, plural, typeFamily, KIND_LABEL } from '../util.js';
 import * as api from '../api.js';
 import { renderDAG } from '../dag.js';
-import { kpi, card, table, tabs, kindChip, typeTag, pipelineLink, errorBox, skeleton } from '../components.js';
+import { kpi, card, table, tabs, kindChip, typeTag, pipelineLink, eyebrow, errorBox, skeleton } from '../components.js';
 import { liveReloader } from './live.js';
 
 const enc = encodeURIComponent;
@@ -29,7 +29,7 @@ export async function mount(ctx) {
   ctx.setCrumbs([
     { label: 'Catalog', href: '#/catalog' },
     { label: `${cat}.${sch}`, href: `#/catalog?c=${enc(cat)}&s=${enc(sch)}` },
-    { label: tbl },
+    { label: tbl, level: 'table' },
   ]);
   const el = h('div');
   let tab = ctx.query.get('tab') || TABS[0].id;
@@ -49,6 +49,7 @@ export async function mount(ctx) {
     const st = d.stats;
     const head = h('div', { class: 'page-head' },
       h('div', null,
+        eyebrow('table', [KIND_LABEL[d.type] || d.type, d.type ? ' · ' : null, 'in catalog ', `${d.catalog}.${d.schema}`]),
         h('h1', null, h('span', null, h('span', { class: 'muted' }, `${d.catalog}.${d.schema}.`), d.name), kindChip(d.type)),
         h('div', { class: 'sub' },
           d.pipeline ? h('span', null, 'Pipeline ', pipelineLink(d.pipeline)) : h('span', null, 'No owning pipeline'),
