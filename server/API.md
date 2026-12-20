@@ -107,6 +107,11 @@ Conventions:
 | `POST /api/pipelines/{p}/pause` | `ControlResult`: no new updates; a running one finishes |
 | `POST /api/pipelines/{p}/resume` | `ControlResult` |
 | `POST /api/pipelines/{p}/cancel` | `ControlResult`: stop the running update (it resumes safely from its checkpoint) |
+| `GET /api/pipelines/{p}/backfills` | the pipeline's backfills, newest first, see "Backfills" |
+| `GET /api/pipelines/{p}/backfills/{id}` | one backfill, with one row per value |
+| `POST /api/pipelines/{p}/backfills` | start a backfill over parameter values, or a dry run (role editor), see "Backfills" |
+| `POST /api/pipelines/{p}/backfills/{id}/cancel` | cancel a running backfill (role editor) |
+| `POST /api/pipelines/{p}/backfills/{id}/resume` | run the values of a stopped backfill that did not complete (role editor) |
 | `GET /metrics` | Prometheus text format 0.0.4 |
 | `GET /healthz` | `200 ok` while the process serves |
 | `GET /readyz` | `200 ready`, or `503` with the reason: checkpoints not loaded yet, or a pipeline failing |
@@ -1049,6 +1054,8 @@ another test fails when a route is not in it.
 | `GET /api/metrics` | viewer |  |
 | `GET /api/pipelines` | viewer |  |
 | `GET /api/pipelines/{p}` | viewer |  |
+| `GET /api/pipelines/{p}/backfills` | viewer |  |
+| `GET /api/pipelines/{p}/backfills/{id}` | viewer |  |
 | `GET /api/pipelines/{p}/settings` | viewer |  |
 | `GET /api/pipelines/{p}/settings/diff` | viewer |  |
 | `GET /api/pipelines/{p}/settings/history` | viewer |  |
@@ -1076,6 +1083,9 @@ another test fails when a route is not in it.
 | `DELETE /api/pipelines/{p}/settings` | editor |  |
 | `POST /api/editor/deploy` | editor | checked on the pipeline in the body |
 | `POST /api/editor/save` | editor | checked on the pipeline in the body |
+| `POST /api/pipelines/{p}/backfills` | editor | a dry run too |
+| `POST /api/pipelines/{p}/backfills/{id}/cancel` | editor |  |
+| `POST /api/pipelines/{p}/backfills/{id}/resume` | editor |  |
 | `POST /api/pipelines/{p}/full-refresh` | editor |  |
 | `POST /api/pipelines/{p}/settings/rollback` | editor |  |
 | `PUT /api/pipelines/{p}/settings` | editor |  |
