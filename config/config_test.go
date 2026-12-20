@@ -66,7 +66,7 @@ func TestPlanExample(t *testing.T) {
 		Name:        "shop",
 		Storage:     "s3://lake/shop",
 		Checkpoints: "s3://lake/_checkpoints",
-		Server:      Server{Address: "127.0.0.1:8080", Dashboard: true, Metrics: true},
+		Server:      Server{Address: "127.0.0.1:8080", Dashboard: true, Metrics: true, ShutdownGrace: DefaultShutdownGrace},
 		History:     History{MaxUpdates: DefaultMaxUpdates, Retention: DefaultRetention, SettingsVersions: DefaultSettingsVersions},
 		Log:         Log{Level: "info", Format: "text"},
 		Freshness:   FreshnessService{Check: DefaultFreshCheck},
@@ -141,6 +141,7 @@ server:
   address: 0.0.0.0:9000
   allow_unauthenticated: true
   dashboard: false
+  shutdown_grace: 2m
 history: { max_updates: 50, retention: 36h }
 log: { level: debug, format: json }
 defaults:
@@ -195,7 +196,7 @@ func TestDefaults(t *testing.T) {
 	if c.Storage != "_lake" || c.Checkpoints != "_lake/_checkpoints" {
 		t.Errorf("storage %q checkpoints %q", c.Storage, c.Checkpoints)
 	}
-	if c.Server.Address != "127.0.0.1:8081" || !c.Server.Dashboard || !c.Server.Metrics {
+	if c.Server.Address != "127.0.0.1:8081" || !c.Server.Dashboard || !c.Server.Metrics || c.Server.ShutdownGrace != 10*time.Second {
 		t.Errorf("server %+v", c.Server)
 	}
 	if got := c.Defaults.Trigger; got != (Trigger{Kind: TriggerEvery, Every: 10 * time.Second}) {
@@ -364,6 +365,28 @@ func TestServerAddress(t *testing.T) {
 		_, err := parse([]byte(tt.in), "stream.yaml", env(), "")
 		if err == nil || err.Error() != tt.want {
 			t.Errorf("%s:\n got %v\nwant %s", tt.in, err, tt.want)
+		}
+	}
+}
+
+// server.shutdown_grace takes a duration, 0 included, and nothing else.
+func TestShutdownGrace(t *testing.T) {
+	for source, want := range map[string]time.Duration{
+		"server: { shutdown_grace: 45s }": 45 * time.Second,
+		"server: { shutdown_grace: 0 }":   0,
+		"server: { shutdown_grace: 1h }":  time.Hour,
+	} {
+		if got := mustParse(t, source+"\n", env()).Server.ShutdownGrace; got != want {
+			t.Errorf("%s: grace %v, want %v", source, got, want)
+		}
+	}
+	for source, want := range map[string]string{
+		"server: { shutdown_grace: -1s }": `server.shutdown_grace: invalid duration "-1s"`,
+		"server: { shutdown_grace: 10 }":  `server.shutdown_grace: invalid duration "10": a number needs a unit`,
+		"server: { shutdown_grace: no }":  `server.shutdown_grace: invalid duration "no"`,
+	} {
+		if _, err := parse([]byte(source+"\n"), "stream.yaml", env(), ""); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %s", source, err, want)
 		}
 	}
 }

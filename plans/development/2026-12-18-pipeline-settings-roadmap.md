@@ -292,10 +292,22 @@ the settings folder; local writes are atomic; request bodies are capped.
 Missing tests that would have caught the above: the one-off run's
 lifecycle (complete, fail, cancel while queued, pause), a one-off source
 path, a breaking way back, rollback with freshness, concurrent PUTs, and
-start-up with a stale saved file. The first three now exist (the
-scheduler tests of one-off runs, and `TestPlanRoundTrip` in the engine);
-a failed run and a pause while queued are still missing, and so is a
-server test of a refused breaking way back.
+start-up with a stale saved file. The tests of the one-off run's
+lifecycle, source path and way back now all exist:
+
+- complete, fail, cancel while queued and pause while queued:
+  `TestRunWithPutsTheOwnDefinitionBack`,
+  `TestFailedRunWithPutsTheOwnDefinitionBack`,
+  `TestCanceledRunWithInstallsNothing` and `TestPauseWhileRunWithIsQueued`
+  in `schedule/settings_test.go`. The pause test holds the run queued for
+  certain (behind a paused upstream that has not run yet) and checks that
+  nothing is installed while it waits.
+- a one-off source path: `TestRunWithRefusesAnotherSourcePlace`.
+- a breaking way back: `TestPlanRoundTrip` in the engine, and
+  `TestRunWithBreakingWayBackIsRefused` in the server, which checks the
+  409, with and without `full_refresh=true`, and that nothing is queued.
+
+These tests found no new bug.
 
 ## 6. Where this fits in the wider roadmap
 

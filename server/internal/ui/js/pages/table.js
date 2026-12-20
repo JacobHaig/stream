@@ -119,6 +119,7 @@ export async function mount(ctx) {
       body.append(
         card('Lineage', lineageGraph(t), { hint: 'upstream sources and tables, and who reads this table' }),
         h('div', { style: { height: '16px' } }));
+      if ((t.quality || []).length) body.append(qualityCard(t.quality), h('div', { style: { height: '16px' } }));
       const marks = watermarksCard(pname, t);
       if (marks) body.append(marks, h('div', { style: { height: '16px' } }));
       body.append(
@@ -309,6 +310,19 @@ function watermarksCard(pname, t) {
     { label: 'Version', num: true, render: (m) => (m.version ? 'v' + m.version : '—') },
   ], marks, { compact: true }) : null;
   return card('Watermarks', h('div', { class: 'watermarks' }, own, list), { flush: !own, hint: 'rows below a watermark are late, and state below it is dropped' });
+}
+
+// The four quality dimensions of the table (ADR-0038): what it declares for
+// each one, and the status the last update and the freshness reading gave.
+const QUALITY_BADGE = { ok: 'sem-ok', warn: 'sem-warning', breach: 'sem-error' };
+function qualityCard(dimensions) {
+  const ruleText = (rule) => (rule.name ? rule.name + ': ' : '') + rule.rule + (rule.source === 'expectation' || rule.source === 'gate' ? (rule.enforced ? '' : ' (warns only)') : '');
+  return card('Quality', table([
+    { label: 'Dimension', render: (d) => h('span', { class: 'name' }, d.name) },
+    { label: 'Status', render: (d) => h('span', { class: 'badge ' + (QUALITY_BADGE[d.status] || 'outline'), title: d.detail || null }, d.status) },
+    { label: 'Declared by', render: (d) => (d.rules.length ? h('div', null, d.rules.map((rule) => h('div', { class: 'mono', title: rule.source }, ruleText(rule)))) : h('span', { class: 'muted' }, 'nothing declared')) },
+    { label: 'Last measured', render: (d) => (d.detail ? d.detail : h('span', { class: 'muted' }, '—')) },
+  ], dimensions, { compact: true }), { flush: true, hint: 'from the contract, expectations, gates and freshness bound' });
 }
 
 function schemaTimeline(t) {
