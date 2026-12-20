@@ -380,8 +380,17 @@ do:
 - an aggregate grouped by the time, or by `date_trunc`, `to_date` or
   `CAST(... AS DATE)` of it, closes the groups the watermark has passed.
   The table keeps their last row.
-- an inner join on a time condition drops a row once no row of the other
-  side can match it. Both sides need a watermark.
+- a join on a time condition in its `ON` clause drops a row once no row
+  of the other side can match it. Both sides need a watermark. This holds
+  for inner, left, right, full, semi and anti joins, and for a join whose
+  state is on disk (`engine.StateOnDisk`), which looks for such rows every
+  16 epochs. An outer join emits a row with no match at once, null-padded,
+  and takes it back if a match comes; once the watermark rules out every
+  later match, the row is final. An anti join does the same with the rows
+  it lets through. A row that an unmatched row on the other side still
+  depends on stays a little longer, until that row goes too. A `WHERE`
+  over an outer join does not bound it, as it filters the null-padded rows
+  too.
 - `SELECT DISTINCT` over rows with the time column drops the rows the
   watermark has passed.
 
@@ -409,11 +418,77 @@ fixed lengths from microseconds to weeks. A TIMESTAMP or DATE plus or minus
 one is a TIMESTAMP. Months and years are refused: their length depends on
 the date.
 
-Not bounded yet: outer, semi and anti joins, AUTO CDC tables, `DISTINCT`
-and aggregates without the time in their key, a watermark from another
-pipeline, and join state on disk (`engine.StateOnDisk`). A late row is dropped,
-not sent to the quarantine table. In the Go API the option is
-`stream.Watermark("event_time", 10*time.Minute)`.
+A late row is dropped by default. To keep it, send it to the table's
+quarantine table with the rule name `watermark`, as an expectation with `ON
+VIOLATION QUARANTINE` does:
+
+```sql
+CREATE STREAMING TABLE clicks (
+  WATERMARK FOR event_time AS event_time - INTERVAL '10' MINUTE
+) TBLPROPERTIES ('pipelines.watermark.late' = 'quarantine')
+AS SELECT * FROM STREAM read_files('landing/clicks', format => 'json');
+```
+
+The row stays out of the table and of every table downstream either way,
+and is counted as late. It goes to the quarantine table before the table's
+expectations see it, so a late row never fails an `ON VIOLATION FAIL
+UPDATE` rule.
+
+In the Go API the options are `stream.Watermark("event_time",
+10*time.Minute)` and `stream.Property("pipelines.watermark.late",
+"quarantine")`.
+
+### Bound state with a time to live
+
+Some state has no time in its key, so a watermark cannot bound it: a
+`DISTINCT` over rows without the watermark column, and the tombstone an
+AUTO CDC table keeps for each deleted key. The table property
+`pipelines.state.ttl` gives that state a time to live: an entry that no
+change has touched for that long is dropped.
+
+```sql
+CREATE MATERIALIZED VIEW visitors
+TBLPROPERTIES ('pipelines.state.ttl' = '1 hour')
+AS SELECT DISTINCT page, user_id FROM clicks;
+
+CREATE OR REFRESH STREAMING TABLE users
+TBLPROPERTIES ('pipelines.state.ttl' = '7 days');
+
+CREATE FLOW users_cdc AS AUTO CDC INTO users
+FROM STREAM changes
+KEYS (id)
+APPLY AS DELETE WHEN op = 'D'
+SEQUENCE BY version
+STORED AS SCD TYPE 1;
+```
+
+The time is event time, not the time on the wall: the watermark of the
+streaming table the table reads (or its own), the least of them when there
+are several. The table needs one, or validate fails. Each entry keeps the
+watermark of the last epoch that touched it, saved with the checkpoint, so
+a replay or a restart drops the same entries in the same epochs.
+
+A time to live changes results on purpose, as in Spark's
+`dropDuplicatesWithinWatermark` and Databricks'
+`pipelines.cdc.tombstoneGCThresholdInSeconds`:
+
+- a `DISTINCT` removes duplicates only within the time to live. A row
+  that comes again after its entry expired passes again, so the view
+  holds it twice;
+- an AUTO CDC table forgets a deleted key after the time to live. An
+  update older than the delete that comes after that is taken as a new
+  row. Rows that are not deleted are the table itself and never expire.
+  A table that keeps history (SCD type 2) refuses the property.
+
+`stream validate` shows it, for example `distinct SELECT DISTINCT over
+clicks: keeps every distinct row of its input (bounded by a time to live of
+INTERVAL '1' HOUR of event time, on the watermark of clicks.event_time)`,
+and no longer warns about that state. The entries it drops count in
+`stream_state_rows_expired_total`.
+
+Not bounded yet: aggregates without the time in their key (dropping a
+group's state would emit its row again), joins without a time condition,
+and a watermark from another pipeline.
 
 When you know the inputs of unbounded state stay small, for example a join
 with a list of a few thousand stores, say so and the warning goes:

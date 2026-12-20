@@ -141,3 +141,31 @@ func TestValidateShowsStateTTL(t *testing.T) {
 		t.Errorf("pages has %d rows, want 2", got)
 	}
 }
+
+// An AUTO CDC table with a time to live forgets its deleted keys; validate
+// says so.
+func TestValidateShowsTombstoneTTL(t *testing.T) {
+	queries := `CREATE STREAMING TABLE changes (
+  WATERMARK FOR received AS received - INTERVAL '1' MINUTE
+) AS SELECT CAST(received AS TIMESTAMP) AS received, id, version, op FROM STREAM read_files('landing/', format => 'json');
+CREATE OR REFRESH STREAMING TABLE users TBLPROPERTIES ('pipelines.state.ttl' = '7 days');
+CREATE FLOW users_cdc AS AUTO CDC INTO users
+FROM STREAM changes
+KEYS (id)
+APPLY AS DELETE WHEN op = 'D'
+SEQUENCE BY version
+STORED AS SCD TYPE 1;
+`
+	dir := settingsProject(t, "pipelines: [{ name: crm, sql: crm }]\n", map[string]string{"crm": queries})
+	land(t, dir, "1.json", `{"received":"2026-12-01T10:30:00Z","id":1,"version":1,"op":"U"}`,
+		`{"received":"2026-12-01T10:31:00Z","id":2,"version":1,"op":"U"}`)
+	out := runCLI(t, "validate", dir)
+	want := "(a deleted key is forgotten after INTERVAL '7' DAY of event time, on the watermark of changes.received)"
+	if !strings.Contains(out, want) {
+		t.Errorf("validate output lacks %q:\n%s", want, out)
+	}
+	runCLI(t, "run", dir, "--once")
+	if got := rowCount(t, dir, "users"); got != 2 {
+		t.Errorf("users has %d rows, want 2", got)
+	}
+}

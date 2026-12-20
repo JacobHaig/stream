@@ -494,11 +494,29 @@ node before its table node. It drops late rows, moves the watermark only at
 the end of an epoch (so the pieces of a large file are judged alike), and
 saves the watermark as its state. The planner carries the watermark as a
 floor on columns (`plan/watermark.go`): every change that can still reach
-the column is at or above it. An aggregate, `DISTINCT` or inner join whose
-key or condition reads a floored column gets a test (`ExpireWith`) and, at
+the column is at or above it. An aggregate, `DISTINCT` or join whose key or
+`ON` condition reads a floored column gets a test (`ExpireWith`) and, at
 the end of each epoch, drops the entries the floor has passed, with no
 output (`internal/dataflow/expiry.go`). The drop is written in the node's
-next delta like any other change of its state.
+next delta like any other change of its state. An outer, semi or anti join
+works out whether a row is matched from the rows the other side holds, so
+it keeps a row that a kept row of the other side matches until that row
+goes too. A join whose state is on disk looks for rows to drop every 16
+epochs, as a look reads every run of its spines.
+
+A table may give the state no watermark bounds a time to live, the table
+property `pipelines.state.ttl` (`plan/ttl.go`, `internal/dataflow/ttl.go`):
+a `DISTINCT` without a watermarked column and the tombstones of an AUTO CDC
+table (SCD type 1). Its clock is event time, the least watermark of the
+table and the tables it reads. Each entry keeps the clock of the last epoch
+that touched it, saved in the state (binary state version 3). AUTO CDC marks
+an expired tombstone's place as gone and compacts a shard once a quarter of
+its places are gone, since its key table never takes a key out.
+
+With `pipelines.watermark.late = 'quarantine'` the watermark node passes
+late rows on, still counted, and the table node holds them back under the
+rule `watermark` before its expectations run, judged against the
+watermark the epoch began with (`Watermark.Late`).
 
 The built-in SUM and AVG aggregates carry a version marker before
 the saved accumulator. Other aggregates keep their existing formats.

@@ -71,8 +71,8 @@ column from one side of a join without a time condition.
 | Aggregate | A group whose key holds a watermarked value below the bound is closed: its state is dropped. Its last row stays in the table. | The open groups |
 | Inner join | A row of one side is dropped once no future row of the other side can match it, from an equality on time keys or a range condition (`a.t >= b.t - INTERVAL`, `BETWEEN`). | The rows inside the time bound |
 | `DISTINCT` | A row whose watermarked column is below the bound is dropped: an equal row cannot come again. | The distinct rows inside the bound |
-| Outer, semi and anti joins | Unchanged (see "Not in this change"). | Every row |
-| AUTO CDC | Unchanged. Its state is one row per key, which is the table itself. | The current row of each key |
+| Outer, semi and anti joins | As an inner join, from the `ON` condition only (part 2). A row that a kept row of the other side matches stays until that row goes. | The rows inside the time bound |
+| AUTO CDC | Unchanged. Its state is one row per key, which is the table itself. A time to live forgets deleted keys (part 2). | The current row of each key |
 
 Dropping state never emits a change: the closed group's row, or the joined
 pair, stays in the table. Because a late row never passes the watermark
@@ -114,16 +114,33 @@ the bound, and a checkpoint and restart that keeps the watermark.
 
 ## Not in this change
 
-- **TTL** for state that has no time key: a `DISTINCT` over rows without the
-  watermark column, an aggregate grouped by a key that is not time, and
-  AUTO CDC tombstones. Proposed as the table property `pipelines.state.ttl`
-  measured in event time against the watermark (see the ADR). It changes
-  results on purpose, so it needs the owner's word first.
-- Watermarks on outer, semi and anti joins. Dropping a row there changes
-  which rows count as unmatched, so it needs its own design.
-- Late rows routed to the table's quarantine table instead of dropped.
+Done in part 2 (branch `feat/state-ttl`), except where it says otherwise:
+
+- **Done: TTL** for state that has no time key, the table property
+  `pipelines.state.ttl` measured in event time against the watermark of
+  the table and the tables it reads. It covers a `DISTINCT` over rows
+  without the watermark column and AUTO CDC tombstones (SCD type 1). Each
+  entry keeps the watermark of the last epoch that touched it, saved with
+  the state, so a restart drops the same entries. **Not done:** an
+  aggregate grouped by a key that is not time. Dropping a group's state
+  would emit its row a second time when the group comes again, which
+  breaks the view, not just its duplicates. An SCD type 2 table refuses
+  the property: its state is the history the table holds.
+- **Done: watermarks on outer, semi and anti joins**, from the `ON`
+  condition. The join keeps emitting unmatched rows at once and taking
+  them back when a match comes, so its output always equals a full
+  recompute; the watermark only says when a row is final. A row whose
+  matched status another kept row depends on stays until that row goes.
+  Brute-force tests compare every join kind with a full recompute.
+- **Done: late rows to the quarantine table**, with the table property
+  `pipelines.watermark.late = 'quarantine'`, under the rule `watermark`.
+- **Done: joins whose state is on disk** drop rows too, every 16 epochs,
+  because a look reads every run.
 - A watermark from a table of another pipeline: the watermark lives in the
-  graph of the pipeline that declares it.
-- Joins whose state is on disk (`engine.StateOnDisk`) keep all rows; only
-  the in-memory index drops them.
-- A YAML default. There is nothing pipeline-wide to say until TTL exists.
+  graph of the pipeline that declares it. Not done.
+- **Not done: a YAML default for watermarks.** ADR-0029 puts the watermark
+  in SQL, on the streaming table, where the data enters and where its
+  column is named; a pipeline-wide default in `stream.yaml` has no column
+  to name and would be the per-reader or string form the ADR rejected. A
+  pipeline-wide default for `pipelines.state.ttl` is possible later, if
+  the owner wants one.
