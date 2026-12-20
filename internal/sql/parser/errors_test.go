@@ -77,6 +77,10 @@ func TestErrors(t *testing.T) {
 		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) KEYS (x) SEQUENCE BY seq", "1:51: duplicate KEYS clause", ""},
 		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq STORED AS SCD TYPE 3", "1:86: expected 1 or 2, found number 3", ""},
 		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq TRACK HISTORY ON (a)", "1:84: TRACK HISTORY ON needs STORED AS SCD TYPE 2", ""},
+		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq ON UPDATE x = 1", `1:77: expected SET, found "x"`, ""},
+		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq ON UPDATE SET target.x = 1", `1:87: expected "=", found "."`, "name the column alone on the left of =; use target.c and source.c on the right"},
+		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq ON UPDATE SET x = 1,", "1:87: expected column name, found end of input", ""},
+		{"CREATE FLOW f AS AUTO CDC INTO t FROM s KEYS (id) SEQUENCE BY seq ON UPDATE SET x = 1 ON UPDATE SET y = 2", "1:87: duplicate ON UPDATE SET clause", ""},
 
 		// Queries.
 		{"SELECT", "1:7: expected an expression, found end of input", ""},

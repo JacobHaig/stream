@@ -352,7 +352,37 @@ type CDC struct {
 	// Except are event columns not stored (COLUMNS * EXCEPT (...)). Without
 	// Columns, the stored columns follow new event columns (live star).
 	Except []string
+	// OnUpdate are the merge rules (ON UPDATE SET, ADR-0037): the value a
+	// stored column takes when an event updates a key that has a row. A
+	// stored column with no rule takes the event's value.
+	OnUpdate []MergeRule
+	// IgnoreNullUpdates (IGNORE NULL UPDATES) gives each stored column
+	// that is not a key and has no rule the rule
+	// COALESCE(source.c, target.c): an event with NULL in it keeps the
+	// value the row has.
+	IgnoreNullUpdates bool
 }
+
+// MergeRule is one merge rule of an AUTO CDC table: Column takes Value
+// when an event updates a key that has a row. Value reads the row before
+// the event as MergeTarget.c (a stored column) and the event as
+// MergeSource.c (any event column). The rules run in the order of the
+// events' sequence values, so the table does not depend on the order in
+// which the events arrive.
+type MergeRule struct {
+	Column string
+	Value  Expr
+	Pos    Pos // where Column is written (zero when unknown)
+}
+
+// The names a merge rule reads the two rows by.
+const (
+	MergeTarget = "target" // the row before the event
+	MergeSource = "source" // the event
+)
+
+// String returns the rule as SQL: "col = expr".
+func (rule MergeRule) String() string { return quoteIdent(rule.Column) + " = " + str(rule.Value) }
 
 // SCD2 tables add these columns after the stored event columns.
 const (

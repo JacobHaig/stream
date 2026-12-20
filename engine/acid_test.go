@@ -130,6 +130,21 @@ func cdcPipeline(lake *lake) *dyn.Pipeline {
 	return pipeline
 }
 
+// cdcMergePipeline is cdcPipeline with merge rules (ADR-0037) on both SCD
+// types: a user keeps the city of the first event, visits add up, and a
+// NULL name keeps the name the user had. The rules fold the events in
+// sequence order, so a late event refolds the rows after it.
+func cdcMergePipeline(lake *lake) *dyn.Pipeline {
+	pipeline := dyn.NewPipeline("cdc_merge", dyn.Storage(lake.storage))
+	events := pipeline.ReadFiles("user_files", lake.landing, dyn.JSON)
+	rules := []dyn.TableOption{dyn.Keys("id"), dyn.SequenceBy("seq"), dyn.IgnoreNullUpdates(),
+		dyn.OnUpdate("city", "target.city"), dyn.OnUpdate("visits", "target.visits + source.visits")}
+	pipeline.AutoCDC("users", events, rules...)
+	pipeline.AutoCDC("user_history", events, append(rules, dyn.SCD2())...)
+	pipeline.MaterializedView("per_city", pipeline.ReadTable("users").GroupBy("city").Agg(dyn.Count().As("n")))
+	return pipeline
+}
+
 var medallionDays = [][]string{
 	{`{"id":1,"user":"a","amount":10}`, `{"id":2,"user":"b","amount":3}`, `{"id":3,"user":"a","amount":4}`},
 	{`{"id":4,"user":"a","amount":5}`, `{"id":5,"user":"c","amount":8}`},
@@ -175,6 +190,19 @@ func acidCases() []acidCase {
 			{`{"id":1,"name":"ann","city":"oslo","seq":1}`, `{"id":2,"name":"bo","city":"rome","seq":1}`},
 			{`{"id":1,"name":"ann2","city":"rome","seq":2}`, `{"id":3,"name":"cy","city":"oslo","seq":1}`},
 			{`{"id":2,"name":"bo2","city":"oslo","seq":2}`, `{"id":4,"name":"di","city":"rome","seq":1}`},
+		},
+	}, {
+		// The recorded epoch has a late event (seq 1 after seq 2) that
+		// becomes the first event of user 1's row, so the rules fold the
+		// row again; a crash anywhere must leave the same rows.
+		name:   "auto_cdc_merge_rules",
+		def:    func(lake *lake, _ int) *dyn.Pipeline { return cdcMergePipeline(lake) },
+		tables: []string{"users", "user_history", "per_city"},
+		days: [][]string{
+			{`{"id":1,"name":"ann","city":"oslo","visits":1,"seq":2}`, `{"id":2,"name":"bo","city":"rome","visits":1,"seq":1}`},
+			{`{"id":1,"name":null,"city":"rome","visits":2,"seq":3}`, `{"id":1,"name":"ann0","city":"bergen","visits":5,"seq":1}`,
+				`{"id":3,"name":"cy","city":"oslo","visits":1,"seq":1}`},
+			{`{"id":2,"name":"bo2","city":"oslo","visits":1,"seq":2}`, `{"id":4,"name":"di","city":"rome","visits":1,"seq":1}`},
 		},
 	}, {
 		// Every table is managed, so the recorded epoch also holds the

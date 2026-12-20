@@ -77,6 +77,13 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 			}
 		}
 	}
+	rules, err := bindMergeRules(d, q.rel, pos)
+	if err != nil {
+		return nil, err
+	}
+	if rules != nil && ttl != nil {
+		return nil, bindErr("%s is not supported with merge rules (ON UPDATE SET, IGNORE NULL UPDATES) yet", StateTTLProperty)
+	}
 	cols := make([]relCol, len(pos))
 	identity := len(pos) == wIn
 	for i, p := range pos {
@@ -113,7 +120,11 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 	// which event wins for a key and whether it is a delete, and only the
 	// ones that are also stored columns are in the row.
 	o.provenance = make([]colFrom, 0, len(cols))
-	for _, column := range pos {
+	for index, column := range pos {
+		if rules != nil && rules.from[index].deps != nil {
+			o.provenance = append(o.provenance, rules.from[index])
+			continue
+		}
 		o.provenance = append(o.provenance, identityFrom(0, column))
 	}
 	if history {
@@ -171,8 +182,13 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 				}
 				return row.Concat(project(r), nStored, row.Make(seqValue(seqKind, from), end))
 			}
-			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD2Stage(key, seq, isDelete, version))
-			n.SetGates(*gates)
+			stage := dataflow.SCD2Stage(key, seq, isDelete, version)
+			if rules != nil {
+				stage = dataflow.SCD2MergeStage(key, seq, isDelete, rules.merge, version)
+			}
+			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, stage)
+		} else if rules != nil {
+			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD1MergeStage(key, seq, isDelete, rules.merge, project))
 		} else {
 			st := dataflow.SCD1Stage(key, seq, isDelete, ttl.tombstones(g))
 			if !identity || !live {
@@ -220,6 +236,9 @@ func definitionCDC(d *CDC) string {
 	}
 	if len(d.Except) > 0 {
 		s += " COLUMNS * EXCEPT (" + identList(d.Except) + ")"
+	}
+	if text := mergeText(d); text != "" {
+		s += " " + text
 	}
 	return s
 }

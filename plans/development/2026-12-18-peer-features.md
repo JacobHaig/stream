@@ -91,7 +91,7 @@ These map onto the [settings roadmap](2026-12-18-pipeline-settings-roadmap.md).
 | 12 | **`stream render`**: print the exact SQL after `{{name}}` expansion, including the full-refresh form. | Bruin | Parameters: users can see what will run |
 | 13 | **Protect history from full refresh**: an AUTO CDC type 2 table can refuse a full refresh unless forced, because a rebuild loses history the source no longer has. | Bruin | Safety of full refresh and of one-off runs |
 | 14 | **Blocking versus non-blocking checks**, retries per check, and a checks-only re-run that does not recompute. | Bruin | Expectations UX |
-| 15 | **Merge rules per column** in AUTO CDC: overwrite on update, or a custom expression such as `GREATEST(target.x, source.x)`. | Bruin, Fluss | AUTO CDC beyond type 1 and 2 |
+| 15 | **Merge rules per column** in AUTO CDC: overwrite on update, or a custom expression such as `GREATEST(target.x, source.x)`. **Done** (PR #36, ADR-0037): `ON UPDATE SET`, and `IGNORE NULL UPDATES`. | Bruin, Fluss | AUTO CDC beyond type 1 and 2 |
 | 16 | **Rule ids that fail on typos**: running a check id that does not exist is an error. | datacontract-cli | Same lesson as review finding S6 |
 
 ### Tier 4: quality library and operations

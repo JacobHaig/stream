@@ -819,10 +819,10 @@ func (p *parser) parseCreateFlow(create token.Token) *ast.CreateFlow {
 
 var cdcClauseWords = map[string]bool{
 	"KEYS": true, "IGNORE": true, "APPLY": true, "SEQUENCE": true,
-	"COLUMNS": true, "STORED": true, "TRACK": true,
+	"COLUMNS": true, "STORED": true, "TRACK": true, "ON": true,
 }
 
-var cdcCandidates = []string{"KEYS", "IGNORE", "APPLY", "SEQUENCE", "COLUMNS", "STORED", "TRACK"}
+var cdcCandidates = []string{"KEYS", "IGNORE", "APPLY", "SEQUENCE", "COLUMNS", "ON", "STORED", "TRACK"}
 
 func (p *parser) parseAutoCDC(start token.Token) *ast.AutoCDC {
 	c := &ast.AutoCDC{Auto: start.Pos, SCDType: 1}
@@ -892,6 +892,11 @@ func (p *parser) parseAutoCDC(start token.Token) *ast.AutoCDC {
 			}
 			p.next()
 			c.SCDType = int(n.Text[0] - '0')
+		case t.Is("ON"):
+			once(t, "ON UPDATE SET")
+			p.next()
+			p.expectKw("UPDATE", "SET")
+			c.OnUpdate = p.parseMergeRules()
 		case t.Is("TRACK"):
 			once(t, "TRACK HISTORY ON")
 			p.next()
@@ -911,6 +916,24 @@ func (p *parser) parseAutoCDC(start token.Token) *ast.AutoCDC {
 				p.failPos(c.TrackHistory.SelPos, "TRACK HISTORY ON needs STORED AS SCD TYPE 2", "")
 			}
 			return c
+		}
+	}
+}
+
+// parseMergeRules parses the list after ON UPDATE SET: "col = expr, ...".
+func (parser *parser) parseMergeRules() []*ast.MergeRule {
+	var rules []*ast.MergeRule
+	for {
+		rule := &ast.MergeRule{Column: parser.parseIdent("column name")}
+		if parser.isPunct(".") {
+			parser.failAt(parser.tok(), "expected \"=\", found \".\"",
+				"name the column alone on the left of =; use target.c and source.c on the right")
+		}
+		parser.expectPunct("=")
+		rule.Value = parser.parseExpr()
+		rules = append(rules, rule)
+		if !parser.acceptPunct(",") {
+			return rules
 		}
 	}
 }

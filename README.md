@@ -299,6 +299,59 @@ every rule before any data is read and prints them in the Explain tree.
 See [examples/table-quality-gates](examples/table-quality-gates/) and
 [examples/table-expectations](examples/table-expectations/).
 
+## Merge rules per column in AUTO CDC
+
+By default an update event replaces the whole row of its key. `ON UPDATE
+SET` gives a column another rule: an expression over `target.c`, the row
+before the event, and `source.c`, any column of the event.
+
+```sql
+CREATE OR REFRESH STREAMING TABLE players;
+
+CREATE FLOW players_cdc AS AUTO CDC INTO players
+FROM STREAM read_files('landing/', format => 'json')
+KEYS (id)
+APPLY AS DELETE WHEN op = 'delete'
+SEQUENCE BY seq
+COLUMNS * EXCEPT (op, score)
+ON UPDATE SET
+  joined = target.joined,                         -- keep the first value
+  best = GREATEST(target.best, source.score),     -- a high-water mark
+  email = COALESCE(source.email, target.email);   -- ignore NULL
+```
+
+A column with no rule takes `source.c`, as before. `IGNORE NULL UPDATES`
+gives every column with no rule the rule `COALESCE(source.c, target.c)`.
+In Go, use `stream.OnUpdate("best", "GREATEST(target.best, source.score)")`
+and `stream.IgnoreNullUpdates()`.
+
+What a rule means:
+
+- the first event of a key, and the first event after a delete, is
+  stored as it is; no rule runs on it;
+- each later event that is not a delete sets each column to its rule's
+  value; a delete ends the row;
+- the events are taken in the order of `SEQUENCE BY`, not in the order
+  they arrive. A late event is put at its place, and the rows after it
+  are computed again. So a run, a replay after a crash and a full refresh
+  give the same table;
+- with `STORED AS SCD TYPE 2`, each version holds the row after its
+  event.
+
+`stream validate` refuses a rule for a column that is not stored or is a
+key, a column with two rules, a column that does not say `target.` or
+`source.`, a function such as `current_timestamp()`, and a rule whose type
+is not the column's type (add a `CAST`). It shows the rules in the plan,
+and `stream render` shows them in the SQL.
+
+The cost: to put a late event at its place, a table with rules keeps the
+events of each key (for SCD type 1, from its last delete on), not only
+its row. `stream validate` reports this state as growing with every input
+row. A change of the rules is a change of the table's definition, so the
+table is computed again. `pipelines.state.ttl` is not supported with rules
+yet. See [ADR-0037](plans/architecture/2026/2026-12.md#adr-0037--give-auto-cdc-per-column-merge-rules-with-on-update-set-applied-in-sequence-order)
+and [examples/cdc-merge-rules](examples/cdc-merge-rules/).
+
 ## Read and maintain tables
 
 `stream.ReadSnapshot` still returns a snapshot whose `Rows` field maps

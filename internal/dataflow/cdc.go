@@ -150,7 +150,7 @@ func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 		if place >= 0 {
 			old = s.state.at(place).value
 		}
-		fresh := s.newEvents(old, events[k])
+		fresh := newEvents(old, events[k], s.seq, s.isDelete)
 		if len(fresh) == 0 {
 			continue
 		}
@@ -168,11 +168,12 @@ func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 }
 
 // newEvents returns the events of evs whose sequence is not in old, sorted
-// by sequence, without duplicate sequences.
-func (s *scd2[T, K, O]) newEvents(old []scd2Event[T], evs []T) []scd2Event[T] {
+// by sequence, without duplicate sequences: of the events with equal
+// sequences, the first to arrive counts.
+func newEvents[T any](old []scd2Event[T], evs []T, seq func(T) int64, isDelete func(T) bool) []scd2Event[T] {
 	fresh := make([]scd2Event[T], 0, len(evs))
 	for _, e := range evs {
-		fresh = append(fresh, scd2Event[T]{Seq: s.seq(e), Row: e, Delete: s.isDelete != nil && s.isDelete(e)})
+		fresh = append(fresh, scd2Event[T]{Seq: seq(e), Row: e, Delete: isDelete != nil && isDelete(e)})
 	}
 	slices.SortStableFunc(fresh, func(a, b scd2Event[T]) int { return cmp.Compare(a.Seq, b.Seq) })
 	n := 0

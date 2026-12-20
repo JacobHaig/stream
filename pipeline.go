@@ -352,8 +352,8 @@ func (p *Pipeline) FromSource(src plan.Source) *DataFrame {
 // Tables
 
 // TableOption configures a table: Expect, Gate, Comment, Property,
-// Location, and for AutoCDC Keys, SequenceBy, DeleteWhen, Except, Columns
-// and SCD2.
+// Location, and for AutoCDC Keys, SequenceBy, DeleteWhen, Except, Columns,
+// OnUpdate, IgnoreNullUpdates and SCD2.
 type TableOption func(*tableConfig)
 
 type tableConfig struct {
@@ -523,6 +523,38 @@ func Except(cols ...string) TableOption {
 // Columns stores only these event columns in an AutoCDC table.
 func Columns(cols ...string) TableOption {
 	return func(c *tableConfig) { c.cdcOpt("Columns"); c.cdc.Columns = append(c.cdc.Columns, cols...) }
+}
+
+// OnUpdate gives a stored column of an AutoCDC table a merge rule (SQL ON
+// UPDATE SET): the value it takes when an event updates a key that has a
+// row. value is an Expr or SQL text that reads the row before the event
+// as target.c and the event as source.c:
+//
+//	stream.OnUpdate("joined", "target.joined")                   // keep
+//	stream.OnUpdate("best", "GREATEST(target.best, source.score)")
+//	stream.OnUpdate("email", "COALESCE(source.email, target.email)")
+//
+// The first event of a key's row is stored as it is. The rules run in
+// the order of the events' sequence values, so a late event gives the
+// same table as one in order. See ADR-0037.
+func OnUpdate(column string, value any) TableOption {
+	return func(config *tableConfig) {
+		config.cdcOpt("OnUpdate")
+		rule, err := config.p.condition("OnUpdate("+column+")", value)
+		config.errs = append(config.errs, err)
+		config.cdc.OnUpdate = append(config.cdc.OnUpdate, plan.MergeRule{Column: column, Value: rule})
+	}
+}
+
+// IgnoreNullUpdates keeps the value a column has when an update event
+// has NULL in it (SQL IGNORE NULL UPDATES): the rule
+// COALESCE(source.c, target.c) on each stored column that is not a key and
+// has no OnUpdate rule.
+func IgnoreNullUpdates() TableOption {
+	return func(config *tableConfig) {
+		config.cdcOpt("IgnoreNullUpdates")
+		config.cdc.IgnoreNullUpdates = true
+	}
 }
 
 // SCD2 keeps the history of every key in an AutoCDC table (SCD type 2),
