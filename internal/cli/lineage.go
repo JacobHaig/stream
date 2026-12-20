@@ -257,6 +257,10 @@ func walkQuerySources(node plan.Node, visit func(plan.Source)) {
 		walkQuerySources(node.Input, visit)
 	case *plan.Distinct:
 		walkQuerySources(node.Input, visit)
+	case plan.RowNumber:
+		walkQuerySources(node.Input, visit)
+	case *plan.RowNumber:
+		walkQuerySources(node.Input, visit)
 	case plan.Join:
 		walkQuerySources(node.Left, visit)
 		walkQuerySources(node.Right, visit)

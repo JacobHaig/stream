@@ -143,11 +143,20 @@ func volatileKey(query plan.Node) plan.Expr {
 		return volatileKey(*node)
 	case *plan.Distinct:
 		return volatileKey(*node)
+	case *plan.RowNumber:
+		return volatileKey(*node)
 	case plan.Filter:
 		return volatileKey(node.Input)
 	case plan.Project:
 		return volatileKey(node.Input)
 	case plan.Distinct:
+		return volatileKey(node.Input)
+	case plan.RowNumber:
+		for _, partition := range node.Partition {
+			if volatile(partition) {
+				return partition
+			}
+		}
 		return volatileKey(node.Input)
 	case plan.Aggregate:
 		for _, key := range node.Keys {

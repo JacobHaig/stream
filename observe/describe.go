@@ -436,6 +436,8 @@ func walk(n plan.Node, f func(plan.Node)) {
 		n = *v
 	case *plan.Distinct:
 		n = *v
+	case *plan.RowNumber:
+		n = *v
 	}
 	if n == nil {
 		return
@@ -449,6 +451,8 @@ func walk(n plan.Node, f func(plan.Node)) {
 	case plan.Aggregate:
 		walk(v.Input, f)
 	case plan.Distinct:
+		walk(v.Input, f)
+	case plan.RowNumber:
 		walk(v.Input, f)
 	case plan.Join:
 		walk(v.Left, f)

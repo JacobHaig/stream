@@ -163,8 +163,71 @@ func (env *refEnv) eval(n Node) refRel {
 			}
 		}
 		return refRel{r: in.r, rows: out}
+	case RowNumber:
+		return env.rowNumber(n)
 	}
 	panic(fmt.Sprintf("ref: %T", n))
+}
+
+// rowNumber keeps, for each partition, the present row that sorts first:
+// by the order keys, then by its values column by column, then by its
+// encoding.
+func (env *refEnv) rowNumber(n RowNumber) refRel {
+	in := env.eval(n.Input)
+	partition := make([]bexpr, len(n.Partition))
+	for i, x := range n.Partition {
+		partition[i] = must(bindExpr(x, in.r))
+	}
+	order := make([]bexpr, len(n.Order))
+	for i, key := range n.Order {
+		order[i] = must(bindExpr(key.Expr, in.r))
+	}
+	before := func(a, b row.Row) bool {
+		for i, key := range n.Order {
+			x, y := order[i].eval(a), order[i].eval(b)
+			switch {
+			case x.IsNull() && y.IsNull():
+				continue
+			case x.IsNull():
+				return !key.NullsLast
+			case y.IsNull():
+				return key.NullsLast
+			}
+			c := row.Compare(x, y)
+			if key.Desc {
+				c = -c
+			}
+			if c != 0 {
+				return c < 0
+			}
+		}
+		for i := range a.Len() {
+			if c := row.Compare(a.Get(i), b.Get(i)); c != 0 {
+				return c < 0
+			}
+		}
+		return a.Encoding() < b.Encoding()
+	}
+	first := map[row.Row]row.Row{}
+	for x, w := range in.rows {
+		if w <= 0 {
+			continue
+		}
+		vals := make([]row.Value, len(partition))
+		for i, p := range partition {
+			vals[i] = p.eval(x)
+		}
+		key := row.Make(vals...)
+		if kept, ok := first[key]; !ok || before(x, kept) {
+			first[key] = x
+		}
+	}
+	out := bag{}
+	for _, x := range first {
+		out[row.Concat(x, in.r.width(), row.Make(row.Int(1)))] = 1
+	}
+	cols := append(slices.Clone(in.r.cols), relCol{name: n.Name, kind: row.KindInt})
+	return refRel{r: rel{cols: cols}, rows: out}
 }
 
 func (env *refEnv) unionByName(n Union) refRel {
@@ -801,6 +864,18 @@ func refQueries() map[string]Node {
 			Project{Input: b, Items: []Item{{Expr: C("w")}}},
 		}},
 		"distinct": Distinct{Input: Project{Input: a, Items: []Item{{Expr: C("k")}, {Expr: C("s")}}}},
+		// row_number() = 1: by a column, an expression, ties on every
+		// column, NULL first and last, and no partition at all.
+		"row_number": RowNumber{Input: a, Partition: []Expr{C("k")}, Name: "rn", Limit: 1,
+			Order: []SortKey{{Expr: C("v"), Desc: true, NullsLast: true}}},
+		"row_number_expr": RowNumber{Input: a, Partition: []Expr{Fn("lower", C("s")), IsNull(C("v"))}, Name: "n", Limit: 1,
+			Order: []SortKey{{Expr: Add(C("v"), C("k"))}, {Expr: C("f"), Desc: true}}},
+		"row_number_nulls": RowNumber{Input: b, Partition: []Expr{C("s")}, Name: "rn", Limit: 1,
+			Order: []SortKey{{Expr: C("w"), NullsLast: true}}},
+		"row_number_whole": RowNumber{Input: Project{Input: a, Items: []Item{{Expr: C("k")}, {Expr: C("s")}}}, Name: "rn", Limit: 1,
+			Order: []SortKey{{Expr: C("s"), Desc: true}}},
+		"row_number_join": RowNumber{Input: Join{Left: aa, Right: bb, Kind: InnerJoin, On: on}, Partition: []Expr{C("x.k")},
+			Name: "rn", Limit: 1, Order: []SortKey{{Expr: C("y.w"), Desc: true, NullsLast: true}}},
 		"having": Filter{Input: Aggregate{Input: b, Keys: []Item{{Expr: C("s")}}, Aggs: []Agg{{Func: AggCount, Name: "n"}}},
 			Cond: Gt(C("n"), V(1))},
 	}

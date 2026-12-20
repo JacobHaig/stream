@@ -60,6 +60,8 @@ func init() {
 		"substring":         {2, 3, bindSubstring, false},
 		"to_date":           {1, 2, bindToTemporal(row.KindDate), false},
 		"to_timestamp":      {1, 2, bindToTemporal(row.KindTimestamp), false},
+		"window_start":      {2, 3, bindWindowBound(false), false},
+		"window_end":        {2, 3, bindWindowBound(true), false},
 	}
 }
 

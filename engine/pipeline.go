@@ -229,6 +229,8 @@ func walkSources(n plan.Node, f func(plan.Source)) {
 		walkSources(n.Input, f)
 	case plan.Distinct:
 		walkSources(n.Input, f)
+	case plan.RowNumber:
+		walkSources(n.Input, f)
 	case plan.Join:
 		walkSources(n.Left, f)
 		walkSources(n.Right, f)
