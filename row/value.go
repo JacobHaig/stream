@@ -32,15 +32,18 @@ const (
 	KindBool      Kind = 1
 	KindInt       Kind = 2 // int64
 	KindFloat     Kind = 3 // float64
-	KindString    Kind = 4 // UTF-8 text; v1 also stores nested JSON here
+	KindString    Kind = 4 // UTF-8 text
 	KindBytes     Kind = 5
 	KindTimestamp Kind = 6 // microseconds since the Unix epoch, UTC
 	KindDate      Kind = 7 // days since the Unix epoch
-	KindDecimal   Kind = 8 // an exact number: a 128-bit integer and a scale (see Decimal)
-	numKinds           = 9
+	KindDecimal   Kind = 8  // an exact number: a 128-bit integer and a scale (see Decimal)
+	KindArray     Kind = 9  // a list of values (see Array)
+	KindStruct    Kind = 10 // named fields (see Struct)
+	KindMap       Kind = 11 // entries sorted by key (see Map)
+	numKinds           = 12
 )
 
-var kindNames = [numKinds]string{"null", "bool", "int", "float", "string", "bytes", "timestamp", "date", "decimal"}
+var kindNames = [numKinds]string{"null", "bool", "int", "float", "string", "bytes", "timestamp", "date", "decimal", "array", "struct", "map"}
 
 // String returns the lower-case kind name, such as "int".
 func (k Kind) String() string {
@@ -56,7 +59,8 @@ func (k Kind) Valid() bool { return k < numKinds }
 // ParseKind parses a kind name. Besides the names that Kind.String returns,
 // it accepts common SQL names, case-insensitively: boolean, bigint, long,
 // integer, double, real, varchar, text, binary, numeric, void. A decimal's
-// precision and scale are not part of its kind (see Column).
+// precision and scale are not part of its kind, nor are the parts of a
+// nested kind (see Column).
 func ParseKind(s string) (Kind, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "null", "void":
@@ -77,6 +81,12 @@ func ParseKind(s string) (Kind, error) {
 		return KindDate, nil
 	case "decimal", "numeric":
 		return KindDecimal, nil
+	case "array":
+		return KindArray, nil
+	case "struct":
+		return KindStruct, nil
+	case "map":
+		return KindMap, nil
 	}
 	return 0, fmt.Errorf("row: unknown kind %q", s)
 }
@@ -110,7 +120,7 @@ func (k *Kind) UnmarshalText(b []byte) error {
 // == when their number and their scale are: 1.50 and 1.5 are not, which
 // does not arise within one column, whose values all have its scale.
 type Value struct {
-	s     string // String and Bytes payload; a Decimal's number when an int64 cannot hold it; empty otherwise
+	s     string // String and Bytes payload; a Decimal's number when an int64 cannot hold it; a nested value's payload; empty otherwise
 	n     uint64 // Bool (0/1), Int, Timestamp, Date (int64 bits), Float (canonical bits), Decimal (low 64 bits)
 	kind  Kind
 	scale uint8 // Decimal only
@@ -251,7 +261,7 @@ func (v Value) Hash(seed maphash.Seed) uint64 { return maphash.Comparable(seed, 
 // and Timestamp compare as instants.
 var rank = [16]uint8{
 	KindNull: 0, KindBool: 1, KindInt: 2, KindFloat: 2, KindDecimal: 2, KindString: 3,
-	KindBytes: 4, KindDate: 5, KindTimestamp: 5,
+	KindBytes: 4, KindDate: 5, KindTimestamp: 5, KindArray: 6, KindStruct: 7, KindMap: 8,
 }
 
 // Compare orders values the way SQL does, with NULLS FIRST. It returns -1, 0
@@ -263,8 +273,10 @@ var rank = [16]uint8{
 //     number and equals NaN.
 //   - Date and Timestamp compare as instants (a date is its midnight UTC).
 //   - Bool: false < true. String and Bytes: byte-wise.
+//   - Arrays compare element by element and then by length, structs field
+//     by field, and maps entry by entry (key, then value) and then by count.
 //   - Values of unrelated kinds sort by kind: Bool, numbers, String, Bytes,
-//     dates and times.
+//     dates and times, arrays, structs, maps.
 func Compare(a, b Value) int {
 	if a.kind == b.kind {
 		switch a.kind {
@@ -278,6 +290,8 @@ func Compare(a, b Value) int {
 			return cmpF(math.Float64frombits(a.n), math.Float64frombits(b.n))
 		case KindDecimal:
 			return compareDecimals(a, b)
+		case KindArray, KindStruct, KindMap:
+			return compareNested(a, b)
 		default:
 			return strings.Compare(a.s, b.s)
 		}
@@ -373,8 +387,8 @@ func cmpDateTS(days, us int64) int {
 
 // String formats v for display: NULL, true, 42, 1.5, 1.0 (a float always
 // shows a decimal point or exponent), the text of a string as is, bytes as
-// 0x-prefixed hex, a timestamp as RFC 3339 with microseconds in UTC, and a
-// date as 2006-01-02.
+// 0x-prefixed hex, a timestamp as RFC 3339 with microseconds in UTC, a
+// date as 2006-01-02, and an array, struct or map as JSON (see AppendJSON).
 func (v Value) String() string { return string(v.AppendText(nil)) }
 
 // AppendText appends the display form of v (see String) to dst.
@@ -403,6 +417,8 @@ func (v Value) AppendText(dst []byte) []byte {
 		return v.Time().AppendFormat(dst, time.DateOnly)
 	case KindDecimal:
 		return decimal.Append(dst, v.unscaled(), int(v.scale))
+	case KindArray, KindStruct, KindMap:
+		return v.AppendJSON(dst)
 	}
 	return append(dst, "?"...)
 }
@@ -434,7 +450,8 @@ func appendFloat(dst []byte, f float64) []byte {
 // and "-Infinity". A decimal is a string of its exact digits, such as
 // "12.50": most JSON readers, JavaScript's among them, would read a number
 // as a float and lose digits. A String value is always written as a JSON
-// string, even when it holds nested JSON text.
+// string, even when it holds nested JSON text. An array is a JSON array, and
+// a struct or a map a JSON object, of the same forms of their parts.
 func (v Value) AppendJSON(dst []byte) []byte {
 	switch v.kind {
 	case KindNull:
@@ -461,6 +478,8 @@ func (v Value) AppendJSON(dst []byte) []byte {
 		dst = append(dst, '"')
 		dst = v.AppendText(dst)
 		return append(dst, '"')
+	case KindArray, KindStruct, KindMap:
+		return appendNestedJSON(dst, v)
 	}
 	return append(dst, "null"...)
 }
