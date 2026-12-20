@@ -131,6 +131,17 @@ type settingsResponse struct {
 	// RefreshPending is set when a saved change needs a full refresh that
 	// has not completed yet.
 	RefreshPending bool `json:"refresh_pending,omitempty"`
+	// Target is the target of stream.yaml the server runs; empty for none.
+	Target string `json:"target,omitempty"`
+	// SavedSettings is "allow", or "refuse" when only stream.yaml counts:
+	// then every save is refused (409), and Ignored holds a saved layer
+	// found under the checkpoints that does not apply.
+	SavedSettings string            `json:"saved_settings"`
+	Ignored       *config.Overrides `json:"ignored,omitempty"`
+	// Drift are the settings where the saved layer (or the ignored one)
+	// differs from stream.yaml for the target; GET .../settings/patch
+	// gives the stream.yaml keys that promote them.
+	Drift []config.Difference `json:"drift"`
 }
 
 // pendingView is a settings change that waits for the pipeline to be
@@ -306,6 +317,10 @@ func (srv *Server) settingsLocked(name string) (*settingsResponse, error) {
 	}
 	out.RefreshPending = srv.settings.refreshPending(name)
 	out.Pools = srv.poolViews()
+	out.Target, out.SavedSettings, out.Drift = srv.cfg.target, srv.savedPolicy(), []config.Difference{}
+	if ignored, found := srv.ignored[name]; found {
+		out.Ignored = &ignored
+	}
 	source, declared := srv.declared(name)
 	if declared == nil {
 		// A pipeline built in Go: its code fixes everything but when and
@@ -340,6 +355,9 @@ func (srv *Server) settingsLocked(name string) (*settingsResponse, error) {
 	}
 	out.File, out.Effective = viewOf(file), viewOf(effective)
 	out.Sources = sourcesOf(source, declared, saved)
+	if drift := srv.driftLocked(name); drift.Error == "" {
+		out.Drift = drift.Changed
+	}
 
 	referenced := srv.referencedParameters(declared)
 	names := slices.Collect(maps.Keys(effective.Parameters))
@@ -744,6 +762,14 @@ func (srv *Server) changeSettings(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	if _, found := srv.pipelineOr404(writer, name); !found {
+		return
+	}
+	if srv.refusesSaved() {
+		if meta.action != actionReset {
+			writeError(writer, http.StatusConflict, srv.refusedMessage())
+			return
+		}
+		srv.resetIgnored(writer, request, name, meta)
 		return
 	}
 	dryRun, fullRefresh := queryFlag(request, "dry_run"), queryFlag(request, "full_refresh")
@@ -1499,6 +1525,10 @@ func (srv *Server) startSettings(ctx context.Context) ([]settingsRecord, error) 
 	if err := failed[""]; err != nil {
 		return nil, err
 	}
+	if srv.refusesSaved() {
+		maps.Copy(srv.ignored, srv.settings.setAside(code))
+		failed = nil
+	}
 	for _, name := range code {
 		err := failed[name]
 		if err == nil {
@@ -1530,7 +1560,9 @@ func (srv *Server) startSettings(ctx context.Context) ([]settingsRecord, error) 
 			continue
 		}
 		records = append(records, record)
-		if _, skipped := srv.skipped[name]; !skipped {
+		// With saved settings refused, the history is left as it is: the
+		// saved layer the server found does not apply.
+		if _, skipped := srv.skipped[name]; !skipped && !srv.refusesSaved() {
 			done, err := srv.settings.reconcile(ctx, name, srv.settings.get(name), record)
 			if err != nil {
 				srv.cfg.log.Warn("server: settings history", "pipeline", name, "error", err)

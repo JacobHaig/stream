@@ -80,6 +80,9 @@ type Server struct {
 	settingsMu sync.Mutex
 	pending    map[string]*pendingChange
 	skipped    map[string]string
+	// ignored are saved layers found under the checkpoints that do not
+	// apply, because the target refuses saved settings.
+	ignored map[string]config.Overrides
 
 	// lineageWritten is the lineage snapshots this process has already
 	// put in the lake, keyed by pipeline, table and fingerprint, so a
@@ -135,6 +138,10 @@ type serverConfig struct {
 	// source is the config of the SQL pipelines whose settings the
 	// settings API can change (FromConfig); nil for other servers.
 	source *config.Config
+	// target is the target of stream.yaml the server runs; savedSettings
+	// is config.SavedSettingsRefuse when only the file counts.
+	target        string
+	savedSettings string
 	// settings are the saved settings, read by FromConfig; New makes an
 	// empty store for other servers.
 	settings *settingsStore
@@ -278,6 +285,18 @@ func SettingsWait(wait time.Duration) Option {
 	return func(cfg *serverConfig) { cfg.settingsWait = max(wait, 0) }
 }
 
+// Target names the target of stream.yaml the server runs (config's
+// Target), for the API and the dashboard, and says whether settings may
+// be saved over the file: config.SavedSettingsAllow (the default) or
+// config.SavedSettingsRefuse, which refuses every save and leaves saved
+// settings found at start unapplied.
+func Target(name, savedSettings string) Option {
+	return func(cfg *serverConfig) {
+		cfg.target = name
+		cfg.savedSettings = savedSettings
+	}
+}
+
 // SettingsHistory sets how many versions of each pipeline's saved
 // settings the settings history keeps (config's
 // history.settings_versions; default 100; 0 is the default). The oldest
@@ -325,7 +344,7 @@ func New(opts ...Option) *Server {
 		cfg.declaredTriggers[spec.p.Name()] = spec.t
 	}
 	s := &Server{cfg: cfg, tables: map[string]tableSample{}, settings: cfg.settings, pending: map[string]*pendingChange{},
-		skipped: map[string]string{}, watching: map[string]bool{}}
+		skipped: map[string]string{}, ignored: map[string]config.Overrides{}, watching: map[string]bool{}}
 	if err := config.CheckTokens(config.Server{Tokens: cfg.tokens}); err != nil {
 		s.addErrs = append(s.addErrs, fmt.Errorf("server: %w", err))
 	}
@@ -593,7 +612,8 @@ func (s *Server) info(r *http.Request) observe.ServerInfo {
 	ready, why := s.svc.Ready()
 	return observe.ServerInfo{Name: s.cfg.name, Version: s.cfg.version, Now: time.Now().UTC(), StartedAt: started.UTC(),
 		Address: addr, ReadOnly: s.readOnly(r), Auth: s.authEnabled(), Checkpoints: s.cfg.checkpoints,
-		GoVersion: runtime.Version(), Pipelines: len(s.svc.Names()), Ready: ready, NotReady: why}
+		GoVersion: runtime.Version(), Pipelines: len(s.svc.Names()), Ready: ready, NotReady: why,
+		Target: s.cfg.target, SavedSettings: s.savedPolicy()}
 }
 
 // loopback reports whether the server only listens on loopback: the

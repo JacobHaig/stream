@@ -41,6 +41,8 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/pipelines/{p}/settings/history", s.handleSettingsHistory)
 	api("GET /api/pipelines/{p}/settings/history/{version}", s.handleSettingsVersion)
 	api("GET /api/pipelines/{p}/settings/diff", s.handleSettingsDiff)
+	api("GET /api/pipelines/{p}/settings/patch", s.handleSettingsPatch)
+	api("GET /api/settings/drift", s.handleDrift)
 	mux.Handle("POST /api/pipelines/{p}/settings/rollback", s.guard(http.HandlerFunc(s.handleSettingsRollback), true))
 	mux.Handle("PUT /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsPut), true))
 	mux.Handle("DELETE /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsDelete), true))

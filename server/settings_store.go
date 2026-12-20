@@ -188,6 +188,24 @@ func (store *settingsStore) forget(name string) {
 	delete(store.saved, name)
 }
 
+// setAside drops the saved layers of the pipelines, which do not apply
+// because the target refuses saved settings, and returns the ones that
+// change something.
+func (store *settingsStore) setAside(names []string) map[string]config.Overrides {
+	out := map[string]config.Overrides{}
+	store.lock.Lock()
+	defer store.lock.Unlock()
+	for _, name := range names {
+		if saved, found := store.saved[name]; found {
+			if !saved.Overrides.IsZero() {
+				out[name] = saved.Overrides
+			}
+			delete(store.saved, name)
+		}
+	}
+	return out
+}
+
 // all returns the saved overrides of every pipeline that has any.
 func (store *settingsStore) all() map[string]config.Overrides {
 	out := map[string]config.Overrides{}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"maps"
 	"slices"
 	"strings"
 
@@ -61,6 +62,13 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, err
 	}
 	skipped := map[string]string{}
+	var ignored map[string]config.Overrides
+	if cfg.SavedSettings == config.SavedSettingsRefuse {
+		// Only the file counts: a saved layer is kept aside, and a file
+		// that cannot be read holds back nothing.
+		ignored = store.setAside(names)
+		failed = nil
+	}
 	for name, err := range failed {
 		skipped[name] = skipMessage(name, err)
 	}
@@ -116,6 +124,11 @@ func FromConfig(cfg *config.Config, opts ...Option) (*Server, error) {
 	srv := New(append(o, opts...)...)
 	srv.cfg.engineLimit = cfg.MemoryLimit
 	srv.skipped = skipped
+	maps.Copy(srv.ignored, ignored)
+	for _, name := range slices.Sorted(maps.Keys(ignored)) {
+		srv.cfg.log.Warn("server: saved settings do not apply: the target refuses saved settings (saved_settings: refuse); move them into stream.yaml or reset them",
+			"pipeline", name, "file", settingsKey(name))
+	}
 	for _, err := range srv.addErrs {
 		if _, matched := errors.AsType[*schedule.FreshnessError](err); matched {
 			return nil, err
@@ -243,6 +256,7 @@ func configOptions(cfg *config.Config, open storage.Opener) ([]Option, error) {
 		EngineOptions(engine.MemoryLimit(cfg.MemoryLimit)),
 		Logger(logger),
 		Secrets(vault),
+		Target(cfg.Target, cfg.SavedSettings),
 	}
 	for _, named := range cfg.Server.Tokens {
 		o = append(o, NamedToken(named.Name, string(named.Token)))

@@ -1024,6 +1024,11 @@ type ServerInfo struct {
 	// name paths and SQL, so /readyz itself does not show it).
 	Ready    bool   `json:"ready"`
 	NotReady string `json:"not_ready,omitempty"`
+	// Target is the target of stream.yaml the server runs; empty for
+	// none. SavedSettings is "refuse" when only stream.yaml counts, and
+	// "allow" otherwise.
+	Target        string `json:"target,omitempty"`
+	SavedSettings string `json:"saved_settings,omitempty"`
 }
 
 // ControlResult is the answer of a control POST.
