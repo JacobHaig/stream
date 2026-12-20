@@ -18,7 +18,7 @@ import (
 
 // editorStep is one step of a document the editor serves.
 type editorStep struct {
-	ID     string            `json:"id"`
+	StepID string            `json:"id"`
 	Kind   string            `json:"kind"`
 	Fields map[string]string `json:"fields"`
 }
