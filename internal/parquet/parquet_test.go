@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 )
 
 // Outside engines are what really decide whether this writer works, and
-// the prototype was checked against pyarrow, DuckDB and delta-rs (see
+// this writer was checked against pyarrow, DuckDB and delta-rs (see
 // plans/development/2026-12-10-table-format.md). These tests hold the
 // structure those readers depend on, so a change that breaks them is
 // caught without Python.
@@ -157,6 +158,19 @@ func TestNoColumns(t *testing.T) {
 	var buf bytes.Buffer
 	if _, err := Write(&buf, nil, sampleRows(2), None); err == nil {
 		t.Error("writing with no columns should fail")
+	}
+}
+
+// A kind the writer has no Parquet type for is refused before a byte is
+// written, never written as text.
+func TestAnUnknownKindIsRefused(t *testing.T) {
+	var buf bytes.Buffer
+	cols := append(sampleColumns(), Column{Name: "tags", Kind: row.KindArray})
+	if _, err := Write(&buf, cols, sampleRows(2), None); err == nil || !strings.Contains(err.Error(), `column "tags": cannot write kind array`) {
+		t.Fatalf("got %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("%d bytes written", buf.Len())
 	}
 }
 

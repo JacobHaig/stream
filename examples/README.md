@@ -60,6 +60,7 @@ and contracts can declare column types in SQL.
 | [`table-schema-evolution`](table-schema-evolution/) | A new column arrives: `SELECT *` gains it, named columns do not, old rows read NULL | `go run ./examples/table-schema-evolution` |
 | [`table-append-flow`](table-append-flow/) | Two sources appended into one streaming table | `go run ./examples/table-append-flow` |
 | [`table-read-back`](table-read-back/) | Reading a stored table: its schema, rows and version history | `go run ./examples/table-read-back` |
+| [`table-delta-copy`](table-delta-copy/) | A Delta copy beside each table (`'delta.copy' = 'true'`) that Spark, DuckDB and delta-rs read; updates, deletes and exact decimals reach it | `go run ./examples/table-delta-copy` |
 | [`table-lineage`](table-lineage/) | Where each column comes from and which file reads were recorded for each version | `go run ./examples/table-lineage` |
 
 ## Running pipelines

@@ -37,7 +37,7 @@ Each row is one work stream. "Done when" is the test.
 
 | # | Work | Done when |
 | --- | --- | --- |
-| E1 | **Ship the Delta copy** (G1, G2). Today it is a prototype that the engine does not call, so only stream can read a stream table | A table property turns it on. After each commit, DuckDB and delta-rs read the same rows as stream, also after a crash at each step |
+| E1 | **Ship the Delta copy** (G1, G2). Today it is a prototype that the engine does not call, so only stream can read a stream table. **Built on `feat/delta-copy`** (ADR-0042, [plan](2026-12-20-delta-copy.md)): `'delta.copy'` turns it on; DuckDB and delta-rs read every copy of an example project, also in each crash image | A table property turns it on. After each commit, DuckDB and delta-rs read the same rows as stream, also after a crash at each step |
 | E2 | **The SQL people port first.** Refused today: `CREATE TEMPORARY VIEW`, `IN (subquery)` and `EXISTS`, `row_number() ... = 1` deduplication, `window()` time buckets | Each form binds, runs incrementally, and equals a full recompute in a brute-force test |
 | E3 | **Nested JSON.** `from_json` and `explode` are refused; nested values are JSON text | `from_json` with arrays and structs, field access, and `explode` over an array, with an ADR for the value types |
 | E4 | **Prove Kafka end to end.** At most 1,024 records per epoch, a new client per read, no record timestamp, no example | The broker timestamp is a column, epochs are sized by bytes and rows, the client is reused, throughput is measured on Redpanda, and an example shows the raw-table-first pattern |
@@ -59,8 +59,9 @@ Only the owner can close these. The MVP cannot be tagged without them.
 5. **A Windows machine** for one full run, or a decision that 1.0 supports
    Linux and macOS only.
 6. **May the Delta copy write Parquet with `parquet-go`** (direction review
-   decision 5), or must it use the prototype writer? E1 proposes one in its
-   ADR.
+   decision 5), or must it use the prototype writer? E1 proposes our own
+   writer in ADR-0042: the engine calls the copy, and the core may import
+   no module.
 
 ## Out of the MVP
 

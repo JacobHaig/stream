@@ -48,6 +48,7 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0039 | 2026-12-20 | Run each pipeline as a named service identity that limits its secrets and storage, and record it beside the actor | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0040 | 2026-12-20 | Free the checkpoint lease of a stopped process on the same machine at once, and make the shutdown grace a server setting | Operations | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0041 | 2026-12-20 | Carry a streaming table's watermark in each commit, so a pipeline that reads the table bounds its state with it | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0042 | 2026-12-20 | Write a Delta copy of a table with each commit, turned on by a table property, with our own Parquet writer | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0043 | 2026-12-20 | Bind temporary views, IN and EXISTS subqueries, row_number() = 1 and window() as rewrites onto the operators we have, with one new top-one operator | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0044 | 2026-12-20 | Give arrays, structs and maps value kinds of their own, with the full type on the column | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0045 | 2026-12-20 | Size a Kafka epoch by records and bytes set in read_kafka, give each record its broker timestamp, and read a long range in pieces | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
@@ -56,4 +57,4 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0041, ADR-0043 to ADR-0046, ADR-0048
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0046, ADR-0048

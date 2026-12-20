@@ -3,7 +3,7 @@ package parquet
 // Parquet keeps its metadata as Thrift structures in the compact protocol.
 // This is the encoder for the parts the writer needs: integers, strings,
 // booleans, nested structs and lists. There is no decoder, because the
-// prototype only writes.
+// package only writes.
 //
 // The compact protocol writes a field as a header byte, then its value.
 // When a field id follows the previous one by 15 or less, the difference

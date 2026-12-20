@@ -659,6 +659,48 @@ refuses the whole refresh, because keeping one table's state while its
 sources start again is not supported yet. A full refresh that had already
 started before the property was added still finishes.
 
+### Read a table with other tools: the Delta copy
+
+A stream table keeps rows with weights in its own format, so only stream
+reads it. Give a table a Delta copy, and other tools read it as a Delta
+Lake table. DuckDB and delta-rs are tested; Spark and Databricks are not
+yet:
+
+```sql
+CREATE OR REFRESH STREAMING TABLE orders
+TBLPROPERTIES ('delta.copy' = 'true');
+```
+
+The copy is at the table's location with `_delta` added, such as
+`lake/orders_delta`. Give a location in place of `true` to put it
+elsewhere: `'delta.copy' = 's3://lake/delta/orders'`. stream writes the
+copy in every commit of the table, as part of the same epoch, so after a
+crash the copy holds the same rows as the table once the epoch is
+replayed. A full refresh empties the copy and fills it again.
+
+```sql
+-- DuckDB
+INSTALL delta; LOAD delta;
+SELECT * FROM delta_scan('lake/orders_delta');
+```
+
+A row with weight 3 is three rows in the copy. With
+`'delta.copy.weights' = 'column'` each row is there once, with its weight
+in a `_weight` column. A `DECIMAL(p, s)` column is a Delta `decimal(p,s)`,
+a `TIMESTAMP` a Delta `timestamp` in UTC, a `DATE` a `date` and a
+`BINARY` a `binary`. An `ARRAY`, `STRUCT` or `MAP` column cannot be
+copied yet: validate refuses it, and `to_json(column)` copies it as JSON
+text. Delta does not allow some characters in a column
+name, so a column named by its expression, such as `sum(amount)`, needs a
+name with `AS`; `stream validate` says so. The table page of the dashboard
+shows the copy and the table version it holds.
+
+A copy only grows its log: it writes no Delta checkpoints and keeps
+removed files. Removing the property leaves the copy as it was.
+[examples/table-delta-copy](examples/table-delta-copy/README.md) has a
+pipeline with six copies, and `scripts/test-delta-readers.sh` checks them
+with DuckDB and delta-rs (ADR-0042).
+
 ### State that grows
 
 A join keeps every row of both its inputs, `SELECT DISTINCT` every distinct
@@ -2035,6 +2077,7 @@ go run ./examples/run-on-arrival          # an epoch soon after each file lands
 go run ./examples/run-serve -wait         # a project with the dashboard on 127.0.0.1:8081
 go run ./examples/contracts               # declared schemas, checked at plan time and before each commit
 go run ./examples/table-lineage           # where each column comes from, and the files behind each version
+go run ./examples/table-delta-copy        # a Delta copy of each table that DuckDB and Spark read
 ```
 
 ## What this combination makes possible

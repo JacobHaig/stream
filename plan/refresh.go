@@ -56,8 +56,9 @@ func ResetAllowed(properties map[string]string) (bool, error) {
 
 // CheckProperties checks the values of the table properties the engine
 // reads: RefreshPolicyProperty, ResetAllowedProperty, ExpectedRowsProperty,
-// StateTTLProperty, LateRowsProperty, and the retention and maintenance
-// properties (Maintenance). Other properties are the author's own.
+// StateTTLProperty, LateRowsProperty, the retention and maintenance
+// properties (Maintenance), and the Delta copy (DeltaCopyOf). Other
+// properties are the author's own.
 func CheckProperties(table *Table) error {
 	if policy := RefreshPolicy(table.Properties[RefreshPolicyProperty]); policy != "" && !policy.Known() {
 		return fmt.Errorf("table %s: %s = %q: want %q or %q", table.Name,
@@ -76,6 +77,9 @@ func CheckProperties(table *Table) error {
 		return fmt.Errorf("table %s: %w", table.Name, err)
 	}
 	if _, err := Maintenance(table.Properties); err != nil {
+		return fmt.Errorf("table %s: %w", table.Name, err)
+	}
+	if _, err := DeltaCopyOf(table.Properties, cmp(table.Location, table.Name)); err != nil {
 		return fmt.Errorf("table %s: %w", table.Name, err)
 	}
 	return nil

@@ -164,6 +164,7 @@ export async function mount(ctx) {
       if ((t.quality || []).length) body.append(qualityCard(t.quality), h('div', { style: { height: '16px' } }));
       const marks = watermarksCard(pname, t);
       if (marks) body.append(marks, h('div', { style: { height: '16px' } }));
+      body.append(deltaCopyCard(t), h('div', { style: { height: '16px' } }));
       body.append(
         h('div', { class: 'grid g2' },
           card('Row count', lineChart({ series: [{ name: 'Rows', color: 'var(--series-1)', area: true, points: chrono.map((v) => [toMs(v.time), v.rows]) }], height: 180, empty: 'No versions yet' }), { hint: 'per version' }),
@@ -356,6 +357,29 @@ function watermarksCard(pname, t) {
     { label: 'Version', num: true, render: (m) => (m.version ? 'v' + m.version : '—') },
   ], marks, { compact: true }) : null;
   return card('Watermarks', h('div', { class: 'watermarks' }, own, list), { flush: !own, hint: 'rows below a watermark are late, and state below it is dropped' });
+}
+
+// deltaCopyCard says whether the table has a Delta copy (ADR-0042) that
+// outside readers such as DuckDB and Spark read, and which table version
+// its latest Delta commit holds.
+function deltaCopyCard(t) {
+  const copy = t.delta_copy;
+  if (!copy) {
+    return card('Delta copy', h('p', { class: 'muted delta-copy-off' }, 'This table has no Delta copy. ',
+      "Turn one on with TBLPROPERTIES ('delta.copy' = 'true'), and outside readers such as DuckDB and Spark can read the table."));
+  }
+  const fact = (label, value) => h('div', null, h('dt', null, label), h('dd', null, value));
+  const facts = h('dl', { class: 'ov-facts delta-copy-facts' },
+    fact('Location', h('span', { class: 'mono delta-copy-location' }, copy.location || '—')),
+    copy.written
+      ? fact('Copied version', h('span', { class: 'delta-copy-version' }, `v${copy.table_version}`, h('span', { class: 'muted' }, ` · Delta version ${copy.delta_version}`)))
+      : fact('Copied version', h('span', { class: 'muted delta-copy-version' }, 'none yet: the next commit of the table writes it')),
+    copy.written ? fact('Copied', h('span', { title: fmtTime(copy.time, true) }, fmtAgo(copy.time))) : null,
+    copy.written ? fact('Files', `${plural(copy.files, 'file')} · ${plural(copy.rows, 'row')} · ${fmtBytes(copy.bytes)}`) : null,
+    fact('Weights', copy.weights === 'column' ? 'in the _weight column' : 'a row of weight n is n rows'));
+  return card('Delta copy', h('div', { class: 'stack' },
+    copy.error ? h('div', { class: 'error-box' }, h('b', null, 'Cannot read the Delta copy'), h('span', null, copy.error)) : null,
+    facts), { hint: 'written with each commit of the table' });
 }
 
 // The four quality dimensions of the table (ADR-0038): what it declares for
