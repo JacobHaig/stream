@@ -252,7 +252,14 @@ full refresh drops a backfill's rows.
 3. **Roles**: viewer, operator (run, pause), editor (settings, deploy),
    admin. One token per role at first; an identity provider later.
 4. **Run-as identity** for storage access, when the access-control work
-   from the direction review starts.
+   from the direction review starts. *Done on `feat/run-as` (ADR-0039,
+   Proposed): `identities:` in `stream.yaml` and a `run_as` setting; the
+   identity limits the secrets the SQL binds and the storage its sources
+   open; each update records the actor and the identity; only an admin
+   changes `run_as`. Also: no file that stream writes holds a secret in
+   clear, `dry_run_settings` takes the settings version, and the editor
+   deploys SQL with secret references. Plan:
+   [2026-12-20-run-as.md](2026-12-20-run-as.md).*
 
 ### Phase 4. Compute that is really separate
 
