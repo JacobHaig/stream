@@ -229,7 +229,8 @@ func (reader *typeReader) word() string {
 	return reader.text[start:reader.at]
 }
 
-// name reads a field name: a word, or text in backquotes (`` is one `).
+// name reads a field name: a word, or text in backquotes, where two
+// backquotes stand for one.
 func (reader *typeReader) name() string {
 	if !reader.accept('`') {
 		name := reader.word()

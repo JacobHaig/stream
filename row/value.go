@@ -34,8 +34,8 @@ const (
 	KindFloat     Kind = 3 // float64
 	KindString    Kind = 4 // UTF-8 text
 	KindBytes     Kind = 5
-	KindTimestamp Kind = 6 // microseconds since the Unix epoch, UTC
-	KindDate      Kind = 7 // days since the Unix epoch
+	KindTimestamp Kind = 6  // microseconds since the Unix epoch, UTC
+	KindDate      Kind = 7  // days since the Unix epoch
 	KindDecimal   Kind = 8  // an exact number: a 128-bit integer and a scale (see Decimal)
 	KindArray     Kind = 9  // a list of values (see Array)
 	KindStruct    Kind = 10 // named fields (see Struct)
