@@ -149,7 +149,7 @@ func bindAgg(a Agg, r rel) (aggSpec, error) {
 		if len(a.Args) == 0 && a.Distinct {
 			return sp, bindErr("count(DISTINCT *) is not valid; name the columns, such as count(DISTINCT x)")
 		}
-	case AggSum, AggAvg, AggMin, AggMax, AggCountIf:
+	case AggSum, AggAvg, AggMin, AggMax, AggCountIf, AggVarPop, AggVarSamp, AggStddevPop, AggStddevSamp:
 		if len(a.Args) != 1 {
 			return sp, bindErr("%s takes 1 argument, not %d", call, len(a.Args))
 		}
@@ -168,7 +168,7 @@ func bindAgg(a Agg, r rel) (aggSpec, error) {
 		sp.args = append(sp.args, b.eval)
 	}
 	switch a.Func {
-	case AggSum, AggAvg:
+	case AggSum, AggAvg, AggVarPop, AggVarSamp, AggStddevPop, AggStddevSamp:
 		if !isNumeric(k) && k != row.KindNull {
 			return sp, bindErr("%s: the argument is %s, want a number; CAST it, such as %s(CAST(%s AS DOUBLE))",
 				call, sqlType(k), a.Func, str(a.Args[0]))

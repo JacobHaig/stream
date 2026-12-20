@@ -1,10 +1,12 @@
-"""Write the files read by TestReadsAnotherWritersFile.
+"""Write the files read by TestReadsAnotherWritersFile and
+TestReadsAnotherWritersDecimals.
 
 Needs pyarrow (21.0.0 wrote the committed files). The tests only read
 them, so nothing in this repo depends on Python.
 """
 
 import datetime
+import decimal
 import pathlib
 
 import pyarrow as pa
@@ -59,3 +61,33 @@ pq.write_table(
     compression="snappy",
     use_deprecated_int96_timestamps=True,
 )
+
+# Python rounds a decimal to 28 digits unless told otherwise.
+decimal.getcontext().prec = 50
+
+# Decimals, in both layouts: Spark and Delta store the unscaled number as
+# INT32 up to precision 9 and INT64 up to 18 (store_decimal_as_integer);
+# Arrow stores it as FIXED_LEN_BYTE_ARRAY by default. A third of the rows,
+# from the second, are NULL; the first holds the extremes of each type.
+def money(number):
+    return decimal.Decimal(number * 7 - 5000).scaleb(-2)
+
+
+def ledger(number):
+    return decimal.Decimal(number * 104729 - 70000000).scaleb(-4)
+
+
+def huge(number):
+    sign = -1 if number % 2 else 1
+    return decimal.Decimal(sign * (10**37 + number * 1234567890123456789)).scaleb(-10)
+
+
+decimals = pa.table(
+    {
+        "price": column(money, pa.decimal128(9, 2), decimal.Decimal("-9999999.99")),
+        "ledger": column(ledger, pa.decimal128(18, 4), decimal.Decimal("99999999999999.9999")),
+        "huge": column(huge, pa.decimal128(38, 10), decimal.Decimal("-" + "9" * 28 + "." + "9" * 10)),
+    }
+)
+pq.write_table(decimals, folder / "pyarrow-decimal-integers.parquet", compression="snappy", store_decimal_as_integer=True)
+pq.write_table(decimals, folder / "pyarrow-decimal-fixed.parquet", compression="zstd", row_group_size=1100)

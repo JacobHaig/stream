@@ -130,7 +130,9 @@ func TestRoundTripExamples(t *testing.T) {
 	}
 }
 
-func TestImportRejectsAmbiguity(t *testing.T) {
+// A query whose steps would be ambiguous is kept as written in a SQL
+// query step.
+func TestImportKeepsAnAmbiguousQueryAsSQL(t *testing.T) {
 	for _, query := range []string{
 		"SELECT * FROM read_files('x', format => 'json', FORMAT => 'csv')",
 		"SELECT * FROM read_files('x', format => type)",
@@ -141,8 +143,9 @@ func TestImportRejectsAmbiguity(t *testing.T) {
 		"SELECT country AS region, sum(amount) FROM read_files('x', format => 'json') GROUP BY country",
 		"SELECT * FROM read_files('x', format => 'json') GROUP BY country",
 	} {
-		if _, err := FromSQL("shop", "CREATE MATERIALIZED VIEW orders AS "+query); !errors.Is(err, errUnsupportedShape) {
-			t.Errorf("%s: %v", query, err)
+		document := roundTrips(t, "CREATE MATERIALIZED VIEW orders AS "+query)
+		if got := kindsOf(document); got != "sql materialized_view" {
+			t.Errorf("%s: steps %s", query, got)
 		}
 	}
 }
@@ -154,7 +157,7 @@ func TestSaveRefusesUnsupportedBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "shop", "shop.sql")
-	original := "CREATE STREAMING TABLE orders AS SELECT amount FROM read_files('x', format => 'json') ORDER BY amount"
+	original := "CREATE MATERIALIZED VIEW orders AS SELECT 1 AS one; CREATE MATERIALIZED VIEW orders AS SELECT 2 AS two"
 	if err := os.WriteFile(path, []byte(original), 0644); err != nil {
 		t.Fatal(err)
 	}

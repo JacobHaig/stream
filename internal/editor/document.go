@@ -77,6 +77,17 @@ func (node *Node) Field(name string) string {
 	return strings.TrimSpace(node.Fields[name])
 }
 
+// alias is the name a join gives one of its inputs, or "" when the join
+// uses the name of the table it reads. A join saved before a side could be
+// left without a name has no such field, and named its inputs left_rows
+// and right_rows.
+func (node *Node) alias(field string) string {
+	if _, set := node.Fields[field]; !set {
+		return strings.TrimSuffix(field, "_alias") + "_rows"
+	}
+	return node.Field(field)
+}
+
 // Lookup returns the node with this nodeID, or nil.
 func (document *Document) Lookup(nodeID string) *Node {
 	for _, node := range document.Nodes {
@@ -190,6 +201,12 @@ func (document *Document) retracting(order []string) map[string]bool {
 			continue
 		}
 		own := Kinds[node.Kind].Retracts
+		// The editor cannot tell whether SQL a person wrote takes rows
+		// back. It takes the kind of the outputs the query feeds: a
+		// streaming table needs rows that are only added.
+		if node.Kind == "sql" {
+			own = !document.feedsStreamingTable(nodeID)
+		}
 		for _, upstream := range wired[nodeID] {
 			if upstream != "" && retracts[upstream] {
 				own = true
@@ -198,6 +215,29 @@ func (document *Document) retracting(order []string) map[string]bool {
 		retracts[nodeID] = own
 	}
 	return retracts
+}
+
+// feedsStreamingTable reports whether a streaming table reads a step's
+// rows, directly or through other steps.
+func (document *Document) feedsStreamingTable(nodeID string) bool {
+	downstream := document.consumers()
+	seen := map[string]bool{}
+	pending := []string{nodeID}
+	for len(pending) > 0 {
+		here := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		for _, next := range downstream[here] {
+			if seen[next] {
+				continue
+			}
+			seen[next] = true
+			if node := document.Lookup(next); node != nil && node.Kind == "streaming_table" {
+				return true
+			}
+			pending = append(pending, next)
+		}
+	}
+	return false
 }
 
 // Sinks returns the ids of the nodes that write a table, in document

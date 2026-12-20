@@ -12,7 +12,7 @@ func joinDemo(folder string) *Document {
 		Nodes: []*Node{
 			{NodeID: "n_read", Kind: "read_files", Fields: map[string]string{"folder": folder, "format": "json"}},
 			{NodeID: "n_land", Kind: "read_manual", Fields: map[string]string{"csv": "country,name,amount\nNO,Norway,1\nSE,Sweden,2"}},
-			{NodeID: "n_join", Kind: "join", Fields: map[string]string{"kind": "inner", "on": "left_rows.country = right_rows.country"}},
+			{NodeID: "n_join", Kind: "join", Fields: map[string]string{"kind": "inner", "on": "left_rows.country = right_rows.country", "left_alias": "left_rows", "right_alias": "right_rows"}},
 			{NodeID: "n_sink", Kind: "materialized_view", Fields: map[string]string{"name": "joined"}},
 		},
 		Edges: []Edge{

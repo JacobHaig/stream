@@ -66,7 +66,7 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 	}
 	ctx, cancel := context.WithTimeout(ctx, inspect.DefaultBudget.Timeout)
 	defer cancel()
-	ctx, sources, err := previewContext(options.readContext(ctx), sample, budget)
+	ctx, sources, err := previewContext(options.readContext(ctx), sample, budget, options.Shared)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +74,7 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 	if err != nil {
 		return nil, err
 	}
-	focus, err := focusNode(ctx, logical, nodeID)
+	focus, err := focusNode(ctx, logical, generated.Tables[nodeID])
 	if err != nil {
 		return nil, err
 	}
@@ -132,14 +132,15 @@ func PreviewNode(ctx context.Context, document *Document, nodeID string, options
 }
 
 // focusNode is the operator a step of the document became. A step is a
-// table in the generated SQL, so the step's own id names it.
-func focusNode(ctx context.Context, logical *plan.Pipeline, nodeID string) (int, error) {
+// table in the generated SQL: the step's own id names it, or for a SQL
+// statement step the name the statement gives it.
+func focusNode(ctx context.Context, logical *plan.Pipeline, table string) (int, error) {
 	nodes, err := inspect.Graph(ctx, logical)
 	if err != nil {
 		return -1, err
 	}
 	for _, node := range nodes {
-		if node.Table == nodeID {
+		if table != "" && node.Table == table {
 			return node.Node, nil
 		}
 	}

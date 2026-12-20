@@ -278,7 +278,8 @@ func jsonKind(raw []byte) row.Kind {
 // value does not fit (a new kind, or a string that does not parse).
 func (reader *jsonRows) set(pos int, raw []byte) (bool, error) {
 	b := &reader.b
-	col := reader.ev.schema.Column(pos).Kind
+	column := reader.ev.schema.Column(pos)
+	col := column.Kind
 	switch raw[0] {
 	case 'n':
 		b.SetNull(pos)
@@ -321,12 +322,19 @@ func (reader *jsonRows) set(pos int, raw []byte) (bool, error) {
 				return false, nil
 			}
 			b.SetBytes(pos, dec)
+		case row.KindDecimal:
+			// stream's own JSON writes a decimal as a string of its digits.
+			return setDecimal(b, pos, column, unsafe.String(unsafe.SliceData(s), len(s))), nil
 		default:
 			return false, nil
 		}
 		return true, nil
 	}
 	// A number.
+	if col == row.KindDecimal {
+		// Its digits as written, never through a float64.
+		return setDecimal(b, pos, column, unsafe.String(unsafe.SliceData(raw), len(raw))), nil
+	}
 	if i, ok := parseIntBytes(raw); ok {
 		switch col {
 		case row.KindInt:
@@ -407,7 +415,7 @@ func (reader *jsonRows) slowPath() error {
 		}
 		col := ev.schema.Column(pos)
 		return fmt.Errorf("column %q: %s value %s does not fit %s column: %w",
-			col.Name, p.kind, raw, col.Kind, row.ErrTypeConflict)
+			col.Name, p.kind, raw, col.TypeName(), row.ErrTypeConflict)
 	}
 	return nil
 }

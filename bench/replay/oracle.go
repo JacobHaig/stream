@@ -2,6 +2,7 @@ package replay
 
 import (
 	"hash/fnv"
+	"math/big"
 	"slices"
 	"strconv"
 )
@@ -29,6 +30,12 @@ func (r Row) Str(col, v string) Row {
 }
 
 func (r Row) Null(col string) Row { return append(appendSep(r, col), "null"...) }
+
+// Text appends a value written as it is, such as the digits of a decimal.
+func (line Row) Text(col, text string) Row { return append(appendSep(line, col), text...) }
+
+// Cents appends an amount in cents as a decimal with two places.
+func (line Row) Cents(col string, cents int64) Row { return AppendCents(appendSep(line, col), cents) }
 
 func appendSep(r Row, col string) Row {
 	if len(r) > 0 {
@@ -74,23 +81,63 @@ const (
 	THour    = "views_per_hour"
 	TPage    = "views_per_page"
 	TCountry = "views_per_country"
+	TRevenue = "revenue_per_page" // only in a Money run
 )
 
 // Tables lists the tables in pipeline order.
 var Tables = []string{TRaw, TEvents, TUsers, THistory, THour, TPage, TCountry}
 
-// GoldTables are the tables compared row by row.
+// GoldTables are the tables compared row by row. A Money run adds
+// TRevenue.
 var GoldTables = []string{THour, TPage, TCountry}
 
-func viewRow(r Row, v View) Row {
+// Tables lists the tables of the generator's run in pipeline order.
+func (gen *Gen) Tables() []string {
+	if gen.Size.Money {
+		return append(slices.Clone(Tables), TRevenue)
+	}
+	return Tables
+}
+
+// viewRow is the text of a view. A Money run has a price column last.
+func viewRow(r Row, v View, money bool) Row {
 	r = r.Int("event_id", v.ID).Int("version", int64(v.Version))
 	if v.User == 0 {
 		r = r.Null("user_id")
 	} else {
 		r = r.Int("user_id", int64(v.User))
 	}
-	return r.Str("page", Pages[v.Page]).Str("device", Devices[v.Device]).
+	r = r.Str("page", Pages[v.Page]).Str("device", Devices[v.Device]).
 		Int("latency_ms", int64(v.Latency)).Str("ts", TSText(v.TS))
+	switch {
+	case !money:
+		return r
+	case v.Price == 0:
+		return r.Null("price")
+	}
+	return r.Cents("price", v.Price)
+}
+
+// revenue is what revenue_per_page holds for a page: its rows, those of
+// them with a price, and the total of those prices in cents.
+type revenue struct{ rows, priced, cents int64 }
+
+// revenueRow is the text of a page's revenue. The mean is a DECIMAL(14, 6),
+// the type of AVG over a DECIMAL(10, 2), rounded half away from zero.
+func revenueRow(line Row, page uint8, total revenue) Row {
+	line = line.Str("page", Pages[page]).Int("priced", total.priced)
+	if total.priced == 0 {
+		return line.Null("revenue").Null("mean_price")
+	}
+	// The mean in millionths: cents × 10^4 / priced, rounded.
+	mean := new(big.Int).Mul(big.NewInt(total.cents), big.NewInt(2*10_000))
+	mean.Add(mean, big.NewInt(total.priced))
+	mean.Quo(mean, big.NewInt(2*total.priced))
+	digits := mean.String()
+	for len(digits) < 7 {
+		digits = "0" + digits
+	}
+	return line.Cents("revenue", total.cents).Text("mean_price", digits[:len(digits)-6]+"."+digits[len(digits)-6:])
 }
 
 func userRow(r Row, u UserEvent) Row {
@@ -190,6 +237,7 @@ type Oracle struct {
 	hour    keyed[int32, agg]
 	page    keyed[uint16, agg]
 	country keyed[uint8, int64]
+	revenue keyed[uint8, revenue] // only in a Money run
 
 	batch Effect
 }
@@ -219,6 +267,7 @@ func NewOracle(g *Gen) *Oracle {
 		hour:          newKeyed[int32, agg](),
 		page:          newKeyed[uint16, agg](),
 		country:       newKeyed[uint8, int64](),
+		revenue:       newKeyed[uint8, revenue](),
 	}
 }
 
@@ -229,7 +278,7 @@ func (o *Oracle) Apply(b Batch) Effect {
 	for _, d := range b {
 		o.g.Records(d, func(v View) {
 			o.batch.ViewRows++
-			o.raw.add(viewRow(r[:0], v), 1)
+			o.raw.add(viewRow(r[:0], v, o.g.Size.Money), 1)
 			o.view(v)
 		}, func(u UserEvent) {
 			o.batch.UserRows++
@@ -253,11 +302,11 @@ func (o *Oracle) view(v View) {
 	}
 	if old.Version > 0 {
 		o.addView(old, -1)
-		o.eventsSum.add(viewRow(nil, old), -1)
+		o.eventsSum.add(viewRow(nil, old, o.g.Size.Money), -1)
 	}
 	o.events[i] = v
 	o.addView(v, 1)
-	o.eventsSum.add(viewRow(nil, v), 1)
+	o.eventsSum.add(viewRow(nil, v, o.g.Size.Money), 1)
 }
 
 // addView adds view v with weight w to the gold tables.
@@ -277,6 +326,25 @@ func (o *Oracle) addView(v View, w int64) {
 	if u := o.users[v.User]; u.Seq > 0 && !u.Delete {
 		o.addCountry(u.Country, w)
 	}
+	if o.g.Size.Money {
+		o.revenue.touch(v.Page)
+		total := addRevenue(o.revenue.m[v.Page], v, w)
+		if total.rows == 0 {
+			delete(o.revenue.m, v.Page)
+		} else {
+			o.revenue.m[v.Page] = total
+		}
+	}
+}
+
+// addRevenue adds a view, weight times, to a page's revenue.
+func addRevenue(total revenue, view View, weight int64) revenue {
+	total.rows += weight
+	if view.Price != 0 {
+		total.priced += weight
+		total.cents += weight * view.Price
+	}
+	return total
 }
 
 func setAgg[K comparable](m map[K]agg, k K, a agg) {
@@ -382,6 +450,9 @@ func (o *Oracle) finish() Effect {
 	e.Tables[THour] = o.hour.delta()
 	e.Tables[TPage] = o.page.delta()
 	e.Tables[TCountry] = o.country.delta()
+	if o.g.Size.Money {
+		e.Tables[TRevenue] = o.revenue.delta()
+	}
 	return *e
 }
 
@@ -440,17 +511,24 @@ func (o *Oracle) Gold() map[string]map[string]int64 {
 	for c, n := range o.country.m {
 		out[TCountry][string(countryRow(nil, c, n))]++
 	}
+	if o.g.Size.Money {
+		out[TRevenue] = map[string]int64{}
+		for page, total := range o.revenue.m {
+			out[TRevenue][string(revenueRow(nil, page, total))]++
+		}
+	}
 	return out
 }
 
 // GoldFromScratch computes the gold tables again from the events and
 // users alone, as a check on the batch-by-batch upkeep of Gold.
 func (o *Oracle) GoldFromScratch() map[string]map[string]int64 {
-	hour, page, country := map[int32]agg{}, map[uint16]agg{}, map[uint8]int64{}
+	hour, page, country, money := map[int32]agg{}, map[uint16]agg{}, map[uint8]int64{}, map[uint8]revenue{}
 	for _, v := range o.events {
 		if v.Version == 0 {
 			continue
 		}
+		money[v.Page] = addRevenue(money[v.Page], v, 1)
 		h := int32(v.TS / 3_600_000)
 		hour[h] = agg{hour[h].n + 1, hour[h].sum + int64(v.Latency)}
 		k := uint16(v.Page)<<8 | uint16(v.Device)
@@ -468,6 +546,12 @@ func (o *Oracle) GoldFromScratch() map[string]map[string]int64 {
 	}
 	for c, n := range country {
 		out[TCountry][string(countryRow(nil, c, n))]++
+	}
+	if o.g.Size.Money {
+		out[TRevenue] = map[string]int64{}
+		for page, total := range money {
+			out[TRevenue][string(revenueRow(nil, page, total))]++
+		}
 	}
 	return out
 }

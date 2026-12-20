@@ -125,7 +125,8 @@ func TestDeterminismAndClasses(t *testing.T) {
 			t.Errorf("%s is marked deterministic", name)
 		}
 	}
-	for _, name := range []string{"count", "sum", "min", "max", "avg", "count_if"} {
+	for _, name := range []string{"count", "sum", "min", "max", "avg", "count_if", "var_pop", "var_samp", "variance",
+		"stddev_pop", "stddev_samp", "stddev", "std"} {
 		if f, _ := funcs.Lookup(name); f.Class != funcs.Aggregate {
 			t.Errorf("%s is not an aggregate", name)
 		}

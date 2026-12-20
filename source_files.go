@@ -112,6 +112,12 @@ func fileOptions(opts map[string]string) (files.Format, []files.Option, error) {
 			if strings.EqualFold(v, "false") {
 				reader = append(reader, format.CSVAllStrings())
 			}
+		case "schemahints":
+			hints, err := format.ParseHints(v)
+			if err != nil {
+				return f, nil, err
+			}
+			reader = append(reader, format.WithHints(hints...))
 		case "delimiter", "sep":
 			r, n := utf8.DecodeRuneInString(v)
 			if n == 0 || n != len(v) {

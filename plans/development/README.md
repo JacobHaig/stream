@@ -10,6 +10,7 @@ The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-
 
 ## December 19
 
+- [Editor: open the SQL people write](2026-12-19-editor-sql-coverage.md)
 - [Dashboard information architecture: an overview of jobs, and clear levels](2026-12-19-dashboard-information-architecture.md)
 
 ## December 18

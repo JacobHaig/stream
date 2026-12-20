@@ -3,7 +3,6 @@ package editor
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,13 +20,13 @@ import (
 func (field Field) validate(value string) error {
 	switch field.Type {
 	case FieldCatalogTable:
-		// Match the SQL binder's location rules. A quoted bare name still
-		// refers to a table in this pipeline.
-		path := filepath.ToSlash(value)
-		if !strings.Contains(value, "://") && !filepath.IsAbs(value) &&
-			!strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "./") {
-			return errors.New("choose a table location from the catalog")
+		// A name is a table of another pipeline, or of a SQL statement
+		// step. It names one table, so it has no dots.
+		if TableName(value) && (strings.ContainsAny(value, ".\r\n") || strings.TrimSpace(value) != value) {
+			return errors.New("choose a table from the catalog, or write the name of one table")
 		}
+	case FieldSQL, FieldExpectations, FieldTableOptions, FieldReadOptions:
+		return fragment(field, value)
 	case FieldTableName:
 		if value == "." || value == ".." || strings.ContainsAny(value, "/\\?#%*:\"<>| \t\r\n") {
 			return errors.New("invalid table name")
@@ -83,6 +82,86 @@ func (field Field) validate(value string) error {
 		}
 	}
 	return nil
+}
+
+// fragment checks a field of SQL as written by parsing it in the place
+// the editor writes it. An error is placed in the field's own text.
+func fragment(field Field, value string) error {
+	prefix, suffix := "CREATE MATERIALIZED VIEW t AS\n", ""
+	switch {
+	case field.Type == FieldSQL && field.Name == "statement":
+		prefix = ""
+	case field.Type == FieldExpectations:
+		prefix, suffix = "CREATE MATERIALIZED VIEW t (", "\n) AS SELECT 1"
+	case field.Type == FieldTableOptions:
+		prefix, suffix = "CREATE MATERIALIZED VIEW t\n", "\nAS SELECT 1"
+	case field.Type == FieldReadOptions:
+		prefix, suffix = "CREATE MATERIALIZED VIEW t AS SELECT * FROM read_files('x', ", "\n)"
+	}
+	if field.Type != FieldSQL && !balanced(value) {
+		return errors.New("close each bracket inside this field")
+	}
+	statement, err := parseOne(prefix + value + suffix)
+	if syntax, isSyntax := errors.AsType[*token.Error](err); isSyntax {
+		offset := min(max(syntax.Pos.Offset-len(prefix), 0), len(value))
+		return &token.Error{File: field.Name, Pos: token.Pos{Offset: offset, Line: 1, Col: offset + 1}, Msg: syntax.Msg, Hint: syntax.Hint}
+	}
+	if err != nil {
+		return err
+	}
+	create, _ := statement.(*ast.CreateTable)
+	switch {
+	case field.Type == FieldTableOptions && create.Comment != nil:
+		return errors.New("write the comment in the Comment field")
+	case field.Type == FieldReadOptions:
+		selection, _ := create.Query.Body.(*ast.Select)
+		var call *ast.TableFunc
+		if selection != nil {
+			call, _ = selection.From.(*ast.TableFunc)
+		}
+		if call == nil || len(call.Args) < 2 {
+			return errors.New("write each option as name => value")
+		}
+		for _, arg := range call.Args[1:] {
+			named, ok := arg.(*ast.NamedArg)
+			if !ok {
+				return errors.New("write each option as name => value")
+			}
+			switch strings.ToLower(named.Name.Name) {
+			case "format", "maxfilesperepoch":
+				return errors.New("set " + named.Name.Name + " in its own field")
+			}
+		}
+	}
+	return nil
+}
+
+// balanced reports whether every bracket in a fragment closes inside it,
+// so that the fragment cannot reach out of the place it is written in.
+func balanced(value string) bool {
+	masked, _, err := maskReferences("field", value)
+	if err != nil {
+		return true // the parser reports it
+	}
+	tokens, err := lexer.Tokenize("field", masked)
+	if err != nil {
+		return true
+	}
+	depth := 0
+	for _, part := range tokens {
+		switch {
+		case part.IsPunct("("):
+			depth++
+		case part.IsPunct(")"):
+			depth--
+		case part.IsPunct(";"):
+			return false
+		}
+		if depth < 0 {
+			return false
+		}
+	}
+	return depth == 0
 }
 
 // listItem is one item of a list field, with the byte offset of its text.

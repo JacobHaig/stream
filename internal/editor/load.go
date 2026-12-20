@@ -8,84 +8,65 @@ import (
 
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/internal/sql/lexer"
-	"github.com/uhstray-io/stream/internal/sql/parser"
 	"github.com/uhstray-io/stream/internal/sql/token"
 )
 
 // FromSQL reads a pipeline's SQL back into a document the canvas can draw.
 //
-// It reads the shapes the editor writes, which is the shape most hand
-// written pipelines have: one CREATE per table, over a chain of nested
-// queries. A statement it cannot take apart is an error that names the
-// statement, rather than a drawing that quietly means something else.
+// Each CREATE of a table with a query becomes an output step fed by the
+// steps of its query. A query, or a part of one, that the canvas cannot
+// draw becomes a SQL query step that holds it as written, and a statement
+// it cannot draw becomes a SQL statement step. A file is refused only when
+// the document could not give the same SQL back: when it does not parse,
+// or two outputs have one name.
 func FromSQL(pipeline, text string) (*Document, error) {
-	file, err := parser.ParseFile(pipeline+".sql", text)
+	file := pipeline + ".sql"
+	masked, holes, err := maskReferences(file, text)
 	if err != nil {
 		return nil, err
 	}
-	tokens, err := lexer.Tokenize(file.Name, text)
+	tokens, err := lexer.Tokenize(file, masked)
+	if err != nil {
+		return nil, err
+	}
+	statements, err := splitStatements(file, masked, tokens, holes)
 	if err != nil {
 		return nil, err
 	}
 	original := &sourceFile{text: text}
 	document := &Document{SchemaVersion: DocumentVersion, Pipeline: pipeline, Nodes: []*Node{}, Edges: []Edge{}, original: original}
-	reader := &sqlReader{document: document, tokens: tokens, tables: map[string]*Node{}}
-	for _, statement := range file.Statements {
-		create, ok := statement.(*ast.CreateTable)
+	reader := &sqlReader{document: document, tokens: tokens, text: text, tables: map[string]*Node{}, keys: map[string]int{}}
+	for _, statement := range statements {
+		create, ok := statement.parsed.(*ast.CreateTable)
 		if !ok {
-			return nil, fmt.Errorf("%s: %w", ast.String(statement), errUnsupportedShape)
+			continue
 		}
-		if create.Private || len(create.Name) != 1 || len(create.Columns) > 0 ||
-			len(create.Constraints) > 0 || len(create.Gates) > 0 || create.Contract != nil ||
-			len(create.PartitionBy) > 0 || len(create.ClusterBy) > 0 || len(create.Properties) > 0 {
-			return nil, fmt.Errorf("table %s has declarations the canvas cannot preserve: %w", create.Name.Last(), errUnsupportedShape)
-		}
-		if create.Query == nil {
-			return nil, fmt.Errorf("table %s has no query: %w", create.Name.Last(), errUnsupportedShape)
-		}
-		kind := "streaming_table"
-		if create.Kind == ast.MaterializedView {
-			kind = "materialized_view"
-		}
-		comment := ""
-		if create.Comment != nil {
-			comment = create.Comment.Value
+		shape := reader.output(create)
+		if shape == nil {
+			continue
 		}
 		name := create.Name.Last()
 		if name == "" || reader.tables[name] != nil {
 			return nil, fmt.Errorf("empty or duplicate table name %q: %w", name, errUnsupportedShape)
 		}
-		reader.tables[name] = &Node{NodeID: stepKey{pipeline, name, kind, 0}.id(), Kind: kind, Fields: fieldsOf("name", name, "comment", comment)}
+		reader.tables[name] = shape.sink
+		statement.output = shape
 	}
-	for _, statement := range file.Statements {
-		create := statement.(*ast.CreateTable)
-		reader.table = create.Name.Last()
+	for _, statement := range statements {
+		if statement.output == nil {
+			reader.statement(statement)
+			continue
+		}
+		shape := statement.output
+		reader.table = shape.create.Name.Last()
 		reader.count = map[string]int{}
-		sink := reader.tables[reader.table]
-		part := &sourceStatement{sink: sink.NodeID, start: create.Pos().Offset}
-		reader.part = part
-		original.statements = append(original.statements, part)
-		for _, item := range reader.at(create.Pos()) {
-			if item.Kind == token.EOF {
-				break
-			}
-			part.end = item.End
-			if item.IsPunct(";") {
-				break
-			}
-		}
-		upstream, err := reader.query(create.Query)
-		if err != nil {
-			return nil, fmt.Errorf("table %s: %w", reader.table, err)
-		}
-		reader.record(sink)
-		reader.single("name", create.Name.Pos())
-		if create.Comment == nil {
-			reader.insertAfter("comment", create.Name.Pos())
-		} else {
-			reader.optional("comment", create.Comment.Pos(), 1)
-		}
-		reader.connect(upstream, sink, "rows")
+		reader.part = &sourceStatement{sink: shape.sink.NodeID, start: statement.start, end: statement.end}
+		original.statements = append(original.statements, reader.part)
+		upstream := reader.drawnQuery(shape.create.Query, byteRange{shape.query, statement.last})
+		reader.record(shape.sink)
+		reader.single("name", shape.create.Name.Pos())
+		reader.declared(shape)
+		reader.connect(upstream, shape.sink, "rows")
 	}
 	if _, err := document.Order(); err != nil {
 		return nil, err
@@ -97,6 +78,112 @@ func FromSQL(pipeline, text string) (*Document, error) {
 	}
 	Autolayout(document)
 	return document, nil
+}
+
+// output returns how a CREATE of a table is drawn as an output step, or
+// nil when the canvas keeps the whole statement as text.
+func (reader *sqlReader) output(create *ast.CreateTable) *outputShape {
+	if create.Private || len(create.Name) != 1 || create.Query == nil {
+		return nil
+	}
+	shape := reader.declarations(create)
+	if shape == nil {
+		return nil
+	}
+	kind := "streaming_table"
+	if create.Kind == ast.MaterializedView {
+		kind = "materialized_view"
+	}
+	fields := fieldsOf("name", create.Name.Last(), "comment", "", "expectations", "", "options", "")
+	if create.Comment != nil {
+		fields["comment"] = create.Comment.Value
+	}
+	if shape.elements.end > 0 {
+		fields["expectations"] = reader.text[shape.elements.start:shape.elements.end]
+	}
+	if shape.options.end > 0 {
+		fields["options"] = reader.text[shape.options.start:shape.options.end]
+	}
+	shape.sink = &Node{NodeID: stepKey{reader.document.Pipeline, create.Name.Last(), kind, 0}.id(), Kind: kind, Fields: fields}
+	if !fieldsValid(shape.sink) {
+		return nil
+	}
+	return shape
+}
+
+// drawnQuery returns the step that produces a query's rows: the steps the
+// canvas draws for it, or one SQL query step when it cannot draw them.
+func (reader *sqlReader) drawnQuery(query *ast.Query, written byteRange) *Node {
+	saved := reader.checkpoint()
+	upstream, err := reader.query(query)
+	if err == nil && reader.drawable(saved) {
+		return upstream
+	}
+	reader.rollback(saved)
+	return reader.sqlStep(written)
+}
+
+// sqlStep is a query the canvas keeps as written.
+func (reader *sqlReader) sqlStep(written byteRange) *Node {
+	node := reader.add("sql", fieldsOf("query", reader.text[written.start:written.end]))
+	reader.markRange("query", written)
+	return node
+}
+
+// statement adds a step that holds a whole statement as written.
+func (reader *sqlReader) statement(statement *statementText) {
+	text := reader.text[statement.start:statement.last]
+	key := "statement:" + statementName(text)
+	occurrence := reader.keys[key]
+	reader.keys[key]++
+	node := &Node{NodeID: stepKey{reader.document.Pipeline, key, "sql_statement", occurrence}.id(),
+		Kind: "sql_statement", Fields: fieldsOf("statement", text)}
+	reader.part = &sourceStatement{sink: node.NodeID, start: statement.start, end: statement.end}
+	reader.document.original.statements = append(reader.document.original.statements, reader.part)
+	reader.record(node)
+	reader.markRange("statement", byteRange{statement.start, statement.last})
+}
+
+// readerState is where the reader was, so that it can go back there when
+// a query turns out to be one it cannot draw.
+type readerState struct {
+	nodes, edges, steps int
+	count               map[string]int
+}
+
+func (reader *sqlReader) checkpoint() readerState {
+	return readerState{len(reader.document.Nodes), len(reader.document.Edges), len(reader.part.steps), maps.Clone(reader.count)}
+}
+
+func (reader *sqlReader) rollback(state readerState) {
+	reader.document.Nodes = reader.document.Nodes[:state.nodes]
+	reader.document.Edges = reader.document.Edges[:state.edges]
+	reader.part.steps = reader.part.steps[:state.steps]
+	reader.count = state.count
+}
+
+// drawable reports whether every step added since a checkpoint has the
+// fields its form needs, so that a person sees a step they can change
+// rather than a pipeline the editor refuses.
+func (reader *sqlReader) drawable(state readerState) bool {
+	for _, node := range reader.document.Nodes[state.nodes:] {
+		if !fieldsValid(node) || len(duplicateNames(node)) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// fieldsValid reports whether every field of a step is filled in where
+// it must be and reads as its type.
+func fieldsValid(node *Node) bool {
+	for _, field := range Kinds[node.Kind].Fields {
+		value := node.Fields[field.Name]
+		if field.Required && strings.TrimSpace(value) == "" || value != "" && field.validate(value) != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // Each output has an independent namespace. Moving a statement or editing
@@ -113,10 +200,12 @@ func (key stepKey) id() string {
 
 type sqlReader struct {
 	document *Document
-	tokens   []token.Token
+	tokens   []token.Token // of the text with each {{name}} masked
+	text     string        // as written, with each {{name}}
 	tables   map[string]*Node
 	table    string
 	count    map[string]int
+	keys     map[string]int // statements kept as text, by what they define
 	part     *sourceStatement
 }
 
@@ -271,8 +360,11 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 			}
 			return node, nil
 		}
-		fields := map[string]string{"max_files": ""}
+		fields := map[string]string{"max_files": "", "options": ""}
 		positions := map[string]ast.Pos{}
+		// Options without a field of their own are kept as written.
+		var others []string
+		var otherTokens [][]token.Token
 		for index, arg := range source.Args {
 			field := "folder"
 			if index > 0 {
@@ -286,7 +378,13 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 				case "maxfilesperepoch":
 					field = "max_files"
 				default:
-					return nil, fmt.Errorf("read_files option %s: %w", named.Name.Name, errUnsupportedShape)
+					written := argumentTokens(reader.at(named.Pos()))
+					if len(written) == 0 {
+						return nil, fmt.Errorf("read_files option %s: %w", named.Name.Name, errUnsupportedShape)
+					}
+					others = append(others, reader.text[written[0].Pos.Offset:written[len(written)-1].End])
+					otherTokens = append(otherTokens, written)
+					continue
 				}
 				arg = named.Value
 			}
@@ -299,6 +397,7 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 			positions[field] = value.Pos()
 		}
 		fields["format"] = strings.ToLower(fields["format"])
+		fields["options"] = strings.Join(others, ", ")
 		node := reader.add("read_files", fields)
 		for field, pos := range positions {
 			if field == "max_files" {
@@ -310,11 +409,23 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 		if !positions["max_files"].IsValid() && positions["format"].IsValid() {
 			reader.insertAfter("max_files", positions["format"])
 		}
+		reader.readOptionRanges(source, otherTokens)
 		return node, nil
 	case *ast.Subquery:
-		if matches(source.Alias) {
-			return reader.query(source.Query)
+		if !matches(source.Alias) {
+			break
 		}
+		saved := reader.checkpoint()
+		node, err := reader.query(source.Query)
+		if err == nil && reader.drawable(saved) {
+			return node, nil
+		}
+		reader.rollback(saved)
+		inside, closed := reader.bracketed(source.Lparen)
+		if !closed {
+			return nil, fmt.Errorf("subquery: %w", errUnsupportedShape)
+		}
+		return reader.sqlStep(inside), nil
 	case *ast.TableName:
 		if len(source.Name) == 1 && matches(source.Alias) {
 			name := source.Name.Last()
@@ -329,25 +440,62 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 			return node, nil
 		}
 	case *ast.Join:
-		if alias != "" || source.On == nil || source.Type > ast.FullJoin {
+		if alias != "" {
 			break
 		}
-		left, err := reader.from(source.Left, "left_rows")
+		kind := joinKindNames[source.Type]
+		leftAlias, rightAlias := aliasOf(source.Left), aliasOf(source.Right)
+		left, err := reader.from(source.Left, nameOf(leftAlias))
 		if err != nil {
 			return nil, err
 		}
-		right, err := reader.from(source.Right, "right_rows")
+		right, err := reader.from(source.Right, nameOf(rightAlias))
 		if err != nil {
 			return nil, err
 		}
-		kind := strings.ToLower(strings.TrimSuffix(source.Type.String(), " JOIN"))
-		join := reader.add("join", fieldsOf("kind", kind, "on", ast.String(source.On)))
+		fields := fieldsOf("kind", kind, "on", "", "using", "", "left_alias", nameOf(leftAlias), "right_alias", nameOf(rightAlias))
+		if source.On != nil {
+			fields["on"] = ast.String(source.On)
+		}
+		var using []string
+		for _, column := range source.Using {
+			using = append(using, ast.QuoteIdent(column.Name))
+		}
+		fields["using"] = strings.Join(using, ", ")
+		join := reader.add("join", fields)
 		reader.connect(left, join, "left")
 		reader.connect(right, join, "right")
-		reader.joinRanges(source)
+		reader.joinRanges(source, leftAlias, rightAlias)
 		return join, nil
 	}
 	return nil, fmt.Errorf("unsupported FROM or alias: %w", errUnsupportedShape)
+}
+
+// joinKindNames are the join types by their syntax, as the choice of the
+// join step names them.
+var joinKindNames = map[ast.JoinType]string{
+	ast.InnerJoin: "inner", ast.LeftJoin: "left", ast.RightJoin: "right", ast.FullJoin: "full",
+	ast.LeftSemiJoin: "semi", ast.LeftAntiJoin: "anti", ast.CrossJoin: "cross",
+}
+
+// aliasOf returns the alias a source in FROM is given, or nil.
+func aliasOf(ref ast.TableRef) *ast.Ident {
+	switch source := ref.(type) {
+	case *ast.TableName:
+		return source.Alias
+	case *ast.TableFunc:
+		return source.Alias
+	case *ast.Subquery:
+		return source.Alias
+	}
+	return nil
+}
+
+func nameOf(ident *ast.Ident) string {
+	if ident == nil {
+		return ""
+	}
+	return ident.Name
 }
 
 func itemText(item *ast.SelectItem) string {

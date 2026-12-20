@@ -257,8 +257,8 @@ export function attachCompletion(row, input, spec, columns, { expanded = false }
       if (!range) return false;
       const atEnd = input.selectionStart === input.value.length;
       const append = value => apply(value, { from: input.value.length, to: input.value.length });
-      if (atEnd && column.alias === 'right_rows' && columns.some(left =>
-        left.alias === 'left_rows' && input.value.trimEnd().endsWith(columnName(left)) &&
+      if (atEnd && column.side === 'right' && columns.some(left =>
+        left.side === 'left' && input.value.trimEnd().endsWith(columnName(left)) &&
           /(?:^|\band)\s*$/i.test(input.value.trimEnd().slice(0, -columnName(left).length)))) {
         append(' = ' + columnName(column));
       } else if (range.alias && column.alias !== range.alias) {

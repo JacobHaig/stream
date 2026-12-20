@@ -233,7 +233,7 @@ func TestDamagedFloatSumIsRefused(t *testing.T) {
 	var sum FloatSum
 	sum.Add(0.1, 1)
 	whole, _ := sum.GobEncode()
-	for _, encoded := range [][]byte{nil, {0x80}, {0}, {sumSpecial, 0, 2}, {0, 0xFF, 0xFF, 0xFF, 0x7F, 1}, append(slices.Clone(whole), make([]byte, 600)...)} {
+	for _, encoded := range [][]byte{nil, {0x80}, {0}, {sumSpecial, 0, 2}, {0, 0xFF, 0xFF, 0xFF, 0x7F, 1}, append(slices.Clone(whole), make([]byte, 1100)...)} {
 		if err := new(FloatSum).GobDecode(encoded); !errors.Is(err, errState) {
 			t.Errorf("%x gives %v, want an error", encoded, err)
 		}
@@ -266,5 +266,80 @@ func BenchmarkFloatSumRead(b *testing.B) {
 		if sum.Float64() < sum.Mean(1000) {
 			b.Fatal("the sum is less than the mean")
 		}
+	}
+}
+
+// TestSquareSumsAreExact: the squares of floats, of int64s and of 128-bit
+// numbers, added and taken out with weights, are what big.Rat says, and
+// the values themselves read back exactly.
+func TestSquareSumsAreExact(t *testing.T) {
+	random := rand.New(rand.NewPCG(3, 9))
+	for name, draw := range floatDraws {
+		var values, squares FloatSum
+		wantValues, wantSquares := new(big.Rat), new(big.Rat)
+		for range 400 {
+			value, weight := draw(random), random.Int64N(7)-3
+			values.Add(value, weight)
+			squares.AddSquare(value, weight)
+			term := new(big.Rat).SetFloat64(value)
+			wantValues.Add(wantValues, new(big.Rat).Mul(term, big.NewRat(weight, 1)))
+			wantSquares.Add(wantSquares, new(big.Rat).Mul(new(big.Rat).Mul(term, term), big.NewRat(weight, 1)))
+		}
+		gotValues, finite := values.Exact()
+		gotSquares, squaresFinite := squares.Exact()
+		if !finite || !squaresFinite || gotValues.Cmp(wantValues) != 0 || gotSquares.Cmp(wantSquares) != 0 {
+			t.Errorf("%s: values %v (%t), squares %v (%t)", name, gotValues, finite, gotSquares, squaresFinite)
+		}
+	}
+	var squares SquareSum
+	want := new(big.Int)
+	modulus := new(big.Int).Lsh(big.NewInt(1), 128)
+	edges := []*big.Int{big.NewInt(math.MaxInt64), big.NewInt(math.MinInt64), big.NewInt(-1), big.NewInt(0),
+		new(big.Int).Sub(new(big.Int).Exp(big.NewInt(10), big.NewInt(38), nil), big.NewInt(1)),
+		new(big.Int).Neg(new(big.Int).Lsh(big.NewInt(1), 126))}
+	for round := range 3000 {
+		var number *big.Int
+		if round < len(edges) {
+			number = edges[round]
+		} else {
+			// Up to 127 bits and a sign, of every length.
+			number = new(big.Int).SetUint64(random.Uint64() >> (1 + random.IntN(64)))
+			number.Lsh(number, 64).Add(number, new(big.Int).SetUint64(random.Uint64()))
+			number.Rsh(number, uint(random.IntN(127)))
+			if random.IntN(2) == 0 {
+				number.Neg(number)
+			}
+		}
+		weight := random.Int64N(1<<62) - 1<<61
+		// The number in two's complement, as two words.
+		words := new(big.Int).Mod(number, modulus)
+		low := new(big.Int).And(words, new(big.Int).SetUint64(math.MaxUint64)).Uint64()
+		high := int64(new(big.Int).Rsh(words, 64).Uint64())
+		squares.Add(high, low, weight)
+		square := new(big.Int).Mul(number, number)
+		want.Add(want, square.Mul(square, big.NewInt(weight)))
+	}
+	if got := squares.Big(); got.Cmp(want) != 0 {
+		t.Fatalf("sum of squares %v, want %v", got, want)
+	}
+}
+
+// The widest sum of squares, of the smallest and the largest float64, is
+// saved and loaded again.
+func TestWidestSquareSumIsSaved(t *testing.T) {
+	var squares FloatSum
+	squares.AddSquare(5e-324, 1)
+	squares.AddSquare(math.MaxFloat64, math.MaxInt64)
+	encoded, err := squares.GobEncode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loaded FloatSum
+	if err := loaded.GobDecode(encoded); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := squares.Exact()
+	if got, _ := loaded.Exact(); got.Cmp(want) != 0 {
+		t.Fatal("the loaded sum differs")
 	}
 }

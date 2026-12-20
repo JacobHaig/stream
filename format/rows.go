@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"iter"
+	"strings"
 
 	"github.com/uhstray-io/stream/row"
 )
@@ -23,6 +24,7 @@ type rowsConfig struct {
 	allStrings bool
 	sample     int
 	comma      rune
+	hints      []row.Column
 }
 
 // WithSchema sets the schema the reader starts from, such as the schema of
@@ -30,6 +32,15 @@ type rowsConfig struct {
 // is inferred.
 func WithSchema(s *row.Schema) RowsOption {
 	return rowsOptionFunc(func(config *rowsConfig) { config.schema = s })
+}
+
+// WithHints gives the type of some columns, as Spark's schemaHints do: a
+// field of one of these names gets this type, whatever type its values
+// would infer, both in the first schema and when the field first appears
+// later. A DECIMAL hint makes the reader take the number from its text
+// exactly, never through a float. See ParseHints for the text form.
+func WithHints(columns ...row.Column) RowsOption {
+	return rowsOptionFunc(func(config *rowsConfig) { config.hints = append(config.hints, columns...) })
 }
 
 // WithEvolution sets the schema evolution mode (default row.AddNewColumns).
@@ -129,12 +140,29 @@ type evolver struct {
 	mode    row.Evolution
 	fold    bool
 	changes []row.Change
-	cache   map[string]int // field name -> position, posIgnore or posRescue
-	rescued []byte         // the _rescued_data object being built for this row
+	cache   map[string]int        // field name -> position, posIgnore or posRescue
+	rescued []byte                // the _rescued_data object being built for this row
+	hints   map[string]row.Column // by name, in lower case when fold is set
 }
 
 func newEvolver(c rowsConfig) *evolver {
-	return &evolver{schema: c.schema, mode: c.mode, fold: c.fold, cache: make(map[string]int)}
+	evolving := &evolver{schema: c.schema, mode: c.mode, fold: c.fold, cache: make(map[string]int)}
+	if len(c.hints) > 0 {
+		evolving.hints = make(map[string]row.Column, len(c.hints))
+		for _, hint := range c.hints {
+			evolving.hints[hintKey(c.fold, hint.Name)] = hint
+		}
+	}
+	return evolving
+}
+
+// hintKey is the key of a name in the hints: the name, or in lower case
+// when names fold.
+func hintKey(fold bool, name string) string {
+	if fold {
+		return strings.ToLower(name)
+	}
+	return name
 }
 
 // lookup returns the position for a field name, or ok=false if the name is
@@ -156,8 +184,14 @@ func (e *evolver) lookup(name []byte) (int, bool) {
 	return p, ok
 }
 
-// evolve merges observed into the schema.
+// evolve merges observed into the schema. A hinted column is observed with
+// its hinted type.
 func (e *evolver) evolve(observed []row.Column) error {
+	for index, column := range observed {
+		if hint, hinted := e.hints[hintKey(e.fold, column.Name)]; hinted {
+			observed[index].Kind, observed[index].Precision, observed[index].Scale = hint.Kind, hint.Precision, hint.Scale
+		}
+	}
 	obs, err := row.NewSchema(observed...)
 	if err != nil {
 		return err

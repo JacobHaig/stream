@@ -23,6 +23,7 @@ import (
 	"github.com/uhstray-io/stream/inspect"
 	"github.com/uhstray-io/stream/internal/editor"
 	"github.com/uhstray-io/stream/internal/sqlproject"
+	"github.com/uhstray-io/stream/plan"
 )
 
 // The editor endpoints serve the workspace editor: the node registry the
@@ -88,7 +89,35 @@ func (srv *Server) editorOptions(name string) editor.Options {
 			break
 		}
 	}
+	options.Shared = srv.editorShared(name)
 	return options
+}
+
+// editorShared lists the tables of the other SQL pipelines the service
+// runs. A pipeline reads them by their names, as the SQL project loader
+// offers them, so validation and preview must offer them too.
+func (srv *Server) editorShared(name string) []editor.Shared {
+	var shared []editor.Shared
+	for _, other := range srv.svc.Names() {
+		current, found := srv.svc.Pipeline(other)
+		pipeline, isSQL := current.(*sqlproject.Pipeline)
+		if other == name || !found || !isSQL {
+			continue
+		}
+		logical, err := pipeline.Plan()
+		if err != nil {
+			continue
+		}
+		for _, table := range logical.Tables {
+			location := table.Location
+			if location == "" {
+				location = plan.TableLocation(srv.cfg.storage, table.Name)
+			}
+			shared = append(shared, editor.Shared{Name: table.Name, Pipeline: other, Location: location,
+				AppendOnly: table.Kind == plan.StreamingTable && table.CDC == nil})
+		}
+	}
+	return shared
 }
 
 // handleEditorCatalog serves the node registry and the function list. The

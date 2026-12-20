@@ -31,22 +31,17 @@ func feed(r *Recorder, epochs int) time.Duration {
 }
 
 func TestReviewManyEpochsQuadratic(t *testing.T) {
-	// One timing of a short run is noisy when the machine is busy (other
-	// test packages run at the same time). The fastest of several runs is
-	// close to the real cost; quadratic cost gives a ratio near 64, linear
-	// cost near 8.
-	fastest := func(epochs int) time.Duration {
-		best := feed(NewRecorder(), epochs)
-		for range 4 {
-			best = min(best, feed(NewRecorder(), epochs))
-		}
-		return best
+	// Wall time swings with the machine's load, so this counts allocations,
+	// which do not: quadratic recording allocates near 64x for 8x epochs,
+	// linear recording near 8x.
+	allocations := func(epochs int) float64 {
+		return testing.AllocsPerRun(1, func() { feed(NewRecorder(), epochs) })
 	}
-	small := fastest(250)
-	big := fastest(2000)
+	small := allocations(250)
+	big := allocations(2000)
 	last, _ := func() (Update, bool) { recorder := NewRecorder(); feed(recorder, 300); return recorder.Last("p") }()
-	t.Logf("250 epochs: %s, 2000 epochs: %s (ratio %.1f, linear would be 8); spans kept for 300 epochs: %d", small, big, float64(big)/float64(small), len(last.Spans))
-	if float64(big)/float64(small) > 20 {
-		t.Errorf("recording cost is superlinear in epochs per update: 8x epochs took %.0fx time", float64(big)/float64(small))
+	t.Logf("250 epochs: %.0f allocations, 2000 epochs: %.0f (ratio %.1f, linear would be 8); spans kept for 300 epochs: %d", small, big, big/small, len(last.Spans))
+	if big/small > 20 {
+		t.Errorf("recording cost is superlinear in epochs per update: 8x epochs took %.0fx allocations", big/small)
 	}
 }

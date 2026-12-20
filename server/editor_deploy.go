@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -102,11 +103,23 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 			}
 			// Use the startup loader so the immutable definition carries the
 			// same defaults, budget, lineage and parallelism after a restart.
-			loaded, err := sqlproject.Load(sqlproject.Options{Root: srv.cfg.project, Storage: srv.cfg.storage, Opener: srv.cfg.opener, Secrets: srv.cfg.secrets}, []sqlproject.Spec{spec})
+			// A pipeline of the configured project is loaded with the others,
+			// so that it reads their tables by name as it did at start.
+			var definition *sqlproject.Pipeline
+			if known && srv.cfg.source != nil && slices.ContainsFunc(srv.cfg.source.Pipelines, func(declared *config.Pipeline) bool {
+				return declared.Name == name
+			}) {
+				definition, err = srv.buildPipeline(name, spec)
+			} else {
+				var loaded *sqlproject.Project
+				loaded, err = sqlproject.Load(sqlproject.Options{Root: srv.cfg.project, Storage: srv.cfg.storage, Opener: srv.cfg.opener, Secrets: srv.cfg.secrets}, []sqlproject.Spec{spec})
+				if err == nil {
+					definition = loaded.Pipelines[0]
+				}
+			}
 			if err != nil {
 				return nil, "", err
 			}
-			definition := loaded.Pipelines[0]
 			if definition.Src[0] != sql {
 				return nil, "", editor.ErrChanged
 			}

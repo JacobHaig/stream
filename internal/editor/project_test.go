@@ -41,15 +41,18 @@ func TestConcurrentEditors(t *testing.T) {
 	}
 }
 
-func TestImportRejectsLossySQL(t *testing.T) {
+// A query the canvas cannot draw as steps is kept as written in one SQL
+// query step, rather than refused or drawn as something else.
+func TestImportKeepsALossyQueryAsSQL(t *testing.T) {
 	for _, statement := range []string{
 		"CREATE STREAMING TABLE orders AS SELECT amount FROM read_files('orders', format => 'json') ORDER BY amount",
 		"CREATE STREAMING TABLE orders AS SELECT * FROM read_files('orders') LIMIT 3",
 		"CREATE STREAMING TABLE orders AS SELECT * FROM read_files('orders', skipMode => 'file')",
 		"CREATE STREAMING TABLE orders (CONSTRAINT positive EXPECT (amount > 0) ON VIOLATION QUARANTINE) AS SELECT * FROM read_files('orders')",
 	} {
-		if _, err := FromSQL("shop", statement); !errors.Is(err, errUnsupportedShape) {
-			t.Errorf("%s: expected an unsupported shape, got %v", statement, err)
+		document := roundTrips(t, statement)
+		if got := kindsOf(document); got != "sql streaming_table" {
+			t.Errorf("%s: steps %s", statement, got)
 		}
 	}
 }
@@ -161,7 +164,7 @@ func TestProjectRejectsAliasedLayout(t *testing.T) {
 
 func TestDeployRefusesUnsupportedBase(t *testing.T) {
 	project := Project{Root: t.TempDir()}
-	const original = "CREATE STREAMING TABLE orders AS SELECT amount FROM read_files('orders', format => 'json') ORDER BY amount"
+	const original = "CREATE MATERIALIZED VIEW orders AS SELECT 1 AS one; CREATE MATERIALIZED VIEW orders AS SELECT 2 AS two"
 	if err := os.Mkdir(filepath.Join(project.Root, "shop"), 0755); err != nil {
 		t.Fatal(err)
 	}

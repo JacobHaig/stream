@@ -117,7 +117,7 @@ func (x *csvRows) start() error {
 		// An existing column that takes every sampled cell (a String column
 		// takes any text) is observed as its own kind.
 		if p, ok := x.ev.lookup([]byte(h)); ok {
-			col := x.ev.schema.Column(p).Kind
+			col := x.ev.schema.Column(p)
 			fits := true
 			for sampled, rec := range x.sample {
 				if rec[i] != "" && !setCell(&scratch, 0, col, rec[i]) {
@@ -129,7 +129,7 @@ func (x *csvRows) start() error {
 				}
 			}
 			if fits {
-				k = col
+				k = col.Kind
 			}
 			scratch.Reset()
 		}
@@ -199,11 +199,11 @@ func (x *csvRows) build(rec []string) (row.Row, error) {
 		case cell == "":
 			continue
 		}
-		col := ev.schema.Column(p).Kind
+		col := ev.schema.Column(p)
 		if setCell(&x.b, p, col, cell) {
 			continue
 		}
-		if ev.mode == row.Rescue && !row.CanWiden(col, cellKind(cell)) {
+		if ev.mode == row.Rescue && !row.CanWiden(col.Kind, cellKind(cell)) {
 			x.rescue(i, cell)
 			continue
 		}
@@ -220,14 +220,14 @@ func (x *csvRows) build(rec []string) (row.Row, error) {
 		for _, i := range x.pend {
 			p := x.pos[i]
 			col := ev.schema.Column(p)
-			if setCell(&x.b, p, col.Kind, rec[i]) {
+			if setCell(&x.b, p, col, rec[i]) {
 				continue
 			}
 			if ev.mode == row.Rescue {
 				x.rescue(i, rec[i])
 				continue
 			}
-			return row.Row{}, fmt.Errorf("column %q: %q does not fit %s column: %w", col.Name, rec[i], col.Kind, row.ErrTypeConflict)
+			return row.Row{}, fmt.Errorf("column %q: %q does not fit %s column: %w", col.Name, rec[i], col.TypeName(), row.ErrTypeConflict)
 		}
 	}
 	ev.flushRescued(&x.b)
@@ -239,9 +239,11 @@ func (x *csvRows) rescue(i int, cell string) {
 	x.ev.rescue([]byte(x.header[i]), raw)
 }
 
-// setCell stores a non-empty cell at pos if it parses as the column's kind.
-func setCell(b *row.Builder, pos int, col row.Kind, cell string) bool {
-	switch col {
+// setCell stores a non-empty cell at pos if it parses as the column's type.
+func setCell(b *row.Builder, pos int, column row.Column, cell string) bool {
+	switch column.Kind {
+	case row.KindDecimal:
+		return setDecimal(b, pos, column, cell)
 	case row.KindString:
 		b.SetString(pos, cell)
 	case row.KindInt:

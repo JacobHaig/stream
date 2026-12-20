@@ -1,7 +1,6 @@
 package editor
 
 import (
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -100,9 +99,12 @@ func TestTableJoinAndReference(t *testing.T) {
 }
 
 func TestTableLocationRequired(t *testing.T) {
-	for _, name := range []string{"unknown", "`unknown`", "other.orders", "`./lake/a` AS unexpected"} {
-		if _, err := FromSQL("shop", "CREATE MATERIALIZED VIEW copied AS SELECT * FROM "+name); !errors.Is(err, errUnsupportedShape) {
-			t.Errorf("%s: %v", name, err)
+	// A name is a table of another pipeline. A qualified name or an alias
+	// is kept as written.
+	for name, want := range map[string]string{"unknown": "read_table materialized_view", "`unknown`": "read_table materialized_view",
+		"other.orders": "sql materialized_view", "`./lake/a` AS unexpected": "sql materialized_view"} {
+		if got := kindsOf(roundTrips(t, "CREATE MATERIALIZED VIEW copied AS SELECT * FROM "+name)); got != want {
+			t.Errorf("%s: steps %s, want %s", name, got, want)
 		}
 	}
 	doc, err := FromSQL("shop", "CREATE MATERIALIZED VIEW copied AS SELECT * FROM `./lake/customers`")

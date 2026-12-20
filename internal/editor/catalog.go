@@ -54,6 +54,20 @@ const (
 	FieldKafkaConnection FieldType = "kafka_connection"
 	// FieldTableName names a table this pipeline writes.
 	FieldTableName FieldType = "table_name"
+	// FieldSQL is SQL as a person wrote it: a whole query or a whole
+	// statement, kept as it is.
+	FieldSQL FieldType = "sql"
+	// FieldExpectations is what goes between the brackets after a table's
+	// name: expectations, table rules and column definitions, separated by
+	// commas, as written.
+	FieldExpectations FieldType = "expectations"
+	// FieldTableOptions holds the clauses of a table definition between
+	// its comment and AS: CONTRACT, TBLPROPERTIES, PARTITIONED BY and
+	// CLUSTER BY, as written.
+	FieldTableOptions FieldType = "table_options"
+	// FieldReadOptions holds the named arguments of read_files that have
+	// no field of their own, such as ingestMode => 'permissive'.
+	FieldReadOptions FieldType = "read_options"
 )
 
 // Field is one entry of a node's form.
@@ -114,7 +128,7 @@ var Kinds = map[string]*Kind{}
 // PaletteOrder is the order the palette draws the kinds in. It is spelled
 // out rather than sorted, because a palette reads best in the order a
 // pipeline is built.
-var PaletteOrder = []string{"read_files", "read_table", "read_manual", "read_kafka", "read_delta", "filter", "with_column", "rename_column", "drop_columns", "cast_column", "fill_missing", "clean_text", "date_part", "select", "project", "distinct", "aggregate", "join", "streaming_table", "materialized_view"}
+var PaletteOrder = []string{"read_files", "read_table", "read_manual", "read_kafka", "read_delta", "filter", "with_column", "rename_column", "drop_columns", "cast_column", "fill_missing", "clean_text", "date_part", "select", "project", "distinct", "aggregate", "join", "streaming_table", "materialized_view", "sql", "sql_statement"}
 
 // Palette returns the kinds in palette order, for the browser.
 func Palette() []*Kind {
@@ -186,6 +200,9 @@ func init() {
 				Choices: []string{"json", "csv"}, Default: "json"},
 			{Name: "max_files", Label: "Files per run", Type: FieldNumber,
 				Help: "At most this many new files are read in one run. Empty means no limit."},
+			{Name: "options", Label: "Other options", Type: FieldReadOptions,
+				Placeholder: "ingestMode => 'permissive'",
+				Help:        "Other read_files options, separated by commas, such as schemaEvolutionMode => 'addNewColumns'."},
 		},
 		Summary: "{folder}",
 		Build: func(node *Node, _ []relation) relation {
@@ -194,13 +211,17 @@ func init() {
 			if node.Field("max_files") != "" {
 				call = joinText(call, plain(", maxFilesPerEpoch => "), typed(node, "max_files"))
 			}
+			if node.Field("options") != "" {
+				call = joinText(call, plain(", "), inlineExpression(node, "options"))
+			}
 			return relation{from: joinText(call, plain(")"))}
 		},
 	})
 
 	register(&Kind{
 		Name: "read_table", Label: "Read table", Group: GroupSource,
-		Help:    "Read an existing Stream table and follow its changes. Write the result to a materialized view.",
+		Help: "Read an existing Stream table and follow its changes: a table of another pipeline by its name, " +
+			"or any table by its location. Write the result to a materialized view.",
 		Outputs: rowsOut, Retracts: true,
 		Fields: []Field{
 			{Name: "location", Label: "Table", Type: FieldCatalogTable, Required: true},
@@ -325,7 +346,7 @@ func init() {
 		Summary: "Unique rows",
 		Build: func(_ *Node, inputs []relation) relation {
 			out := inputs[0]
-			if out.distinct {
+			if out.distinct || out.raw != nil {
 				out = relation{from: nested(out)}
 			}
 			out.distinct = true
@@ -354,34 +375,90 @@ func init() {
 
 	register(&Kind{
 		Name: "join", Label: "Join", Group: GroupTransform,
-		Help:     "Match rows of two inputs on a condition.",
+		Help:     "Match rows of two inputs on a condition or on columns with the same name.",
 		Retracts: true,
 		Inputs: []Port{
 			{Name: "left", Label: "Left",
-				Hint: "Choose the first set of rows. Use left_rows in the condition."},
+				Hint: "Choose the first set of rows. Use the left name in the condition."},
 			{Name: "right", Label: "Right",
-				Hint: "Choose the rows to match. Use right_rows in the condition."},
+				Hint: "Choose the rows to match. Use the right name in the condition."},
 		},
 		Outputs: rowsOut,
 		Fields: []Field{
 			{Name: "kind", Label: "Join type", Type: FieldChoice, Required: true,
-				Choices: []string{"inner", "left", "right", "full"}, Default: "inner"},
-			{Name: "on", Label: "Matching rows where", Type: FieldExpression, Required: true,
-				Placeholder: "left_rows.nodeID = right_rows.customer_id"},
+				Choices: joinKindOrder, Default: "inner"},
+			{Name: "on", Label: "Matching rows where", Type: FieldExpression,
+				Placeholder: "left_rows.id = right_rows.customer_id",
+				Help:        "A condition over both inputs. Leave it empty when you give matching columns."},
+			{Name: "using", Label: "Matching columns", Type: FieldColumns,
+				Placeholder: "customer_id", Help: "Columns with the same name in both inputs, instead of a condition."},
+			{Name: "left_alias", Label: "Left name", Type: FieldText, Default: "left_rows",
+				Help: "The name of the left rows in the condition. Empty means the table's own name."},
+			{Name: "right_alias", Label: "Right name", Type: FieldText, Default: "right_rows",
+				Help: "The name of the right rows in the condition. Empty means the table's own name."},
 		},
 		Summary: "{kind} on {on}",
 		Build: func(node *Node, inputs []relation) relation {
-			side := func(rel relation, alias string) text {
-				if rel.plainSource() && !rel.join {
-					return joinText(rel.from, plain(" AS ", alias))
+			// A join on the left with no name of its own stays one flat
+			// chain, a JOIN b ON ... JOIN c ON ..., so that the names in
+			// both conditions keep their meaning.
+			side := func(rel relation, field string) text {
+				named := text(nil)
+				switch {
+				case node.Field(field) != "":
+					named = joinText(plain(" AS "), identField(node, field))
+				case node.alias(field) != "":
+					named = plain(" AS " + ast.QuoteIdent(node.alias(field)))
+				case rel.name != "":
+					named = plain(" AS " + ast.QuoteIdent(rel.name))
 				}
-				return joinText(nested(rel), plain(" AS ", alias))
+				if rel.plainSource() && (!rel.join || field == "left_alias" && named == nil) {
+					return joinText(rel.from, named)
+				}
+				return joinText(nested(rel), named)
 			}
-			kindWord := strings.ToUpper(orPlaceholder(node.Field("kind"), "inner"))
-			return relation{join: true, from: joinText(side(inputs[0], "left_rows"),
-				plain(" ", kindWord, " JOIN "), side(inputs[1], "right_rows"),
-				plain(" ON "), typed(node, "on"))}
+			kindWord := joinWords[node.Field("kind")]
+			if kindWord == "" {
+				kindWord = strings.ToUpper(orPlaceholder(node.Field("kind"), "inner")) + " JOIN"
+			}
+			from := joinText(side(inputs[0], "left_alias"), plain(" ", kindWord, " "), side(inputs[1], "right_alias"))
+			switch {
+			case node.Field("using") != "":
+				from = joinText(from, plain(" USING ("), inlineExpression(node, "using"), plain(")"))
+			case node.Field("kind") != "cross":
+				from = joinText(from, plain(" ON "), typed(node, "on"))
+			}
+			return relation{join: true, from: from}
 		},
+	})
+
+	register(&Kind{
+		Name: "sql", Label: "SQL query", Group: GroupSource,
+		Help: "A query written in SQL, kept as it is. Name the tables it reads in the query. " +
+			"The editor uses this step for a query it cannot draw as steps.",
+		Outputs: rowsOut,
+		Fields: []Field{
+			{Name: "query", Label: "Query", Type: FieldSQL, Required: true,
+				Placeholder: "SELECT customer_id, count(*) AS orders FROM orders GROUP BY customer_id HAVING count(*) > 1",
+				Help:        "One SELECT, with no semicolon at the end."},
+		},
+		Summary: "{query}",
+		Build: func(node *Node, _ []relation) relation {
+			return relation{raw: inlineExpression(node, "query")}
+		},
+	})
+
+	register(&Kind{
+		Name: "sql_statement", Label: "SQL statement", Group: GroupSink,
+		Help: "A statement written in SQL, kept as it is, such as CREATE FLOW ... AS AUTO CDC INTO. " +
+			"The editor uses this step for a statement it cannot draw as steps.",
+		Fields: []Field{
+			{Name: "statement", Label: "Statement", Type: FieldSQL, Required: true,
+				Placeholder: "CREATE STREAMING TABLE customers",
+				Help:        "One statement, with no semicolon at the end."},
+		},
+		Summary: "{statement}",
+		Build:   func(*Node, []relation) relation { return relation{} },
 	})
 
 	for _, sink := range []struct {
@@ -399,11 +476,28 @@ func init() {
 			Fields: []Field{
 				{Name: "name", Label: "Table name", Type: FieldTableName, Required: true, Placeholder: "gold_sales"},
 				{Name: "comment", Label: "Comment", Type: FieldText, Help: "Shown in the catalog."},
+				{Name: "expectations", Label: "Expectations", Type: FieldExpectations,
+					Placeholder: "CONSTRAINT positive_amount EXPECT (amount > 0) ON VIOLATION DROP ROW",
+					Help: "Rules each row must meet, separated by commas. Without ON VIOLATION a failing row is kept and counted; " +
+						"DROP ROW drops it, QUARANTINE keeps it aside and FAIL UPDATE stops the update. " +
+						"Table rules (GATE) and column definitions go here too."},
+				{Name: "options", Label: "Table options", Type: FieldTableOptions,
+					Placeholder: "TBLPROPERTIES ('pipelines.reset.allowed' = 'false')",
+					Help:        "CONTRACT, TBLPROPERTIES, PARTITIONED BY and CLUSTER BY, as SQL."},
 			},
 			Summary: "{name}",
 			Build:   func(_ *Node, inputs []relation) relation { return inputs[0] },
 		})
 	}
+}
+
+// joinKindOrder are the join types, as the choice shows them.
+var joinKindOrder = []string{"inner", "left", "right", "full", "semi", "anti", "cross"}
+
+// joinWords are the words each join type is written with.
+var joinWords = map[string]string{
+	"inner": "INNER JOIN", "left": "LEFT JOIN", "right": "RIGHT JOIN", "full": "FULL JOIN",
+	"semi": "LEFT SEMI JOIN", "anti": "LEFT ANTI JOIN", "cross": "CROSS JOIN",
 }
 
 func orPlaceholder(value, placeholder string) string {

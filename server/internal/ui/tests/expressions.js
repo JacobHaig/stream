@@ -18,7 +18,8 @@ const kinds = [
     help: 'Keep one copy of each row across all columns.', fields: [] },
   { name: 'aggregate', label: 'Group and total', group: 'transform', inputs: rows,
     fields: [{ name: 'aggregates', label: 'Totals', type: 'aggregates' }] },
-  { name: 'output', label: 'Materialized view', group: 'sink', inputs: rows, fields: [{ name: 'name', label: 'Name' }] },
+  { name: 'output', label: 'Materialized view', group: 'sink', inputs: rows,
+    fields: [{ name: 'name', label: 'Name' }, { name: 'expectations', type: 'expectations', label: 'Expectations' }] },
 ].map(kind => ({ ...kind, outputs: rows }));
 const functions = [
   { name: 'abs', signature: 'abs(value)', class: 'scalar', returns: 'number' },
@@ -30,7 +31,8 @@ const nodes = [
   { id: 'orders', kind: 'source', fields: { name: 'orders' }, position: { x: 0, y: 0 } },
   { id: 'buyers', kind: 'source', fields: { name: 'buyers' }, position: { x: 0, y: 120 } },
   { id: 'joined', kind: 'join', fields: { kind: 'inner', on: condition }, position: { x: 290, y: 60 } },
-  { id: 'output', kind: 'output', fields: { name: 'regional_orders' }, position: { x: 580, y: 60 } },
+  { id: 'output', kind: 'output', position: { x: 580, y: 60 }, fields: { name: 'regional_orders',
+    expectations: "CONSTRAINT positive EXPECT (amount > 0) ON VIOLATION DROP ROW, -- not 'CONSTRAINT x'\n  CONSTRAINT `known rows` GATE (row_count() > 0)" } },
 ];
 const edges = [['orders', 'joined', 'left'], ['buyers', 'joined', 'right'], ['joined', 'output', 'rows']]
   .map(([from, to, port]) => ({ from, to, from_port: 'rows', to_port: port }));
@@ -86,6 +88,13 @@ async function run() {
   type('regional_orders');
   press('Enter');
   assert(document.activeElement.dataset.node === 'output', 'Find the output from the overview');
+  assert(find('[data-node=output] .ed-rules').textContent === '\u2713 2' &&
+    find('[data-node=output]').getAttribute('aria-label').includes('2 expectations: positive, known rows'), 'Count the rules of an output');
+  if (!narrow) {
+    const rules = [...document.querySelectorAll('.ed-rule-list li')].map(item => item.textContent);
+    assert(rules.join() === 'positive expect · drop row,known rows gate · keep the row and count it', 'List the rules: ' + rules);
+    assert(find('#ed-field-expectations').rows >= 4, 'Edit expectations as text');
+  }
   find('#ed-fit-btn').click();
   command('inner on');
   if (narrow) {

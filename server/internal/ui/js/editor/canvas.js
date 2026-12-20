@@ -7,7 +7,7 @@ import { s, label, DECISION_LABEL } from '../util.js';
 import {
   NODE_WIDTH, NODE_HEIGHT, PORT_RADIUS, kindOf, inputPorts, outputPorts,
   portPosition, edgePoints, curve, hitTest, nodeById, summary, order,
-  connect, removeNode, makeNode, freeInput, hasOutput, newNodeId,
+  connect, removeNode, makeNode, freeInput, hasOutput, newNodeId, expectationRules,
 } from './model.js';
 
 const CLICK_SLOP = 4; // pixels of movement that still count as a click
@@ -58,7 +58,8 @@ export function createCanvas(host, doc, handlers) {
     const title = s('text', { class: 'ed-title', x: 16, y: 23 });
     const detail = s('text', { class: 'ed-detail', x: 16, y: 41 });
     const badge = s('text', { class: 'ed-badge', x: 16, y: 59 });
-    group.append(box, stripe, title, detail, badge);
+    const rules = s('text', { class: 'ed-rules', x: NODE_WIDTH - 12, y: 23, 'text-anchor': 'end' });
+    group.append(box, stripe, title, detail, badge, rules);
     // A step with more than one input names its ports beside them, so the
     // "Right" a problem talks about is somewhere a person can see.
     const named = inputPorts(node).length > 1;
@@ -79,7 +80,7 @@ export function createCanvas(host, doc, handlers) {
       group.append(s('circle', { class: 'ed-port ed-port-out', 'data-port': port.name,
         cx: at.x - node.position.x, cy: at.y - node.position.y, r: PORT_RADIUS }));
     }
-    nodeParts.set(node.id, { node, group, title, detail, badge, inputs });
+    nodeParts.set(node.id, { node, group, title, detail, badge, rules, inputs });
     return group;
   }
 
@@ -169,6 +170,9 @@ export function createCanvas(host, doc, handlers) {
     const kind = kindOf(node.kind) || { label: node.kind };
     parts.group.setAttribute('transform', `translate(${node.position.x} ${node.position.y})`);
     parts.title.textContent = kind.label;
+    // An output with expectations shows how many rules check its rows.
+    const rules = expectationRules(node.fields?.expectations);
+    parts.rules.textContent = rules.length ? '\u2713 ' + rules.length : '';
     const table = handlers.tableLabel?.(node);
     const detail = table ?? summary(node);
     parts.detail.textContent = table?.length > 26 ? '…' + table.slice(-25) : clip(detail, 26);
@@ -206,6 +210,11 @@ export function createCanvas(host, doc, handlers) {
 
   function ariaLabel(node, kind, detail, found, problem) {
     const parts = [kind.label, detail];
+    const rules = expectationRules(node.fields?.expectations);
+    if (rules.length) {
+      parts.push(rules.length + (rules.length === 1 ? ' expectation: ' : ' expectations: ') +
+        rules.map(rule => rule.name).join(', '));
+    }
     if (problem) parts.push(...problems.get(node.id).map(issue => issue.message));
     else if (found && found.state === 'ok') parts.push(found.columns.length + ' columns out');
     else if (found?.state === 'waiting') parts.push('waiting for input');

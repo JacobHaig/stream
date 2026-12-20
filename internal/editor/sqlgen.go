@@ -3,6 +3,7 @@ package editor
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -35,6 +36,13 @@ type relation struct {
 	items    text // nil means *
 	where    text
 	groupBy  text
+	// raw is a whole query as a person wrote it. A relation with raw set
+	// has no other part, and a step after it reads it as a subquery.
+	raw text
+	// name is the name SQL a person wrote uses for this relation when it
+	// is a side of a join with no name of its own. Only the expanded
+	// shape sets it, where each table has the name of its node.
+	name string
 }
 
 // text is a run of SQL made of pieces.
@@ -77,13 +85,13 @@ func joinText(parts ...text) text {
 // plainSource reports whether a relation is only a FROM, so that the next
 // step can add its own clauses to it instead of nesting it.
 func (rel relation) plainSource() bool {
-	return !rel.distinct && rel.items == nil && rel.where == nil && rel.groupBy == nil
+	return rel.raw == nil && !rel.distinct && rel.items == nil && rel.where == nil && rel.groupBy == nil
 }
 
 // open returns a relation the next step can add clauses to: the relation
 // itself when it has none that would be in the way, else a nested query.
 func (rel relation) open(allowWhere bool) relation {
-	if !rel.distinct && rel.items == nil && rel.groupBy == nil && (allowWhere || rel.where == nil) {
+	if rel.raw == nil && !rel.distinct && rel.items == nil && rel.groupBy == nil && (allowWhere || rel.where == nil) {
 		return rel
 	}
 	return relation{from: nested(rel)}
@@ -195,6 +203,10 @@ func (emit *emitter) pieces(parts text, indent string) {
 
 // relation writes one SELECT, one clause per line.
 func (emit *emitter) relation(rel relation, indent string) {
+	if rel.raw != nil {
+		emit.pieces(rel.raw, indent)
+		return
+	}
 	emit.write("SELECT ")
 	if rel.distinct {
 		emit.write("DISTINCT ")
@@ -213,6 +225,25 @@ func (emit *emitter) relation(rel relation, indent string) {
 	if rel.groupBy != nil {
 		emit.write("\n" + indent + "GROUP BY ")
 		emit.pieces(rel.groupBy, indent)
+	}
+}
+
+// declarations writes what an output declares between its name and AS:
+// its expectations, its comment and its table options. The expanded shape
+// leaves out the comment, which only the catalog shows, and a contract
+// that names its inputs, because there each input is a step's table.
+func (emit *emitter) declarations(node *Node, expanded bool) {
+	if node.Field("expectations") != "" {
+		emit.write(" (\n  ")
+		emit.pieces(typed(node, "expectations"), "")
+		emit.write("\n)")
+	}
+	if comment := node.Fields["comment"]; comment != "" && !expanded {
+		emit.write("\nCOMMENT " + ast.QuoteString(comment))
+	}
+	if options := node.Field("options"); options != "" && !(expanded && namesInputs(options)) {
+		emit.write("\n")
+		emit.pieces(inlineExpression(node, "options"), "")
 	}
 }
 
@@ -253,10 +284,26 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 
 	if mode == Expanded {
 		retracts := document.retracting(order)
+		// SQL a person wrote names this pipeline's tables by their own
+		// names. Each output then also gets a table under its own name,
+		// which reads the output's table.
+		named := slices.ContainsFunc(document.Nodes, func(node *Node) bool {
+			return included(node.NodeID) && (node.Kind == "sql" || node.Kind == "sql_statement" ||
+				node.Kind == "read_table" && TableName(node.Field("location")))
+		})
+		folded := map[string]relation{}
 		for _, nodeID := range order {
 			node := document.Lookup(nodeID)
 			kind, known := Kinds[node.Kind]
 			if !known || !included(nodeID) {
+				continue
+			}
+			if node.Kind == "sql_statement" {
+				emit := newEmitter(nodeID+".sql", &sql.spans)
+				emit.pieces(inlineExpression(node, "statement"), "")
+				emit.write(";\n")
+				sql.Files = append(sql.Files, File{Name: nodeID + ".sql", Text: emit.buf.String()})
+				sql.Tables[nodeID] = statementTable(node.Fields["statement"])
 				continue
 			}
 			inputs := make([]relation, len(wired[nodeID]))
@@ -266,10 +313,22 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 					ready = false
 					break
 				}
-				inputs[index] = relation{from: plain(ast.QuoteIdent(sql.Tables[upstream]))}
+				inputs[index] = relation{from: plain(ast.QuoteIdent(sql.Tables[upstream])), name: document.tableName(upstream)}
 			}
 			if !ready {
 				continue
+			}
+			// A join with a side that has no name of its own is SQL a
+			// person wrote, whose expressions name the tables it joins. The
+			// steps below it, up to the output, read it the way the saved
+			// SQL does: a join with no name for its left side continues it
+			// as one flat chain, a JOIN b ON ... JOIN c ON ..., and any
+			// other step adds its clauses to it.
+			readsJoin := false
+			if len(inputs) > 0 && kind.Group != GroupSink && (node.Kind != "join" || node.alias("left_alias") == "") {
+				if left, known := folded[wired[nodeID][0]]; known {
+					inputs[0], readsJoin = left, true
+				}
 			}
 			tableKind := "STREAMING TABLE"
 			if retracts[nodeID] {
@@ -279,9 +338,20 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 				tableKind = kind.TableKind
 			}
 			emit := newEmitter(nodeID+".sql", &sql.spans)
-			emit.write("CREATE " + tableKind + " " + ast.QuoteIdent(nodeID) + " AS\n")
-			emit.relation(kind.Build(node, inputs), "")
+			emit.write("CREATE " + tableKind + " " + ast.QuoteIdent(nodeID))
+			if kind.Group == GroupSink {
+				emit.declarations(node, true)
+			}
+			emit.write(" AS\n")
+			built := kind.Build(node, inputs)
+			if readsJoin || node.Kind == "join" && (node.alias("left_alias") == "" || node.alias("right_alias") == "") {
+				folded[nodeID] = built
+			}
+			emit.relation(built, "")
 			emit.write(";\n")
+			if name := node.Field("name"); named && kind.Group == GroupSink && name != "" {
+				emit.write("\nCREATE " + tableKind + " " + ast.QuoteIdent(name) + " AS SELECT * FROM " + ast.QuoteIdent(nodeID) + ";\n")
+			}
 			sql.Files = append(sql.Files, File{Name: nodeID + ".sql", Text: emit.buf.String()})
 			sql.Tables[nodeID] = nodeID
 		}
@@ -307,6 +377,14 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 		}
 		node := document.Lookup(nodeID)
 		kind := Kinds[node.Kind]
+		if node.Kind == "sql_statement" {
+			emit.write("\n")
+			emit.pieces(inlineExpression(node, "statement"), "")
+			emit.write(";\n")
+			sql.Tables[nodeID] = statementTable(node.Fields["statement"])
+			sinks = append(sinks, nodeID)
+			continue
+		}
 		name := node.Field("name")
 		if name == "" {
 			continue
@@ -316,9 +394,7 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 			return nil, err
 		}
 		emit.write("\nCREATE " + kind.TableKind + " " + ast.QuoteIdent(name))
-		if comment := node.Fields["comment"]; comment != "" {
-			emit.write("\nCOMMENT " + ast.QuoteString(comment))
-		}
+		emit.declarations(node, false)
 		emit.write(" AS\n")
 		emit.relation(body, "")
 		emit.write(";\n")
@@ -342,6 +418,20 @@ func (document *Document) Generate(mode Mode, only map[string]bool) (*SQL, error
 	}
 	sql.Files = []File{{Name: document.Pipeline + ".sql", Text: output}}
 	return sql, nil
+}
+
+// tableName is the name SQL a person wrote uses for the rows of a step:
+// the name of an output, or the name a read_table step reads. Other steps
+// have none.
+func (document *Document) tableName(nodeID string) string {
+	node := document.Lookup(nodeID)
+	switch {
+	case Kinds[node.Kind].Group == GroupSink:
+		return node.Field("name")
+	case node.Kind == "read_table" && TableName(node.Field("location")):
+		return node.Field("location")
+	}
+	return ""
 }
 
 // fold returns the relation a node produces with the steps feeding it

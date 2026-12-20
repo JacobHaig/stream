@@ -33,6 +33,13 @@ of its type fails the run with "number out of range"; it never wraps
 around and never becomes NULL. This includes BIGINT `+`, `-`, `*`,
 unary minus and `abs`. Write `DOUBLE` for an 8-byte float: bare `FLOAT`
 and `REAL` are refused, because Spark reads them as 4-byte floats.
+A file source reads a `DECIMAL` column from the digits in the file when
+the table declares it and selects it unchanged, or when `schemaHints`
+names it (see below), so 38 digits survive the read.
+`var_pop`, `var_samp` (`variance`), `stddev_pop` and `stddev_samp`
+(`stddev`, `std`) return a `DOUBLE`, as in Spark. They keep exact sums of
+the values and of their squares, so an update or a delete gives what a
+full recompute gives.
 
 ## Quick start
 
@@ -110,8 +117,9 @@ update a supported pipeline already loaded by the service.
 Delta reads start with a snapshot and track added and removed files.
 Use a materialized view for this input. Keep all JSON commits from version
 zero and any files needed by pending updates. This reader cannot start
-from a Delta checkpoint, and it refuses nested types, DECIMAL columns,
-deletion vectors and column mapping. A large overwrite with retractions
+from a Delta checkpoint, and it refuses nested types, deletion vectors and
+column mapping. A Delta `decimal(p,s)` column reads as an exact
+`DECIMAL(p, s)`. A large overwrite with retractions
 must fit in memory. See [the reader limitations](source/delta/delta.go).
 
 Grant server credentials access only to data that pipeline authors may read.
@@ -199,6 +207,13 @@ defaults:
   allows them only during the initial load, and `locked` keeps the
   schema inferred from the sample. A forbidden change fails the epoch
   even in permissive mode.
+- `schemaHints => 'amount DECIMAL(12, 2), id BIGINT'` gives some columns
+  a type instead of the inferred one, as in Spark. A `DECIMAL` column is
+  read from the digits in the file (a JSON number, a JSON string or a CSV
+  cell), so 38 digits stay exact; through a `DOUBLE` only about 15 do.
+  A table that declares a `DECIMAL` column and selects it unchanged from
+  `read_files` (`SELECT *` or `SELECT amount`) gets this hint without
+  asking. A value with more digits than the type allows is a bad record.
 
 The dashboard flags skipped input and read retries on the update page.
 In `/metrics`, filter `stream_source_retries_total` and

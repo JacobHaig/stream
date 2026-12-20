@@ -2,6 +2,7 @@ package editor
 
 import (
 	"regexp"
+	"slices"
 	"testing"
 )
 
@@ -15,7 +16,7 @@ func TestRegistryRoundTrip(t *testing.T) {
 		&Node{NodeID: "raw", Kind: "streaming_table", Fields: fieldsOf("name", "orders", "comment", "source")},
 		&Node{NodeID: "added", Kind: "with_column", Fields: fieldsOf("name", "ref", "expression", "nodeID")},
 		&Node{NodeID: "picked", Kind: "select", Fields: fieldsOf("columns", "ref")},
-		&Node{NodeID: "matched", Kind: "join", Fields: fieldsOf("kind", "inner", "on", "left_rows.nodeID = right_rows.ref")},
+		&Node{NodeID: "matched", Kind: "join", Fields: fieldsOf("kind", "inner", "on", "left_rows.nodeID = right_rows.ref", "left_alias", "left_rows", "right_alias", "right_rows")},
 		&Node{NodeID: "joined", Kind: "materialized_view", Fields: fieldsOf("name", "joined", "comment", "matches")})
 	doc.Edges[0].FromNode = "raw"
 	doc.Edges = append(doc.Edges,
@@ -64,8 +65,14 @@ func TestRegistryRoundTrip(t *testing.T) {
 		}
 	}
 	// Exercise remote sources without needing a broker or storage credentials.
-	remote, err := FromSQL("remote", `CREATE OR REFRESH STREAMING TABLE messages AS SELECT * FROM STREAM read_kafka('prod','orders');
- CREATE OR REFRESH MATERIALIZED VIEW archive AS SELECT * FROM read_delta('lake/O''Brien');`)
+	// The same for the steps of SQL the planner does not take as it is.
+	remote, err := FromSQL("remote", `CREATE OR REFRESH STREAMING TABLE messages (CONSTRAINT keyed EXPECT (key IS NOT NULL) ON VIOLATION DROP ROW)
+TBLPROPERTIES ('pipelines.reset.allowed' = 'false') AS SELECT * FROM STREAM read_kafka('prod','orders');
+ CREATE OR REFRESH MATERIALIZED VIEW archive (CONSTRAINT dated EXPECT (day IS NOT NULL)) CLUSTER BY (day) AS SELECT * FROM read_delta('lake/O''Brien');
+CREATE MATERIALIZED VIEW paired AS SELECT * FROM messages JOIN archive USING (key);
+CREATE MATERIALIZED VIEW counted AS SELECT key, count(*) AS n FROM messages GROUP BY key HAVING count(*) > 1;
+CREATE STREAMING TABLE landed AS SELECT * FROM read_files('landing', format => 'json', ingestMode => 'permissive');
+CREATE FLOW more AS INSERT INTO landed BY NAME SELECT * FROM read_files('more', format => 'json');`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,28 +93,31 @@ func TestRegistryRoundTrip(t *testing.T) {
 	parsed.Nodes = append(parsed.Nodes, reopened.Nodes...)
 	token := regexp.MustCompile(`\{(\w+)\}`)
 	for _, kind := range Palette() {
-		var example *Node
-		for _, node := range parsed.Nodes {
-			if node.Kind == kind.Name {
-				example = node
-				break
+		// Some step of the kind fills in each field.
+		filled := func(field string) bool {
+			for _, node := range parsed.Nodes {
+				if node.Kind == kind.Name && node.Field(field) != "" {
+					return true
+				}
 			}
+			return false
 		}
-		if example == nil || kind.Summary == "" {
+		if !slices.ContainsFunc(parsed.Nodes, func(node *Node) bool { return node.Kind == kind.Name }) || kind.Summary == "" {
 			t.Fatalf("missing registry example or summary for %s", kind.Name)
 		}
 		for _, field := range kind.Fields {
-			if field.Label == "" || example.Field(field.Name) == "" {
+			if field.Label == "" || !filled(field.Name) {
 				t.Errorf("missing field %s.%s", kind.Name, field.Name)
 			}
 			switch field.Type {
-			case FieldChoice, FieldNumber, FieldExpression, FieldColumns, FieldAggregates, FieldText, FieldTableName, FieldFolder, FieldCatalogTable, FieldManualCSV, FieldKafkaConnection, FieldProjections, FieldColumn:
+			case FieldChoice, FieldNumber, FieldExpression, FieldColumns, FieldAggregates, FieldText, FieldTableName, FieldFolder, FieldCatalogTable, FieldManualCSV, FieldKafkaConnection, FieldProjections, FieldColumn,
+				FieldSQL, FieldExpectations, FieldTableOptions, FieldReadOptions:
 			default:
 				t.Errorf("unhandled control %s", field.Type)
 			}
 		}
 		for _, match := range token.FindAllStringSubmatch(kind.Summary, -1) {
-			if example.Field(match[1]) == "" {
+			if !filled(match[1]) {
 				t.Errorf("unknown summary field %s.%s", kind.Name, match[1])
 			}
 		}
