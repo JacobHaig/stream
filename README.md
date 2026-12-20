@@ -329,7 +329,7 @@ commit a separate version. Check the error after each call.
 
 Every commit makes a new version of a table. A materialized view can read
 an older version of a table of another pipeline with `AT (...)` after the
-table name, in the Snowflake form ([ADR-0032](plans/architecture/2026/2026-12.md)):
+table name, in the Snowflake form ([ADR-0033](plans/architecture/2026/2026-12.md)):
 
 ```sql
 CREATE MATERIALIZED VIEW orders_at_release AS

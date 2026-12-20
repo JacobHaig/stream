@@ -507,7 +507,7 @@ A **tag** names one version of a table. Clean-up (vacuum and log clean-up)
 never deletes what a tagged version needs, so the version stays readable
 until the tag is deleted: SQL reads it with `FROM t AT (TAG => 'name')`,
 and a diff can compare it. A tag is stored beside the table
-(`_tags/<name>.json`, ADR-0032) and never changed: to move one, delete it
+(`_tags/<name>.json`, ADR-0033) and never changed: to move one, delete it
 and create it again. A full refresh deletes the table's tags.
 
 ### GET /api/tables/{p}/{t}/tags

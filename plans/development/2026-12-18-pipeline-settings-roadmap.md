@@ -43,7 +43,7 @@ streams are listed with their branch; each opens its own PR.
 | Environments (targets), drift and promotion, `saved_settings: refuse` (Phase 3 items 1, 2; decision 2) | Wave 3; ADR-0032 Proposed | `feat/environments`, #33 |
 | Roles and permissions (Phase 3 item 3): viewer, operator, editor, admin per token, optional pipeline scopes, one route table with a completeness test, role-aware dashboard, CLI and `stream mcp` | Wave 3, ADR-0030 Proposed | `feat/roles`, #30 |
 | State bounds part 2: state TTL, outer, semi and anti joins, late-row quarantine, joins on disk | Wave 3 | `feat/state-ttl` |
-| Time travel in SQL, keyed diff of two versions, retention tags (peer items 4, 7, 19) | Wave 3: built, PR open; ADR-0032 Proposed | #31, `feat/time-travel` |
+| Time travel in SQL, keyed diff of two versions, retention tags (peer items 4, 7, 19) | Wave 3: built, PR open; ADR-0033 Proposed | #31, `feat/time-travel` |
 | Quality checks: blocking and graded checks, a check library, checks-only re-run, failure view with compiled SQL (peer items 14, 17, 18, 23) | Wave 3 | `feat/quality-checks` |
 | Linux test runs and tests against real S3, ADLS and Kafka services; checkpoint on SIGTERM (direction review blockers 3, 5; peer item 22) | Wave 3 | `feat/platform-tests` |
 | Run-as identity (Phase 3 item 4); compute on separate machines (Phase 4) | Open | with the access-control work, M8, M9 |
@@ -334,7 +334,7 @@ this roadmap or the direction review as below.
 | 23 | Failure view with the compiled SQL | Phase 1, with `stream render` and typed parameters |
 | 11 | Environments as views over versioned tables | Deferred: targets overlay the settings only (ADR-0032) |
 | 14, 17, 18 | Blocking checks, a check library, graded thresholds | An expectations track after Phase 1 |
-| 4 | Time travel in SQL | Done (#31; ADR-0032 Proposed) |
+| 4 | Time travel in SQL | Done (#31; ADR-0033 Proposed) |
 | 7 | Retention tags | Tags done (#31); the per-write history option is left to the table-format track |
 | 19 | Keyed diff of two versions | Done (#31): `stream diff`, the API and the Versions tab |
 | 5, 6, 8, 9 | Outside readers and maintenance | The table-format track, not this roadmap |
