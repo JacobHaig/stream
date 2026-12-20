@@ -49,7 +49,7 @@ help: ## Show this list
 
 all: check
 
-check: ## Every check a change must pass before a push (scripts/check.sh): format, vet, names, contrast, no-C build, no modules, race tests
+check: ## Every check a change must pass before a push (scripts/check.sh): format, vet, names, contrast, no-C build, approved modules, race tests
 	bash scripts/check.sh
 
 hooks: ## Turn on the repository's git hooks, including the pre-push check
