@@ -70,16 +70,16 @@ func TestTableMaintenanceRunsOnlyInItsWindow(t *testing.T) {
 		schedule.Maintenance(schedule.MaintenanceWindow{Pipeline: "ingest", Cron: cron, Duration: 2 * time.Hour, Reason: "compaction"}))
 	location := filepath.Join(lake.storage, "views")
 	waitFor(t, "the first update", func() bool {
-		last, ok := harness.rec.Last("ingest")
-		return ok && last.State == observe.UpdateCompleted
+		last, found := harness.rec.Last("ingest")
+		return found && last.State == observe.UpdateCompleted
 	})
 
 	// Outside the window the interval tier runs, the window tier does not.
-	waitFor(t, "the light compaction", func() bool { _, ok := lastRun(t, location, table.TierLightCompaction); return ok })
+	waitFor(t, "the light compaction", func() bool { _, found := lastRun(t, location, table.TierLightCompaction); return found })
 	light, _ := lastRun(t, location, table.TierLightCompaction)
 	lake.drop(t, 2)
 	time.Sleep(200 * time.Millisecond) // dozens of checks and idle points
-	if run, ok := lastRun(t, location, table.TierFullCompaction); ok {
+	if run, found := lastRun(t, location, table.TierFullCompaction); found {
 		t.Fatalf("the full compaction ran outside its window: %+v", run)
 	}
 	if again, _ := lastRun(t, location, table.TierLightCompaction); !again.Started.Equal(light.Started) {
@@ -88,7 +88,7 @@ func TestTableMaintenanceRunsOnlyInItsWindow(t *testing.T) {
 
 	// The window opens: the window tier runs once, and only once.
 	setClock(time.Date(2026, 1, 4, 2, 0, 30, 0, time.UTC))
-	waitFor(t, "the full compaction in the window", func() bool { _, ok := lastRun(t, location, table.TierFullCompaction); return ok })
+	waitFor(t, "the full compaction in the window", func() bool { _, found := lastRun(t, location, table.TierFullCompaction); return found })
 	full, _ := lastRun(t, location, table.TierFullCompaction)
 	if full.Error != "" || full.Version == 0 || !strings.Contains(full.Summary, "packed") {
 		t.Fatalf("the full compaction: %+v", full)
