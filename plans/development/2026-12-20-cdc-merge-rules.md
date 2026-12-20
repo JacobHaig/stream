@@ -1,6 +1,6 @@
 # Merge rules per column in AUTO CDC
 
-- **Status:** In progress on branch `feat/cdc-merge-rules`.
+- **Status:** Built on branch `feat/cdc-merge-rules` (PR #36); waiting for review.
 - **Written:** 2026-12-20.
 - **Decision:** [ADR-0037](../architecture/2026/2026-12.md#adr-0037--give-auto-cdc-per-column-merge-rules-with-on-update-set-applied-in-sequence-order).
 - **Item:** peer features, item 15 (Bruin, Fluss).
