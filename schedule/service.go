@@ -1219,7 +1219,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	p.request = nil
 	p.canceled = false
 	info := p.info
-	timeout := p.policy.Timeout
+	timeout, runAs := p.policy.Timeout, p.policy.RunAs
 	settings := p.settings
 	if req.settings != "" {
 		settings = req.settings
@@ -1323,7 +1323,7 @@ func (p *pipe) runUpdate(ctx, hard context.Context) {
 	eng := s.eng
 	s.mu.Unlock()
 	res, err := eng.RunPipeline(uctx, p.name, engine.RunOptions{FullRefresh: req.fullRefresh, Cause: req.cause, Reason: req.reason,
-		Settings: settings, Actor: req.actor, Yield: yield, Timeout: timeout})
+		Settings: settings, Actor: req.actor, RunAs: runAs, Yield: yield, Timeout: timeout})
 	if req.definition != nil {
 		// Back to the pipeline's own definition at once, whatever the
 		// outcome, even when the update was canceled: the service's
@@ -2172,7 +2172,7 @@ func (s *Service) Trigger(name string) (Trigger, bool) {
 // snapshot builds the API view of a pipeline (with s.mu held).
 func (s *Service) snapshot(p *pipe) observe.Pipeline {
 	out := observe.Pipeline{Name: p.name, State: p.state, Paused: p.paused, Trigger: p.trig.API(), Compute: p.pool(),
-		RunOverride: p.override, SettingsHash: p.settings, Priority: p.policy.Priority, RetriesStopped: p.gaveUp,
+		RunOverride: p.override, SettingsHash: p.settings, Priority: p.policy.Priority, RunAs: p.policy.RunAs, RetriesStopped: p.gaveUp,
 		Origin: p.origin, Path: p.path, Upstreams: nonNil(p.upstreams), Downstreams: nonNil(p.downstreams),
 		Tables: len(p.info.Tables), TableKinds: p.info.TableKinds(), Sources: len(p.info.Sources), Queued: p.queued, StateBytes: p.stateBytes,
 		History: []observe.UpdatePoint{}, Budget: p.budgetView()}

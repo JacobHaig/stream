@@ -495,6 +495,9 @@ func (r *Recorder) HandleAt(ev engine.Event, position engine.EventPosition) {
 		if ev.Actor != "" {
 			u.Actor = ev.Actor
 		}
+		if ev.RunAs != "" {
+			u.RunAs = ev.RunAs
+		}
 	case engine.EventFullRefresh:
 		u.FullRefresh = true
 		ur.mark = now
@@ -606,7 +609,7 @@ func (recorder *Recorder) openFrom(pipe *pipeRec, event engine.Event) *updateRec
 	}
 	update := recorder.open(pipe, cause)
 	update.u.Reason, update.u.FullRefresh, update.u.SettingsHash = event.Reason, event.FullRefresh, event.Settings
-	update.u.Actor = event.Actor
+	update.u.Actor, update.u.RunAs = event.Actor, event.RunAs
 	return update
 }
 
