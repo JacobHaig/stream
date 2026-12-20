@@ -123,7 +123,7 @@ nothing, even for columns that do not exist. Refuse or warn.
 - **Status, 2026-12-19** (`feat/platform-tests`, PR #29). Platforms:
   `scripts/test-linux.sh` runs the static checks and `go test -race ./...`
   in a golang Linux container (podman or docker). It passed on Linux
-  arm64 at `3a9dee0`, with no Linux-only failure. `check.sh` now builds
+  arm64, with no Linux-only failure (one flaky server test under load). `check.sh` now builds
   and vets the code, tests included, for Windows and Linux. No Windows run
   yet; README.md lists what one needs. Nothing runs these on a timer.
   Real services: `scripts/test-services.sh` runs the `TestService*` tests

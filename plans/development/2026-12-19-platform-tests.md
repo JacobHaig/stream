@@ -19,8 +19,8 @@ Result on Linux arm64 (the podman machine on the owner's Mac, 5 CPUs,
 
 | Commit | Result | Time |
 | --- | --- | --- |
-| `3a9dee0` (main at `518f497` and the scripts) | Every package passed. `storage/s3` failed to build once because its file changed on the host during the run; it passed on its own. The engine package took 519 s | 13 min 54 s |
-| RESULT_FINAL | RESULT_FINAL_TEXT | RESULT_FINAL_TIME |
+| `518f497` (main) with the scripts | Every package passed but `storage/s3`, which failed to build because the file changed on the host during the run; it passed in the next run. The engine package took 519 s | 13 min 54 s |
+| `30e23aa` (this branch) | 92 packages passed. `server` failed once in `TestSettingsFaultInjection` ("timed out waiting for the run to open"): the test polls for an open update that a fast run can open and close between two polls. It passed 10 times of 10 alone on Linux. The engine package took 989 s while six other work streams loaded the Mac | 21 min 44 s |
 
 No test failed only on Linux, and no test wrote into the source tree.
 
