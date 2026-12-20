@@ -63,6 +63,9 @@ type acidCase struct {
 	// whose definition holds the URL of its source, as ReadFiles does and
 	// files.Rows does not.
 	moves bool
+	// copies says that every table has a Delta copy (delta.copy), which
+	// is checked beside the table in every image.
+	copies bool
 }
 
 // drop puts the lines of one day in the landing folder.
@@ -285,6 +288,17 @@ func acidCases() []acidCase {
 			{`{"id":2,"user":"b","amount":3}`, `{"id":3,"user":"a","amount":4}`},
 			{`{"id":4,"user":"c","amount":7}`},
 		},
+	}, {
+		// Every table has a Delta copy: the epoch writes each copy after
+		// its table and before the commit record. After any crash a copy
+		// holds its table's old rows or new rows, never a mix and never
+		// rows its table does not have; after the recovery it holds the
+		// table's rows, read back with the Delta reader.
+		name:   "medallion_delta_copy",
+		def:    func(lake *lake, _ int) *dyn.Pipeline { return medallionCopied(lake) },
+		tables: medallionTables,
+		days:   medallionDays,
+		copies: true,
 	}}
 }
 
@@ -621,6 +635,9 @@ func checkCrashImage(t *testing.T, testCase acidCase, crashedLake *lake, img *cr
 		t.Fatalf("read the checkpoints after the crash: %v", err)
 	}
 	got := snap(t, crashedLake, testCase.tables)
+	if testCase.copies {
+		checkCopiesBetween(t, crashedLake, testCase.tables, before, after)
+	}
 
 	// 1. What the next process finds, before it runs anything. Every table
 	// holds the old epoch or the new one, never a mix of the two. A full
@@ -696,6 +713,9 @@ func checkCrashImage(t *testing.T, testCase acidCase, crashedLake *lake, img *cr
 		t.Fatalf("after recovery the tables do not equal a clean run:%s\nwant:%s",
 			showTables(got), showTables(after))
 	}
+	if testCase.copies {
+		checkCopiesBetween(t, crashedLake, testCase.tables, after, after)
+	}
 
 	// 4. The pipeline still works: one more epoch of new data.
 	testCase.drop(crashedLake, img, 2)
@@ -709,6 +729,9 @@ func checkCrashImage(t *testing.T, testCase acidCase, crashedLake *lake, img *cr
 	if got := snap(t, crashedLake, testCase.tables); !sameTables(got, crash.third) {
 		t.Fatalf("the epoch after recovery does not equal a clean run:%s\nwant:%s",
 			showTables(got), showTables(crash.third))
+	}
+	if testCase.copies {
+		checkCopiesBetween(t, crashedLake, testCase.tables, crash.third, crash.third)
 	}
 	return found
 }

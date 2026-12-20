@@ -198,7 +198,8 @@ func shapeOfPlan(pp *plan.Pipeline) shape {
 		allowed, _ := plan.ResetAllowed(t.Properties)    // a bad value fails check
 		maintenance, _ := plan.Maintenance(t.Properties) // and so does this one
 		st := shapeTable{name: t.Name, location: loc, protected: !allowed, history: maintenance.History}
-		for _, k := range t.Sinks {
+		sinks, _ := plan.TableSinks(pp, t) // and so does a bad delta.copy
+		for _, k := range sinks {
 			st.sinks = append(st.sinks, sinkOf(k.Name(), k))
 		}
 		s.tables = append(s.tables, st)

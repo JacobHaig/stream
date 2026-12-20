@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
+	"github.com/uhstray-io/stream/internal/deltacopy"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/row"
 )
@@ -692,7 +693,11 @@ func (c *compiler) table(ts *tableState) error {
 		return err
 	}
 	cfg := dataflow.TableConfig{Name: t.Name, Location: cmp(t.Location, TableLocation(c.p.Storage, t.Name))}
-	for _, s := range t.Sinks {
+	sinks, err := TableSinks(c.p, t)
+	if err != nil {
+		return bindErr("%v", err)
+	}
+	for _, s := range sinks {
 		if s == nil {
 			return bindErr("sink is nil")
 		}
@@ -728,6 +733,11 @@ func (c *compiler) table(ts *tableState) error {
 		checks = append(checks, contractChecks(t.Contract, q.schema)...)
 	}
 	root.explain.checks = checks
+	if copySettings, _ := DeltaCopyOf(t.Properties, cfg.Location); copySettings.On() {
+		if err := deltacopy.CheckSchema(root.schema.Names(), copySettings.Weights); err != nil {
+			return bindErr("%s: %v", DeltaCopyProperty, err)
+		}
+	}
 	root.narrow(nil)
 	ts.root = root
 	ts.out = root.rel
