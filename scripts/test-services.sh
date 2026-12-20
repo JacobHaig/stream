@@ -8,8 +8,10 @@
 #   Azurite   Azure Blob storage: the ADLS reads (Azurite has no DFS
 #             endpoint, so List Paths is not tested; see
 #             storage/adls/service_test.go)
-#   Redpanda  the Kafka API: epochs, replays after a crash, the epoch limit,
-#             a replaced topic, and the engine's crash tests reading Kafka
+#   Redpanda  the Kafka API: epochs cut by records and bytes, replays after
+#             a crash, reads in pieces, a replaced topic, the engine's crash
+#             tests reading Kafka, and the kafka-raw-first example (which
+#             writes through Redpanda's HTTP proxy)
 #
 # The tests are Go tests with the integration build tag, named TestService*.
 # They are skipped when their service is not set, so a plain `go test ./...`
@@ -48,6 +50,7 @@ redpanda_image="${STREAM_REDPANDA_IMAGE:-docker.io/redpandadata/redpanda:latest}
 minio_port="${STREAM_MINIO_PORT:-19000}"
 azurite_port="${STREAM_AZURITE_PORT:-19010}"
 redpanda_port="${STREAM_REDPANDA_PORT:-19092}"
+redpanda_proxy_port="${STREAM_REDPANDA_PROXY_PORT:-18082}"
 suffix="$$"
 containers=()
 last=""
@@ -116,12 +119,25 @@ if wants azurite; then
   packages+=(./storage/adls/)
 fi
 if wants redpanda; then
-  start "stream-it-redpanda-$suffix" "$redpanda_port" -p "127.0.0.1:$redpanda_port:9092" \
+  if ! port_free "$redpanda_proxy_port"; then
+    echo "test-services.sh: port $redpanda_proxy_port is in use; set STREAM_REDPANDA_PROXY_PORT" >&2
+    exit 2
+  fi
+  # Two listeners: the HTTP proxy inside the container reaches the broker
+  # on the internal one, and the tests on the external one, whose port is
+  # the same inside and out.
+  start "stream-it-redpanda-$suffix" "$redpanda_port" -p "127.0.0.1:$redpanda_port:$redpanda_port" \
+    -p "127.0.0.1:$redpanda_proxy_port:8082" \
     "$redpanda_image" redpanda start --mode dev-container --smp 1 --memory 1G --overprovisioned \
-    --kafka-addr "PLAINTEXT://0.0.0.0:9092" --advertise-kafka-addr "PLAINTEXT://127.0.0.1:$redpanda_port"
+    --kafka-addr "internal://0.0.0.0:9092,external://0.0.0.0:$redpanda_port" \
+    --advertise-kafka-addr "internal://127.0.0.1:9092,external://127.0.0.1:$redpanda_port" \
+    --pandaproxy-addr 0.0.0.0:8082 --advertise-pandaproxy-addr "127.0.0.1:$redpanda_proxy_port"
   wait_for Redpanda "$engine" exec "stream-it-redpanda-$suffix" rpk cluster health --exit-when-healthy --watch=false
+  wait_for "the Redpanda HTTP proxy" curl -fsS "http://127.0.0.1:$redpanda_proxy_port/topics"
   export STREAM_KAFKA_TEST_BROKERS="127.0.0.1:$redpanda_port"
-  packages+=(./source/kafka/)
+  export STREAM_KAFKA_TEST_PROXY="http://127.0.0.1:$redpanda_proxy_port" STREAM_KAFKA_EXAMPLE_TOPIC=example-orders
+  "$engine" exec "stream-it-redpanda-$suffix" rpk topic create "$STREAM_KAFKA_EXAMPLE_TOPIC" --partitions 3 >/dev/null
+  packages+=(./source/kafka/ ./examples/kafka-raw-first/)
 fi
 if [ ${#packages[@]} -eq 0 ]; then
   echo "test-services.sh: no service chosen (STREAM_SERVICES=$STREAM_SERVICES)" >&2

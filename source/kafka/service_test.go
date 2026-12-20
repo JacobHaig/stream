@@ -10,10 +10,15 @@ package kafka
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,7 +191,7 @@ func TestServiceEpochsAreExactlyOnce(t *testing.T) {
 	createTopic(t, client, topic, 3)
 	want := produce(t, client, topic, 3, 0, 30)
 
-	input, err := New("events", "it", topic)
+	input, err := New("events", "it", topic, Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +211,7 @@ func TestServiceEpochsAreExactlyOnce(t *testing.T) {
 		// logged range again, even though producers have written since.
 		more := produce(t, client, topic, 3, 30+10*round, 10)
 		want = append(want, more...)
-		restarted, err := New("events", "it", topic)
+		restarted, err := New("events", "it", topic, Settings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -246,8 +251,8 @@ func TestServiceEpochLimit(t *testing.T) {
 	client := admin(t, brokers)
 	topic := uniqueTopic(t)
 	createTopic(t, client, topic, 2)
-	want := produce(t, client, topic, 2, 0, 3*epochRows)
-	input, err := New("events", "it", topic)
+	want := produce(t, client, topic, 2, 0, 3*maxPartitions)
+	input, err := New("events", "it", topic, Settings{MaxRecords: maxPartitions})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,8 +273,8 @@ func TestServiceEpochLimit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(batch.Rows) > epochRows {
-			t.Fatalf("epoch %d has %d rows, more than %d", epochs, len(batch.Rows), epochRows)
+		if len(batch.Rows) > maxPartitions {
+			t.Fatalf("epoch %d has %d rows, more than %d", epochs, len(batch.Rows), maxPartitions)
 		}
 		read = append(read, rowsOf(t, batch)...)
 		committed = end
@@ -286,7 +291,7 @@ func TestServiceReplacedTopic(t *testing.T) {
 	topic := uniqueTopic(t)
 	createTopic(t, client, topic, 1)
 	produce(t, client, topic, 1, 0, 5)
-	input, err := New("events", "it", topic)
+	input, err := New("events", "it", topic, Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +333,7 @@ func TestServicePreview(t *testing.T) {
 	topic := uniqueTopic(t)
 	createTopic(t, client, topic, 2)
 	produce(t, client, topic, 2, 0, 20)
-	input, err := New("events", "it", topic)
+	input, err := New("events", "it", topic, Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,4 +341,236 @@ func TestServicePreview(t *testing.T) {
 	if err != nil || len(sample.Batch.Rows) != 5 || !sample.Truncated {
 		t.Fatalf("preview = %d rows, truncated %v, %v; want 5 rows, truncated", len(sample.Batch.Rows), sample.Truncated, err)
 	}
+}
+
+// TestServiceEpochBytes reads a backlog in epochs cut by bytes, with the
+// timestamp and headers columns. After each epoch a restarted source
+// replays it, as after a crash, while producers keep writing: the replay
+// has the same rows, and over all epochs every record is read once.
+func TestServiceEpochBytes(t *testing.T) {
+	brokers := serviceBrokers(t)
+	client := admin(t, brokers)
+	topic := uniqueTopic(t)
+	createTopic(t, client, topic, 3)
+	before := time.Now().Add(-time.Second)
+	var records []*kgo.Record
+	for index := range 300 {
+		records = append(records, &kgo.Record{Topic: topic, Partition: int32(index % 3), Value: fmt.Appendf(nil, `{"n":%d}`, index),
+			Headers: []kgo.RecordHeader{{Key: "n", Value: fmt.Appendf(nil, "%d", index)}}})
+	}
+	if err := client.ProduceSync(t.Context(), records...).FirstErr(); err != nil {
+		t.Fatal(err)
+	}
+	settings := Settings{MaxRecords: maxPartitions, MaxBytes: 500, Headers: true}
+	input, err := New("events", "it", topic, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	var committed []byte
+	for epoch := 0; ; epoch++ {
+		if epoch > 100 {
+			t.Fatal("more than 100 epochs")
+		}
+		end, err := input.Latest(t.Context(), committed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(end) == string(committed) {
+			break
+		}
+		batch, err := input.Read(t.Context(), committed, end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if epoch < 5 {
+			produce(t, client, topic, 3, 1000+epoch, 1) // more input while the epoch runs
+		}
+		restarted, err := New("events", "it", topic, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := restarted.Read(t.Context(), committed, end)
+		if err != nil || !slices.Equal(again.Rows, batch.Rows) {
+			t.Fatalf("epoch %d: the replay read %d rows, %v; want the same %d", epoch, len(again.Rows), err, len(batch.Rows))
+		}
+		size := 0
+		for _, change := range batch.Rows {
+			got := change.Row
+			text := func(column int) string {
+				if got.Get(column).IsNull() {
+					return ""
+				}
+				return got.Get(column).Str()
+			}
+			value, headers := text(4), text(6)
+			var parsed []struct{ Key, Value string }
+			if err := json.Unmarshal([]byte(headers), &parsed); err != nil {
+				t.Fatalf("headers %s: %v", headers, err)
+			}
+			size += len(text(3)) + len(value)
+			for _, header := range parsed {
+				size += len(header.Key) + len(header.Value)
+			}
+			// Producers keep writing while the test runs, so a record may
+			// be later than the first ones.
+			if stamp := got.Get(5).Time(); stamp.Before(before) || stamp.After(time.Now().Add(time.Second)) {
+				t.Errorf("record %s has timestamp %v, want one after %v and not in the future", value, stamp, before)
+			}
+			if seen[fmt.Sprint(got.Get(1), got.Get(2))] {
+				t.Fatalf("record %v read twice", got)
+			}
+			seen[fmt.Sprint(got.Get(1), got.Get(2))] = true
+			if !strings.HasPrefix(headers, `[{"key":"n","value":"`) && headers != "[]" {
+				t.Errorf("headers = %s", headers)
+			}
+		}
+		// A partition may pass its share by one record, of at most 30
+		// bytes here.
+		if size > 500+3*30 || len(batch.Rows) == 0 {
+			t.Fatalf("epoch %d has %d records of %d bytes, over the bound of 500", epoch, len(batch.Rows), size)
+		}
+		committed, input = end, restarted
+	}
+	if len(seen) != 305 {
+		t.Errorf("read %d records, want 305", len(seen))
+	}
+}
+
+// TestServiceReadInPieces: a read of the whole topic, as a recompute does,
+// gives in pieces exactly the rows of one Read.
+func TestServiceReadInPieces(t *testing.T) {
+	brokers := serviceBrokers(t)
+	client := admin(t, brokers)
+	topic := uniqueTopic(t)
+	createTopic(t, client, topic, 2)
+	want := produce(t, client, topic, 2, 0, 5000)
+	input, err := New("events", "it", topic, Settings{MaxRecords: maxPartitions, MaxBytes: 16 << 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var committed []byte
+	for {
+		end, err := input.Latest(t.Context(), committed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(end) == string(committed) {
+			break
+		}
+		committed = end
+	}
+	whole, err := input.Read(t.Context(), nil, committed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameRecords(t, "one read of the whole topic", rowsOf(t, whole), want)
+	chunked := input.(plan.ChunkedSource)
+	if inPieces, err := chunked.ReadsInPieces(t.Context(), nil, committed); err != nil || !inPieces {
+		t.Fatalf("ReadsInPieces = %v, %v; want true for 5000 records", inPieces, err)
+	}
+	var joined plan.Batch
+	pieces := 0
+	err = chunked.ReadChunked(t.Context(), nil, committed, func(piece plan.Batch) error {
+		pieces++
+		joined.Rows = append(joined.Rows, piece.Rows...)
+		return nil
+	})
+	if err != nil || pieces < 5 || !slices.Equal(joined.Rows, whole.Rows) {
+		t.Fatalf("%d pieces, %v; want 5 or more with the rows of one read in order", pieces, err)
+	}
+}
+
+// TestServiceThroughput measures how fast the source reads a backlog of
+// small records, epoch by epoch, as the engine does: Latest, then Read.
+// Set STREAM_KAFKA_THROUGHPUT to the record count, such as 1000000, and
+// optionally STREAM_KAFKA_THROUGHPUT_PARTITIONS (default 3) and
+// STREAM_KAFKA_THROUGHPUT_OPTIONS (maxRecordsPerEpoch=100000,maxBytesPerEpoch=32MiB).
+func TestServiceThroughput(t *testing.T) {
+	brokers := serviceBrokers(t)
+	count, err := strconv.Atoi(os.Getenv("STREAM_KAFKA_THROUGHPUT"))
+	if err != nil || count <= 0 {
+		t.Skip("set STREAM_KAFKA_THROUGHPUT to a record count to measure throughput")
+	}
+	partitions := 3
+	if text := os.Getenv("STREAM_KAFKA_THROUGHPUT_PARTITIONS"); text != "" {
+		if partitions, err = strconv.Atoi(text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	options := map[string]string{}
+	for _, pair := range strings.Split(os.Getenv("STREAM_KAFKA_THROUGHPUT_OPTIONS"), ",") {
+		if key, value, found := strings.Cut(pair, "="); found {
+			options[strings.ToLower(key)] = value
+		}
+	}
+	settings, err := ParseOptions(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer, err := kgo.NewClient(kgo.SeedBrokers(brokers), kgo.ProducerLinger(5*time.Millisecond),
+		kgo.ProducerBatchMaxBytes(1<<20), kgo.MaxBufferedRecords(100_000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer producer.Close()
+	topic := uniqueTopic(t)
+	createTopic(t, admin(t, brokers), topic, int32(partitions))
+	started := time.Now()
+	var failed atomic.Value
+	var waiting sync.WaitGroup
+	for index := range count {
+		waiting.Add(1)
+		// About 60 bytes of key and value: a small JSON event.
+		record := &kgo.Record{Topic: topic, Key: fmt.Appendf(nil, "user-%d", index%1000),
+			Value: fmt.Appendf(nil, `{"n":%d,"kind":"click","page":"/p/%d"}`, index, index%50)}
+		producer.Produce(t.Context(), record, func(_ *kgo.Record, err error) {
+			if err != nil {
+				failed.Store(err)
+			}
+			waiting.Done()
+		})
+	}
+	waiting.Wait()
+	if err, _ := failed.Load().(error); err != nil {
+		t.Fatal(err)
+	}
+	produced := time.Since(started)
+
+	input, err := New("events", "it", topic, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started = time.Now()
+	var committed []byte
+	var planning, reading time.Duration
+	read, epochs := 0, 0
+	for {
+		mark := time.Now()
+		end, err := input.Latest(t.Context(), committed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		planning += time.Since(mark)
+		if string(end) == string(committed) {
+			break
+		}
+		mark = time.Now()
+		batch, err := input.Read(t.Context(), committed, end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reading += time.Since(mark)
+		read += len(batch.Rows)
+		epochs++
+		committed = end
+	}
+	took := time.Since(started)
+	if read != count {
+		t.Fatalf("read %d records, want %d", read, count)
+	}
+	t.Logf("produced %d records in %v (%.0f records/s)", count, produced.Round(time.Millisecond), float64(count)/produced.Seconds())
+	t.Logf("read %d records over %d partitions in %d epochs (maxRecordsPerEpoch %d, maxBytesPerEpoch %d) in %v: %.0f records/s; Latest %v, Read %v",
+		read, partitions, epochs, settings.MaxRecords, settings.MaxBytes, took.Round(time.Millisecond), float64(read)/took.Seconds(),
+		planning.Round(time.Millisecond), reading.Round(time.Millisecond))
 }

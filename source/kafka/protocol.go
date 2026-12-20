@@ -46,8 +46,8 @@ func (src *source) metadata(ctx context.Context, client *kgo.Client) (metadata, 
 	if resp.ClusterID == nil || *resp.ClusterID == "" || topic.TopicID == [16]byte{} {
 		return metadata{}, errors.New("kafka: broker must provide cluster and topic IDs")
 	}
-	if len(topic.Partitions) == 0 || len(topic.Partitions) > epochRows {
-		return metadata{}, fmt.Errorf("kafka: expected 1 to %d partitions", epochRows)
+	if len(topic.Partitions) == 0 || len(topic.Partitions) > maxPartitions {
+		return metadata{}, fmt.Errorf("kafka: expected 1 to %d partitions", maxPartitions)
 	}
 	info := metadata{*resp.ClusterID, topic.TopicID, make([]int32, len(topic.Partitions))}
 	seen := make([]bool, len(info.leaders))
@@ -91,50 +91,54 @@ func (src *source) offsets(ctx context.Context, client *kgo.Client, count int, t
 	return result, nil
 }
 
-// ListOffsets addresses topics by name. Check the ID on both sides so
-// deletion and recreation during planning cannot splice two logs together.
-func (src *source) planRange(ctx context.Context, client *kgo.Client, start checkpoint) (end checkpoint, changed, more bool, err error) {
-	info, err := src.metadata(ctx, client)
+// planRange plans up to limit records after start. ListOffsets addresses
+// topics by name. Check the ID on both sides so deletion and recreation
+// during planning cannot splice two logs together.
+func (src *source) planRange(ctx context.Context, client *kgo.Client, start checkpoint, limit int64) (end checkpoint, info metadata, changed, more bool, err error) {
+	info, err = src.metadata(ctx, client)
 	if err != nil {
-		return checkpoint{}, false, false, err
+		return checkpoint{}, metadata{}, false, false, err
 	}
 	count := len(info.leaders)
 	if len(start.Partitions) > count || start.Identity != "" && start.Identity != info.identity() {
-		return checkpoint{}, false, false, lostRange
+		return checkpoint{}, metadata{}, false, false, lostRange
 	}
 	first, err := src.offsets(ctx, client, count, -2)
 	if err != nil {
-		return checkpoint{}, false, false, err
+		return checkpoint{}, metadata{}, false, false, err
 	}
-	limit, err := src.offsets(ctx, client, count, -1)
+	limits, err := src.offsets(ctx, client, count, -1)
 	if err != nil {
-		return checkpoint{}, false, false, err
+		return checkpoint{}, metadata{}, false, false, err
 	}
 	after, err := src.metadata(ctx, client)
 	if err != nil {
-		return checkpoint{}, false, false, err
+		return checkpoint{}, metadata{}, false, false, err
 	}
 	if after.identity() != info.identity() || len(after.leaders) < count {
-		return checkpoint{}, false, false, lostRange
+		return checkpoint{}, metadata{}, false, false, lostRange
 	}
-	end = checkpoint{1, src.String(), info.identity(), make([]position, count)}
-	// Every partition gets a share even when an earlier partition stays hot.
-	share := int64(epochRows / count)
+	end = checkpoint{1, src.offsetsOf(), info.identity(), make([]position, count)}
+	available := make([]int64, count)
 	for index, low := range first {
 		part := position{low, low}
 		if index < len(start.Partitions) {
 			part = start.Partitions[index]
 		}
-		if part.Next < low || part.Next > limit[index] {
-			return checkpoint{}, false, false, lostRange
+		if part.Next < low || part.Next > limits[index] {
+			return checkpoint{}, metadata{}, false, false, lostRange
 		}
-		available := limit[index] - part.Next
-		changed = changed || available > 0
-		more = more || available > share
-		part.Next += min(share, available)
+		available[index] = limits[index] - part.Next
 		end.Partitions[index] = part
 	}
-	return end, changed, more, nil
+	// Every partition gets a share even when an earlier partition stays hot.
+	given := shares(available, limit)
+	for index := range end.Partitions {
+		changed = changed || given[index] > 0
+		more = more || given[index] < available[index]
+		end.Partitions[index].Next += given[index]
+	}
+	return end, info, changed, more, nil
 }
 
 // Address the leader by topic ID and fetch at an explicit offset. There is

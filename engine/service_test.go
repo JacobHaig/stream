@@ -11,6 +11,7 @@ package engine
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -229,49 +231,197 @@ func wantEvents(count int) []string {
 }
 
 // TestServiceKafkaCrashRecovery reads a real Kafka topic into a streaming
-// table in a real S3 service. The pipeline crashes at each step of its
-// second epoch while producers keep writing; after a restart every record
-// is in the table once.
+// table in a real S3 service. The pipeline crashes at each step of an
+// epoch while producers keep writing; after a restart every record is in
+// the table once. With small epochs, each run reads its backlog in several
+// epochs cut by bytes, and the crash comes in the second epoch of its run.
+// A full refresh then reads the whole topic again.
 func TestServiceKafkaCrashRecovery(t *testing.T) {
-	for _, point := range []hookPoint{hookAfterOffsets, hookAfterExec, hookAfterTables, hookAfterState, hookAfterCommit} {
-		t.Run(string(point), func(t *testing.T) {
-			tables, ckpt := serviceLake(t)
-			client, topic := kafkaTopic(t)
-			source, err := kafka.New("events_input", "it", topic)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pipeline := FromPlan(&plan.Pipeline{Name: "events", Storage: tables, Tables: []*plan.Table{
-				{Name: "events", Kind: plan.StreamingTable, Query: plan.Scan{Source: source}},
-			}})
-			run := func(opts ...Option) error {
-				engine := New(testOpts(ckpt, opts...)...)
-				if err := engine.Add(pipeline, Triggered()); err != nil {
+	for _, sizing := range []struct {
+		name     string
+		settings kafka.Settings
+		crashAt  uint64 // the epoch of the crash run that crashes, from 0
+	}{
+		{"default", kafka.Settings{}, 0},
+		{"small-epochs", kafka.Settings{MaxRecords: 1024, MaxBytes: 64}, 1},
+	} {
+		for _, point := range []hookPoint{hookAfterOffsets, hookAfterExec, hookAfterTables, hookAfterState, hookAfterCommit} {
+			t.Run(sizing.name+"/"+string(point), func(t *testing.T) {
+				tables, ckpt := serviceLake(t)
+				client, topic := kafkaTopic(t)
+				source, err := kafka.New("events_input", "it", topic, sizing.settings)
+				if err != nil {
 					t.Fatal(err)
 				}
-				return engine.Run(t.Context())
-			}
-			produceEvents(t, client, topic, 0, 40)
-			if err := run(); err != nil {
-				t.Fatal(err)
-			}
-			produceEvents(t, client, topic, 40, 40)
-			crash := withHook(func(_ string, reached hookPoint, epoch uint64) error {
-				if reached == point && epoch == 2 {
-					produceEvents(t, client, topic, 80, 40) // written while the epoch runs
-					return permanent(errCrash)
+				pipeline := FromPlan(&plan.Pipeline{Name: "events", Storage: tables, Tables: []*plan.Table{
+					{Name: "events", Kind: plan.StreamingTable, Query: plan.Scan{Source: source}},
+				}})
+				run := func(opts []Option, pipeOpts ...PipelineOption) error {
+					engine := New(testOpts(ckpt, opts...)...)
+					if err := engine.Add(pipeline, Triggered(), pipeOpts...); err != nil {
+						t.Fatal(err)
+					}
+					return engine.Run(t.Context())
 				}
-				return nil
+				produceEvents(t, client, topic, 0, 40)
+				if err := run(nil); err != nil {
+					t.Fatal(err)
+				}
+				produceEvents(t, client, topic, 40, 40)
+				var first uint64
+				crashed := false
+				crash := withHook(func(_ string, reached hookPoint, epoch uint64) error {
+					if first == 0 {
+						first = epoch
+					}
+					if reached == point && epoch == first+sizing.crashAt && !crashed {
+						crashed = true
+						produceEvents(t, client, topic, 80, 40) // written while the epoch runs
+						return permanent(errCrash)
+					}
+					return nil
+				})
+				if err := run([]Option{crash, Retries(0)}); err == nil || !crashed {
+					t.Fatalf("the crash run: %v, crashed %v", err, crashed)
+				}
+				if err := run(nil); err != nil {
+					t.Fatal(err)
+				}
+				if got, want := eventsOf(t, loc(tables, "events")), wantEvents(120); !slices.Equal(got, want) {
+					t.Errorf("the table has %d events, want %d once each:\n got  %v", len(got), len(want), got)
+				}
+				if err := run(nil, FullRefresh()); err != nil {
+					t.Fatal(err)
+				}
+				if got, want := eventsOf(t, loc(tables, "events")), wantEvents(120); !slices.Equal(got, want) {
+					t.Errorf("after a full refresh the table has %d events, want %d once each", len(got), len(want))
+				}
 			})
-			if err := run(crash, Retries(0)); err == nil {
-				t.Fatal("the crash run succeeded")
-			}
-			if err := run(); err != nil {
-				t.Fatal(err)
-			}
-			if got, want := eventsOf(t, loc(tables, "events")), wantEvents(120); !slices.Equal(got, want) {
-				t.Errorf("the table has %d events, want %d once each:\n got  %v", len(got), len(want), got)
-			}
-		})
+		}
 	}
+}
+
+// piecesOf wraps a source and counts the pieces the engine reads.
+type piecesOf struct {
+	plan.Source
+	pieces *atomic.Int64
+}
+
+func (counted piecesOf) ReadsInPieces(ctx context.Context, from, upto []byte) (bool, error) {
+	return counted.Source.(plan.ChunkedSource).ReadsInPieces(ctx, from, upto)
+}
+
+func (counted piecesOf) ReadChunked(ctx context.Context, from, upto []byte, each func(plan.Batch) error) error {
+	return counted.Source.(plan.ChunkedSource).ReadChunked(ctx, from, upto, func(piece plan.Batch) error {
+		counted.pieces.Add(1)
+		return each(piece)
+	})
+}
+
+// TestServiceKafkaRecomputeInPieces: a table added to a pipeline reads the
+// topic from its start. That range holds more records than an epoch may,
+// so the engine reads it in pieces, and the table counts every record once.
+func TestServiceKafkaRecomputeInPieces(t *testing.T) {
+	lake, ckpt := serviceLake(t)
+	client, topic := kafkaTopic(t)
+	source, err := kafka.New("events_input", "it", topic, kafka.Settings{MaxRecords: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := piecesOf{source, &atomic.Int64{}}
+	events := &plan.Table{Name: "events", Kind: plan.StreamingTable, Query: plan.Scan{Source: counted}}
+	run := func(tables ...*plan.Table) {
+		t.Helper()
+		engine := New(testOpts(ckpt)...)
+		if err := engine.Add(FromPlan(&plan.Pipeline{Name: "events", Storage: lake, Tables: tables}), Triggered()); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.Run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	produceEvents(t, client, topic, 0, 3000)
+	run(events)
+	if pieces := counted.pieces.Load(); pieces != 0 {
+		t.Fatalf("epochs within the bound read %d pieces", pieces)
+	}
+	total := &plan.Table{Name: "total", Kind: plan.MaterializedView, Query: plan.Aggregate{
+		Input: plan.Scan{Source: counted},
+		Aggs:  []plan.Agg{{Func: plan.AggCount, Name: "records"}},
+	}}
+	run(events, total)
+	if pieces := counted.pieces.Load(); pieces < 3 {
+		t.Errorf("the recompute of 3000 records read %d pieces, want 3 or more", pieces)
+	}
+	snapshot, err := table.Read(t.Context(), loc(lake, "total"))
+	if err != nil || len(snapshot.Rows) != 1 || snapshot.Rows[0].Row.Get(0).Int() != 3000 {
+		t.Fatalf("total = %v, %v; want 3000 records", snapshot.Rows, err)
+	}
+	if got, want := eventsOf(t, loc(lake, "events")), wantEvents(3000); !slices.Equal(got, want) {
+		t.Errorf("the events table has %d events, want %d once each", len(got), len(want))
+	}
+}
+
+// TestServiceKafkaThroughput measures the whole path: a backlog of small
+// records read from Kafka into a streaming table on local disk, as many
+// epochs as the source's bounds make. Set STREAM_KAFKA_THROUGHPUT to the
+// record count, such as 1000000, and optionally
+// STREAM_KAFKA_THROUGHPUT_OPTIONS to read_kafka options, such as
+// maxRecordsPerEpoch=100000,maxBytesPerEpoch=32MiB.
+func TestServiceKafkaThroughput(t *testing.T) {
+	count, err := strconv.Atoi(os.Getenv("STREAM_KAFKA_THROUGHPUT"))
+	if err != nil || count <= 0 {
+		t.Skip("set STREAM_KAFKA_THROUGHPUT to a record count to measure throughput")
+	}
+	client, topic := kafkaTopic(t)
+	started := time.Now()
+	for first := 0; first < count; first += 100_000 {
+		var records []*kgo.Record
+		for index := first; index < min(count, first+100_000); index++ {
+			records = append(records, &kgo.Record{Topic: topic, Key: fmt.Appendf(nil, "user-%d", index%1000),
+				Value: fmt.Appendf(nil, `{"n":%d,"kind":"click","page":"/p/%d"}`, index, index%50)})
+		}
+		if err := client.ProduceSync(t.Context(), records...).FirstErr(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("produced %d records in %v", count, time.Since(started).Round(time.Millisecond))
+	options := map[string]string{}
+	for _, pair := range strings.Split(os.Getenv("STREAM_KAFKA_THROUGHPUT_OPTIONS"), ",") {
+		if key, value, found := strings.Cut(pair, "="); found {
+			options[strings.ToLower(key)] = value
+		}
+	}
+	settings, err := kafka.ParseOptions(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := kafka.New("events_input", "it", topic, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	tables, ckpt := dir+"/tables", dir+"/checkpoints"
+	pipeline := FromPlan(&plan.Pipeline{Name: "events", Storage: tables, Tables: []*plan.Table{
+		{Name: "events", Kind: plan.StreamingTable, Query: plan.Scan{Source: source}},
+	}})
+	engine := New(testOpts(ckpt)...)
+	if err := engine.Add(pipeline, Triggered()); err != nil {
+		t.Fatal(err)
+	}
+	started = time.Now()
+	if err := engine.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(started)
+	history, err := table.Log(t.Context(), loc(tables, "events"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := table.Read(t.Context(), loc(tables, "events"))
+	if err != nil || len(snapshot.Rows) != count {
+		t.Fatalf("the table has %d rows, %v; want %d", len(snapshot.Rows), err, count)
+	}
+	t.Logf("engine: %d records into a streaming table in %d versions (maxRecordsPerEpoch %d, maxBytesPerEpoch %d) in %v: %.0f records/s",
+		count, len(history), settings.MaxRecords, settings.MaxBytes, took.Round(time.Millisecond), float64(count)/took.Seconds())
 }

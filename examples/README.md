@@ -82,10 +82,18 @@ and contracts can declare column types in SQL.
 |---|---|---|
 | [`storage-s3`](storage-s3/) | The input, tables and checkpoints on S3, MinIO or LocalStack | `go run ./examples/storage-s3 -bucket demo -endpoint http://localhost:9000 -path-style` |
 
+## Kafka
+
+| Example | What it shows | Run it |
+|---|---|---|
+| [`kafka-raw-first`](kafka-raw-first/) | A raw table of a Kafka topic first, then a parsed table and an aggregate; an edit computes again from the raw table, not Kafka | Start Redpanda (see its README), then `go run ./examples/kafka-raw-first` |
+
 ## Tests
 
 `go test ./examples/...` runs every example at a small size and checks its
 output; `storage-s3` runs against a fake S3 server in the test process.
+`kafka-raw-first` needs Redpanda: without it, its test only builds the
+pipeline, and `scripts/test-services.sh` runs it against Redpanda.
 [`examples_test.go`](examples_test.go) checks that each folder stands
 alone: it has a `main.go`, a `main_test.go` and a README, and it imports
 only the standard library and the public packages of stream.
