@@ -60,6 +60,7 @@ type config struct {
 	tables        tableStore
 	hook          hookFunc // test hook, nil in production
 	onEvent       func(Event)
+	mask          func(string) string
 	onFlush       func(pipeline string)
 	opener        storage.Opener
 	measureAlloc  bool
@@ -131,6 +132,14 @@ func EventRetention(retention time.Duration) Option {
 // time, but pipelines running at the same time call it concurrently. It
 // must be quick and must not call back into the engine's Run.
 func OnEvent(f func(Event)) Option { return func(c *config) { c.onEvent = f } }
+
+// Mask rewrites the text of every event before the logger, OnEvent or
+// the event log files see it: every string field, at any depth. A
+// service gives it the function that puts <secret:name> in place of each
+// secret value, so that no file the engine writes holds a secret in
+// clear (ADR-0028, ADR-0039). mask must be safe to call from several
+// goroutines.
+func Mask(mask func(string) string) Option { return func(c *config) { c.mask = mask } }
 
 // WithTaps lets a watcher see the rows going through a running pipeline's
 // nodes, through taps. A pipeline nobody watches pays one atomic load per

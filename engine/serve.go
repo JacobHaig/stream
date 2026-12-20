@@ -48,6 +48,10 @@ type RunOptions struct {
 	// token a person used. It is the Actor of the update's run_started
 	// event; empty when the service started the update on its own.
 	Actor string
+	// RunAs names the identity the update runs as (ADR-0039), such as a
+	// service's run_as setting. It is the RunAs of the update's
+	// run_started event; the engine does not read it.
+	RunAs string
 	// Yield, when it is closed, ends the update between two epochs, as
 	// completed, even when more input waits: the next update reads on
 	// from there. A scheduler closes it to get the pipeline idle, such as
@@ -471,7 +475,7 @@ func (e *Engine) update(ctx context.Context, l *live, lr *liveRunner, opts RunOp
 			msg = "update with full refresh"
 		}
 		started := Event{Type: EventRunStarted, Cause: opts.Cause, Reason: opts.Reason,
-			FullRefresh: opts.FullRefresh, Settings: opts.Settings, Actor: opts.Actor, Message: msg}
+			FullRefresh: opts.FullRefresh, Settings: opts.Settings, Actor: opts.Actor, RunAs: opts.RunAs, Message: msg}
 		if r.waitLog.quiet(r.waiting) {
 			// An update of a pipeline that waits may write nothing at
 			// all. Hold the event until the update has something to say.

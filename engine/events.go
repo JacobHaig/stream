@@ -134,6 +134,9 @@ type Event struct {
 	// Actor is, on a run_started event, what RunOptions.Actor named: who
 	// asked for the update. Empty when the service started it on its own.
 	Actor string `json:"actor,omitempty"`
+	// RunAs is, on a run_started event, what RunOptions.RunAs named: the
+	// identity the update ran as.
+	RunAs string `json:"run_as,omitempty"`
 	// FullRefresh is set on a run_started event of an update that was
 	// asked to rebuild the pipeline from the start of its sources
 	// (RunOptions.FullRefresh). The full_refresh event reports the
@@ -484,6 +487,7 @@ type eventLog struct {
 	log      *slog.Logger
 	run      string // run id: start time of Engine.Run
 	on       func(Event)
+	mask     func(string) string // nil leaves the text as it is
 	flushed  func(pipeline string) // called after a flush lands, if set
 	history  *eventHistory         // nil leaves every file where it is
 
@@ -503,7 +507,7 @@ type eventLog struct {
 // newEventLog returns the event log of a pipeline whose checkpoint
 // directory is bucket.
 func newEventLog(cfg config, pipeline string, bucket storage.Bucket, runID string) *eventLog {
-	return &eventLog{pipeline: pipeline, log: cfg.log, run: runID, bucket: bucket, on: cfg.onEvent, flushed: cfg.onFlush,
+	return &eventLog{pipeline: pipeline, log: cfg.log, run: runID, bucket: bucket, on: cfg.onEvent, mask: cfg.mask, flushed: cfg.onFlush,
 		history: newEventHistory(bucket, pipeline, cfg.log, cfg.eventRetention)}
 }
 
@@ -565,6 +569,9 @@ func (events *eventLog) record(event Event) {
 	event.Pipeline = events.pipeline
 	if event.Time.IsZero() {
 		event.Time = time.Now().UTC()
+	}
+	if events.mask != nil {
+		event = maskEvent(event, events.mask)
 	}
 	events.slog(event)
 	if events.on != nil {
