@@ -72,6 +72,10 @@ Conventions:
 | `GET /api/pipelines/{p}/updates/{id}` | `Update` with `flows`, `spans` and `events` |
 | `GET /api/tables/{p}/{t}` | `Table`: schema, schema history, versions, stats, plan, decisions, history |
 | `GET /api/tables/{p}/{t}/preview?limit=` | `Preview` (limit default 100, max 1000) |
+| `GET /api/tables/{p}/{t}/tags` | the table's tags: names for versions that clean-up keeps, see "Tags and diffs" |
+| `POST /api/tables/{p}/{t}/tags` | create a tag (role editor); returns the tag, see below |
+| `DELETE /api/tables/{p}/{t}/tags/{name}` | delete a tag (role editor) |
+| `GET /api/tables/{p}/{t}/diff?from=&to=&key=&sample=` | a keyed diff of two versions: counts and a sample of each group, see below |
 | `GET /api/catalog` | `catalog.Tree`: every catalog with its schemas and tables |
 | `GET /api/catalog/{c}` | `catalog.CatalogView`: one catalog with its schemas |
 | `GET /api/catalog/{c}/{s}` | `catalog.SchemaView`: one schema with its tables |
@@ -107,6 +111,11 @@ Conventions:
 | `POST /api/pipelines/{p}/pause` | `ControlResult`: no new updates; a running one finishes |
 | `POST /api/pipelines/{p}/resume` | `ControlResult` |
 | `POST /api/pipelines/{p}/cancel` | `ControlResult`: stop the running update (it resumes safely from its checkpoint) |
+| `GET /api/pipelines/{p}/backfills` | the pipeline's backfills, newest first, see "Backfills" |
+| `GET /api/pipelines/{p}/backfills/{id}` | one backfill, with one row per value |
+| `POST /api/pipelines/{p}/backfills` | start a backfill over parameter values, or a dry run (role editor), see "Backfills" |
+| `POST /api/pipelines/{p}/backfills/{id}/cancel` | cancel a running backfill (role editor) |
+| `POST /api/pipelines/{p}/backfills/{id}/resume` | run the values of a stopped backfill that did not complete (role editor) |
 | `GET /metrics` | Prometheus text format 0.0.4 |
 | `GET /healthz` | `200 ok` while the process serves |
 | `GET /readyz` | `200 ready`, or `503` with the reason: checkpoints not loaded yet, or a pipeline failing |
@@ -480,6 +489,12 @@ updated row counts once in each). `operation` is `WRITE`, `COMPACT` or
 `operators_update`, the last one that ran the table with the current plan
 (absent when none did: the numbers are then 0). `decisions` lists the
 table's decision in every recent update that ran it, newest first.
+`tags` lists the table's tags, oldest version first, as
+`GET /api/tables/{p}/{t}/tags` does, and a version that a tag pins lists
+the tag names in its own `tags`. `key` and `key_source` are the key a diff
+uses when the request names none: the `KEYS` of the table's contract
+(`"contract keys"`), else of its AUTO CDC flow (`"auto cdc keys"`, with
+`__START_AT` for SCD type 2); empty when the table declares none.
 
 ## GET /api/tables/{p}/{t}/preview?limit=
 
@@ -490,6 +505,67 @@ table's decision in every recent update that ran it, newest first.
 ```
 
 A row with weight `n > 1` appears `n` times (capped by `limit`).
+
+## Tags and diffs
+
+A **tag** names one version of a table. Clean-up (vacuum and log clean-up)
+never deletes what a tagged version needs, so the version stays readable
+until the tag is deleted: SQL reads it with `FROM t AT (TAG => 'name')`,
+and a diff can compare it. A tag is stored beside the table
+(`_tags/<name>.json`, ADR-0033) and never changed: to move one, delete it
+and create it again. A full refresh deletes the table's tags.
+
+### GET /api/tables/{p}/{t}/tags
+
+```json
+{"pipeline": "crm", "table": "customers",
+ "tags": [{"name": "before_migration", "version": 12, "created": "2026-12-19T10:00:00Z", "created_by": "alice", "note": "monthly close"}]}
+```
+
+### POST /api/tables/{p}/{t}/tags
+
+Needs the editor role. The body is `{"name": "before_migration", "version": 12,
+"note": "monthly close"}`; `version` 0 or absent tags the latest version,
+and `note` is optional (one line). The name is 1 to 64 letters, digits,
+`_`, `-` and `.`, not starting with `.` or `-`. The actor is recorded as
+`created_by`. It returns 201 with the tag; 400 for a bad name or body, 409
+when the name is taken, 422 when the version does not exist or clean-up
+has already deleted it.
+
+### DELETE /api/tables/{p}/{t}/tags/{name}
+
+Needs the editor role. It returns `{"deleted": "before_migration"}`, or 404 when
+the table has no such tag. Clean-up may then delete the version.
+
+### GET /api/tables/{p}/{t}/diff?from=&to=&key=&sample=
+
+Compares two versions of the table by key. `from` is required; `to`
+defaults to the latest version; `key` is a comma-separated list of columns
+and defaults to the table's `key` (see `GET /api/tables/{p}/{t}`), else
+whole rows; `sample` is the most rows of each group (default 10, max 100).
+Both versions must still be readable, and the server holds both in memory.
+
+```json
+{"pipeline": "crm", "table": "customers", "from": 1, "to": 2,
+ "key": ["id"], "key_source": "auto cdc keys", "columns": ["id", "seq", "city"],
+ "from_rows": 3, "to_rows": 3,
+ "counts": {"match": 1, "changed": 1, "missing": 1, "extra": 1, "duplicate": 0, "duplicate_from": 0, "duplicate_to": 0},
+ "samples": {
+   "changed": [{"key": [1], "before": [1, 1, "Oslo"], "after": [1, 2, "Bergen"], "columns": ["seq", "city"]}],
+   "missing": [{"key": [3], "values": [3, 1, "Oslo"]}],
+   "extra": [{"key": [4], "values": [4, 1, "Bodø"]}],
+   "duplicate": []},
+ "sample_limit": 10}
+```
+
+Every key is in one group: `match` (the same row in both), `changed`
+(another value in some column, named in `columns`), `missing` (only in
+`from`), `extra` (only in `to`), or `duplicate` (more than one row has the
+key in a version; `from_rows` and `to_rows` in its sample say how many).
+`key_source` is `given`, `contract keys`, `auto cdc keys` or `whole row`.
+Values follow `columns`, the columns of the `to` version. 400 for a bad
+parameter; 422 when a version cannot be read or a key column does not
+exist.
 
 ## The catalog
 
@@ -988,8 +1064,9 @@ this list can:
   starts a one-off run that does not change the definition (another
   compute pool or parallelism, or a dry run).
 - **editor** also changes, resets and rolls back settings, asks for a
-  full refresh, saves and deploys from the editor, and starts a one-off
-  run that changes the definition (other parameters, for example).
+  full refresh, saves and deploys from the editor, creates and deletes
+  table tags, and starts a one-off run that changes the definition (other
+  parameters, for example).
 - **admin** can do everything. No route needs more than editor today;
   admin is the role for what only an admin may do later.
 
@@ -1049,6 +1126,8 @@ another test fails when a route is not in it.
 | `GET /api/metrics` | viewer |  |
 | `GET /api/pipelines` | viewer |  |
 | `GET /api/pipelines/{p}` | viewer |  |
+| `GET /api/pipelines/{p}/backfills` | viewer |  |
+| `GET /api/pipelines/{p}/backfills/{id}` | viewer |  |
 | `GET /api/pipelines/{p}/settings` | viewer |  |
 | `GET /api/pipelines/{p}/settings/diff` | viewer |  |
 | `GET /api/pipelines/{p}/settings/history` | viewer |  |
@@ -1061,7 +1140,9 @@ another test fails when a route is not in it.
 | `GET /api/schema/stream.yaml` | viewer |  |
 | `GET /api/settings/drift` | viewer |  |
 | `GET /api/tables/{p}/{t}` | viewer |  |
+| `GET /api/tables/{p}/{t}/diff` | viewer |  |
 | `GET /api/tables/{p}/{t}/preview` | viewer |  |
+| `GET /api/tables/{p}/{t}/tags` | viewer |  |
 | `GET /api/workloads` | viewer |  |
 | `GET /metrics` | viewer |  |
 | `POST /api/editor/changes` | viewer |  |
@@ -1074,10 +1155,15 @@ another test fails when a route is not in it.
 | `POST /api/pipelines/{p}/resume` | operator |  |
 | `POST /api/pipelines/{p}/run` | operator | editor with `full_refresh=true`, or with a body that changes the definition (parameters and the like); a body that changes only `compute` or `parallelism`, and a `dry_run`, need operator |
 | `DELETE /api/pipelines/{p}/settings` | editor |  |
+| `DELETE /api/tables/{p}/{t}/tags/{name}` | editor |  |
 | `POST /api/editor/deploy` | editor | checked on the pipeline in the body |
 | `POST /api/editor/save` | editor | checked on the pipeline in the body |
+| `POST /api/pipelines/{p}/backfills` | editor | a dry run too |
+| `POST /api/pipelines/{p}/backfills/{id}/cancel` | editor |  |
+| `POST /api/pipelines/{p}/backfills/{id}/resume` | editor |  |
 | `POST /api/pipelines/{p}/full-refresh` | editor |  |
 | `POST /api/pipelines/{p}/settings/rollback` | editor |  |
+| `POST /api/tables/{p}/{t}/tags` | editor |  |
 | `PUT /api/pipelines/{p}/settings` | editor |  |
 | `/` | none | the dashboard's files; they hold no data |
 | `GET /healthz` | none | no token |
@@ -1465,6 +1551,99 @@ add, drop or move a source (a source keeps its progress under its name):
 those return 409. An empty body is the plain `run` action, or with
 `full_refresh=true` the `full-refresh` action. A body that changes
 nothing (the values in effect already) is the plain action too.
+
+### Backfills
+
+A backfill runs a SQL pipeline of `stream.yaml` once for each value of
+one parameter, one value after the other (ADR-0031). Each value is a
+recorded update of the pipeline with its own settings record, and its
+reason names the value: `backfill 3: day=2026-12-01 (1 of 3)`.
+
+A value reads its own input, and never moves the pipeline's own place in
+its sources. A source whose path or table changes with the value is read
+under a name of its own, `<source>__backfill_<12 hex digits of the
+place>`, and keeps its progress under that name. The other sources and
+every table stay as the pipeline has them. So a value adds the rows of
+its input to the tables, as new data, and the next update of the
+pipeline reads only what is new in its own sources. The same place always
+gets the same name, so a value that runs again reads nothing new.
+
+`POST /api/pipelines/{p}/backfills` starts one:
+
+```json
+{"parameter": "day", "values": ["2026-12-01", "2026-12-02"], "reason": "late files"}
+{"parameter": "day", "from": "2026-12-01", "to": "2026-12-07", "step": "1", "dry_run": true}
+```
+
+Give `values`, or `from` and `to`, not both. A range takes a `date`
+parameter (`step` is a number of days, such as `1` or `7d`; 1 when not
+given), a `timestamp` parameter (`step` is a duration, such as `1h`), or
+an `int` parameter (`step` is a whole number; 1 when not given). A
+backfill has at most 1000 values. A value is checked against the
+parameter's type, and cannot be a secret reference. The parameter must be
+one that a SQL file of the pipeline uses, and not an identifier.
+`reason` follows the rules of the settings reason.
+
+The result has the plan of each value: the sources it reads under their
+own names (`sources`: `source`, `reads`, `as`), the decision of each
+table (`changes`: `new_data` for a table the backfill feeds, `unchanged`
+for the others), and `refused` when the value cannot run:
+
+```json
+{"dry_run": false, "plan": [{"value": "2026-12-01",
+   "sources": [{"source": "orders_files", "reads": "landing/2026-12-01/", "as": "orders_files__backfill_1a2b3c4d5e6f"}],
+   "changes": [{"table": "orders", "decision": "new_data", "reason": "adds the rows of day=2026-12-01 as new data"}]}],
+ "backfill": {"id": "3", "state": "running", "...": "as in GET"}}
+```
+
+A dry run returns 200 with the plan and starts nothing. A start returns
+202 with the backfill. When a value is refused, the start returns 409
+with the plan, and an `error` and a `message` that name each refused
+value. A value is
+refused when:
+
+- with that value, every source reads the same place as the pipeline's
+  own (the backfill would read nothing);
+- with that value, the pipeline reads a source it does not have;
+- a table would not stay as the pipeline defines it, for example a new
+  column (`schema_grew`) or a `breaking` change: a backfill never changes
+  a table's definition, and never fully refreshes one.
+
+Other answers: 400 for a bad body; 409 for a Go pipeline, for a pipeline
+that has not committed an update yet (run it first), for a settings
+change that waits for the pipeline to be idle, and while another backfill
+of the pipeline runs.
+
+`GET /api/pipelines/{p}/backfills` lists the pipeline's backfills,
+newest first (the last 50). `GET /api/pipelines/{p}/backfills/{id}`
+returns one:
+
+```json
+{"id": "3", "pipeline": "shop", "parameter": "day", "state": "running",
+ "actor": "alice", "reason": "late files", "created": "2026-12-19T10:00:00Z", "ended": null,
+ "values": [{"value": "2026-12-01", "state": "completed", "update_id": "41", "rows": 1840,
+             "rows_read": 1840, "duration_ms": 4200, "settings_hash": "559e4fc0..."},
+            {"value": "2026-12-02", "state": "running", "update_id": "42", "rows": 0, "rows_read": 0, "duration_ms": 0},
+            {"value": "2026-12-03", "state": "pending", "rows": 0, "rows_read": 0, "duration_ms": 0}]}
+```
+
+A backfill is `running`, `completed`, `failed`, `canceled` or
+`interrupted`; a value is `pending`, `running`, `completed`, `failed`,
+`canceled` or `interrupted`. A backfill stops at the first value that
+does not complete. `POST .../backfills/{id}/cancel` cancels a running
+backfill and its running update (409 when it is not running).
+`POST .../backfills/{id}/resume` runs the values of a failed, canceled
+or interrupted backfill that did not complete, and returns 202.
+
+The backfills are saved in `<checkpoints>/_settings/backfills/<pipeline>.json`.
+A backfill that was running when the server stopped is `interrupted`
+when the server starts again; resume it to run the rest. A value that
+had completed is not run again.
+
+The trade-off: the rows of a backfill are in the tables, but not in the
+history of the pipeline's own sources. A later recompute or full refresh
+of a table computes it again from the pipeline's own sources only, so it
+drops the rows of every backfill; run the backfill again after it.
 
 ### JSON Schemas
 

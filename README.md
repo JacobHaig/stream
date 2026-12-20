@@ -325,6 +325,63 @@ In place of `table.Compact`, run `table.Optimize` to pack small files and
 then `table.Checkpoint` to record the live file set. Each operation can
 commit a separate version. Check the error after each call.
 
+### Read an older version
+
+Every commit makes a new version of a table. A materialized view can read
+an older version of a table of another pipeline with `AT (...)` after the
+table name, in the Snowflake form ([ADR-0033](plans/architecture/2026/2026-12.md)):
+
+```sql
+CREATE MATERIALIZED VIEW orders_at_release AS
+SELECT * FROM shop.orders AT (TAG => 'release-2026-12');
+
+SELECT * FROM shop.orders AT (VERSION => 12);
+SELECT * FROM shop.orders AT (TIMESTAMP => '2026-12-19T10:00:00Z');
+```
+
+`TIMESTAMP` reads the newest version committed at or before that moment.
+`table_changes` returns the row changes of a range of versions, with three
+more columns: `_commit_version`, `_commit_timestamp` and `_change_type`
+(`insert` or `delete`; an update is a delete and an insert):
+
+```sql
+CREATE MATERIALIZED VIEW order_changes AS
+SELECT * FROM table_changes('shop.orders', 2, 5);
+```
+
+A streaming table cannot use either: it reads its input once, and an older
+version does not change. Read the older version in a materialized view.
+A table of the same pipeline cannot be read at an older version either.
+
+Clean-up (`table.CleanLog` and `table.Vacuum`) deletes old versions. A tag
+pins a version by name, so clean-up keeps its log entry and data files.
+A tag is one small file under `_tags/` beside the table. A full refresh
+drops the table and its tags.
+
+```sh
+stream tag create shop.orders release-2026-12 --version 12 --note "kept for the audit"
+stream tag list shop.orders
+stream tag delete shop.orders release-2026-12
+stream show orders --dir . --tag release-2026-12   # or --version 12, or --at 2026-12-19T10:00:00Z
+```
+
+`stream diff` compares two versions by key and counts the keys that match,
+changed, are missing (in `--from` only), are extra (in `--to` only), or
+belong to more than one row. It prints a sample of each group:
+
+```sh
+stream diff shop.orders --from 12 --to 15              # by the table's key
+stream diff shop.orders --from 12 --key order_id --json
+```
+
+Without `--key`, the diff uses the table's contract primary key, then the
+keys of `AUTO CDC`, then the whole row. `--exit-code` exits with 1 when
+the versions differ. The dashboard's Versions tab shows the same tags and
+a **Compare two versions** form, and the API has the same calls
+([server/API.md](server/API.md#tags-and-diffs)). Through the API and the
+dashboard, reading tags and diffs needs the viewer role, and creating or
+deleting a tag the editor role.
+
 ### Protect a table from a full refresh
 
 A full refresh drops a table and rebuilds it from its sources. When the
@@ -515,6 +572,8 @@ stream quarantine DIR orders    # show the first 20 retained changes, oldest fir
 stream run DIR                  # keep checking for new input until stopped
 stream run DIR --once           # process available input and stop
 stream show TABLE --dir DIR     # print a table's rows, schema, or version history
+stream tag create T NAME        # pin a version of a table so clean-up keeps it
+stream diff T --from N --to M   # compare two versions of a table by key
 stream serve DIR                # run as a service, with a dashboard, an API and metrics
 stream lineage DIR              # where every column comes from, and the files behind a version
 stream config show DIR          # the effective stream.yaml, every default filled in
@@ -684,8 +743,8 @@ Ctrl-C to stop.
   role ever sees a secret's value). An **operator** also runs, pauses,
   resumes and cancels pipelines, and runs once on another compute pool.
   An **editor** also changes, resets and rolls back settings, asks for a
-  full refresh, saves and deploys from the editor, and runs once with
-  other parameters. An **admin** can do everything. Give a role with the
+  full refresh, saves and deploys from the editor, runs once with
+  other parameters, and starts, cancels and resumes backfills. An **admin** can do everything. Give a role with the
   long form of a token, and optionally the pipelines it applies to (the
   token is a viewer on the others):
 
@@ -912,6 +971,55 @@ YAML editor can use the first with
 `# yaml-language-server: $schema=http://127.0.0.1:8081/api/schema/stream.yaml`.
 The decision is ADR-0027 for the types and ADR-0028 for secrets, both
 Proposed.
+
+### Backfills
+
+A backfill runs a pipeline once for each value of one parameter, one
+value after the other: for example once per day, to read folders of
+files that came late. Each value is an update of the pipeline, with the
+value in its reason and its settings record:
+
+```yaml
+pipelines:
+  - name: shop
+    sql: pipelines/shop
+    parameters:
+      day: { type: date, default: 2026-12-19 }
+```
+
+```sql
+CREATE STREAMING TABLE orders AS
+SELECT * FROM STREAM read_files('landing/{{day}}/', format => 'json');
+```
+
+```sh
+stream backfill start shop --param day --from 2026-12-01 --to 2026-12-03 --dry-run
+stream backfill start shop --param day --values 2026-12-01,2026-12-05 --reason "late files" --wait
+stream backfill list shop
+stream backfill show shop 2       # one row per value: state, update, rows read, rows, duration
+stream backfill cancel shop 2
+stream backfill resume shop 2     # run the values that did not complete
+```
+
+A value reads its own input and adds its rows to the tables as new data.
+The pipeline's own place in its sources does not move: the source whose
+path changes with the value is read under a name of its own, and the
+next update of the pipeline reads only what is new in `landing/2026-12-19/`.
+A folder that a backfill read once is not read again, so running a value
+twice adds nothing twice. The dry run lists, for each value, the folder
+it reads and what each table does. A value is refused when it reads
+nothing of its own, or when it would change a table's schema; a
+backfill never changes a table's definition and never fully refreshes
+one. A backfill that was running when the server stopped shows as
+interrupted; resume it to run the rest. The pipeline page of the
+dashboard has a Backfills tab with the same view, and a form with a dry
+run.
+
+The rows of a backfill are not in the history of the pipeline's own
+sources, so a later recompute or full refresh of a table drops them: run
+the backfill again after it. The values run one at a time, not in
+parallel. The design is ADR-0031, Proposed; the API is in
+[`server/API.md`](server/API.md#backfills).
 
 ### Triggers
 

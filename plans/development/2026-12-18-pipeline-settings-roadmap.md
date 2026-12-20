@@ -39,11 +39,11 @@ streams are listed with their branch; each opens its own PR.
 | Nested routes, pipeline tabs, column panel, G1, G2 (IA phase 5) | On main | #25 |
 | The editor's role and discovery (IA phase 6, G4); the editor opens every example's SQL | On main | #13, #28 |
 | The check script's engine timeout; epochs regression test counts allocations | On main | #20, `221e8ae` |
-| Backfills over parameter values (Phase 2 item 4) | Wave 3 | `feat/backfills` |
+| Backfills over parameter values (Phase 2 item 4): API, `stream backfill`, a Backfills tab; values run one at a time | Built; ADR-0031 Proposed | `feat/backfills`, #34 |
 | Environments (targets), drift and promotion, `saved_settings: refuse` (Phase 3 items 1, 2; decision 2) | Wave 3; ADR-0032 Proposed | `feat/environments`, #33 |
 | Roles and permissions (Phase 3 item 3): viewer, operator, editor, admin per token, optional pipeline scopes, one route table with a completeness test, role-aware dashboard, CLI and `stream mcp` | Wave 3, ADR-0030 Proposed | `feat/roles`, #30 |
 | State bounds part 2: state TTL, outer, semi and anti joins, late-row quarantine, joins on disk | Wave 3 | `feat/state-ttl` |
-| Time travel in SQL, keyed diff of two versions, retention tags (peer items 4, 7, 19) | Wave 3 | `feat/time-travel` |
+| Time travel in SQL, keyed diff of two versions, retention tags (peer items 4, 7, 19) | Wave 3: built, PR open; ADR-0033 Proposed | #31, `feat/time-travel` |
 | Quality checks: blocking and graded checks, a check library, checks-only re-run, failure view with compiled SQL (peer items 14, 17, 18, 23) | Wave 3 | `feat/quality-checks` |
 | Linux test runs and tests against real S3, ADLS and Kafka services; checkpoint on SIGTERM (direction review blockers 3, 5; peer item 22) | Done, in review: `scripts/test-linux.sh`, `scripts/test-services.sh`, `Engine.Drain` | `feat/platform-tests`, PR #29 |
 | Run-as identity (Phase 3 item 4); compute on separate machines (Phase 4) | Open | with the access-control work, M8, M9 |
@@ -63,8 +63,8 @@ streams are listed with their branch; each opens its own PR.
   that read another folder under the same name started from the offsets
   of the pipeline's folder, and the tables it feeds tried to replay a
   history that folder did not have. Such a run is now refused up front
-  with a clear message. Backfills of another folder (Phase 2, item 4) need
-  their own design: a source name per folder, or a separate pipeline.
+  with a clear message. Backfills of another folder (Phase 2, item 4) now
+  have their own design: a source name per place, in ADR-0031.
 - **B2.** The engine plans the round trip (`PlanRoundTrip`): the run's
   decisions, and the decisions of the update after it, given the tables as
   the run leaves them. The API returns both (`changes`,
@@ -93,7 +93,7 @@ expectations. "Have" means the first change gives it.
 | Environments (dev, staging, prod) | Databricks Asset Bundle targets, dbt targets | Have: `targets:` in `stream.yaml` (`feat/environments`) |
 | Settings as code: export to the repo, review in a PR | Bundles, dbt, Dagster definitions | Have: drift on the settings page and the Overview, the keys to commit, `stream settings drift` for CI (`feat/environments`) |
 | Retries, timeouts, alerts on failure | Every scheduler | Have: a timeout and a retry policy per pipeline; webhooks with rules (`feat/ops-policies`) |
-| Backfill over a range of values | Airflow and Dagster backfills | Missing |
+| Backfill over a range of values | Airflow and Dagster backfills | Have: one update per value, with a dry run, cancel and resume (`feat/backfills`); not N in parallel |
 | Permission to view, run or configure, apart | Databricks ACLs, Airflow roles | Missing: one token for everything |
 | Compute that is really separate machines | All of them | Planned (M8, M9) |
 
@@ -226,7 +226,16 @@ Items 1, 2, 3 and 5 are built on `feat/ops-policies` (PR #26):
 bounded queue per target; a full pool serves by priority and says why an
 update waits; `maintenance:` holds a pool or a pipeline on a cron
 schedule. `freshness.webhook` is gone: a rule on the freshness events
-replaces it. Item 4 is still open.
+replaces it.
+
+Item 4 is built on `feat/backfills` (PR #34, ADR-0031 Proposed). Each
+value is an update of the pipeline that reads the value's input under a
+source name of its own, so the pipeline's own offsets do not move, and
+keeps every table as the pipeline defines it. The values run one at a
+time: the engine runs one update of a pipeline at a time, and N values in
+parallel need each value to run as its own pipeline (option B of the
+plan, `plans/development/2026-12-19-backfills.md`). A later recompute or
+full refresh drops a backfill's rows.
 
 ### Phase 3. Environments and governance
 
@@ -334,8 +343,10 @@ this roadmap or the direction review as below.
 | 23 | Failure view with the compiled SQL | Phase 1, with `stream render` and typed parameters |
 | 11 | Environments as views over versioned tables | Deferred: targets overlay the settings only (ADR-0032) |
 | 14, 17, 18 | Blocking checks, a check library, graded thresholds | An expectations track after Phase 1 |
-| 19 | Keyed diff of two versions | Phase 2: review a one-off run or a backfill |
-| 5 to 9 | Outside readers and retention | The table-format track, not this roadmap |
+| 4 | Time travel in SQL | Done (#31; ADR-0033 Proposed) |
+| 7 | Retention tags | Tags done (#31); the per-write history option is left to the table-format track |
+| 19 | Keyed diff of two versions | Done (#31): `stream diff`, the API and the Versions tab |
+| 5, 6, 8, 9 | Outside readers and maintenance | The table-format track, not this roadmap |
 | 21, 22, 24 | Support bundle, checkpoint on SIGTERM, MCP tools | Phase 2, when stream runs unattended |
 
 ## 9. Dashboard information architecture

@@ -53,7 +53,10 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 		Schema: observe.Columns(ti.Schema), SchemaHistory: []observe.SchemaVersion{}, Versions: []observe.TableVersion{},
 		SQL: ti.Definition, Plan: observe.PlanText(ti.Explain), Operators: observe.Operators(ti.Explain),
 		Fingerprint: ti.Fingerprint, Properties: ti.Properties, Upstream: []string{}, Decisions: []observe.Decision{},
-		History: []observe.TableFlowPoint{}}
+		History: []observe.TableFlowPoint{}, Tags: []observe.TableTag{}, Key: ti.Key, KeySource: ti.KeySource}
+	if out.Key == nil {
+		out.Key = []string{}
+	}
 	if out.Operators == nil {
 		out.Operators = []observe.Operator{}
 	}
@@ -134,10 +137,17 @@ func (s *Server) handleTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Stats = stats
+	tagged := map[int64][]string{}
+	if tags, err := table.Tags(ctx, ti.Location); err == nil {
+		out.Tags = tagsOf(tags)
+		for _, tag := range tags {
+			tagged[tag.Version] = append(tagged[tag.Version], tag.Name)
+		}
+	}
 	for i := len(commits) - 1; i >= 0 && len(out.Versions) < 100; i-- {
 		c := commits[i]
 		tv := observe.TableVersion{Version: c.Version, Time: c.Timestamp, Operation: "WRITE", Epoch: c.Epoch,
-			Files: len(c.Adds), FilesRemoved: len(c.Removes), DataChange: c.DataChange}
+			Files: len(c.Adds), FilesRemoved: len(c.Removes), DataChange: c.DataChange, Tags: tagged[c.Version]}
 		switch {
 		case c.Operation != "":
 			tv.Operation = strings.ToUpper(c.Operation)

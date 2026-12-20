@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/freshness"
+	"github.com/uhstray-io/stream/inspect"
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/plan"
@@ -58,6 +59,10 @@ type TableInfo struct {
 	// Lineage is where every column of the table comes from, derived from
 	// the bound plan. It is nil when the pipeline did not compile.
 	Lineage *lineage.Table
+	// Key is the key a diff of two versions uses by default, and
+	// KeySource where it comes from (see inspect.TableKey).
+	Key       []string
+	KeySource string
 }
 
 // trimParens drops one pair of parentheses around a whole expression:
@@ -188,6 +193,7 @@ func describePlan(ctx context.Context, pp *plan.Pipeline) *PipelineInfo {
 	seen := map[string]bool{}
 	for _, t := range pp.Tables {
 		ti := &TableInfo{Name: t.Name, Kind: kindOf(t.Kind), Location: t.Location, Properties: t.Properties}
+		ti.Key, ti.KeySource = inspect.TableKey(t)
 		if t.Contract != nil {
 			ti.Freshness = t.Contract.ServiceLevel.Freshness
 		}

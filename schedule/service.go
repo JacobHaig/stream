@@ -93,6 +93,8 @@ type Service struct {
 	windows   []*window
 	maintStop context.CancelFunc
 	runCtx    context.Context
+	// backfills are the running backfills, by pipeline (backfill.go).
+	backfills map[string]*backfillRun
 	replacing *pipe         // reserves one definition and serializes topology changes
 	swapDone  chan struct{} // closed when Engine.Replace and publication finish
 	hard      context.Context

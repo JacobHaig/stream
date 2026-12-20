@@ -3,6 +3,7 @@ package bind_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -37,6 +38,28 @@ func (fakeSources) ReadFiles(name, url string, opts map[string]string) (plan.Sou
 
 func (fakeSources) ReadTable(loc string) (plan.Source, error) {
 	return fakeSource{loc, "table(" + loc + ")"}, nil
+}
+
+func (fakeSources) ReadTableAt(loc string, travel bind.At) (plan.Source, error) {
+	if travel.Tag == "missing" {
+		return nil, errors.New("no tag missing")
+	}
+	return fakeSource{loc + "_at", fmt.Sprintf("table(%s) at %+v", loc, travel)}, nil
+}
+
+func (fakeSources) TableChanges(loc string, first, last int64) (plan.Source, error) {
+	return fakeSource{fmt.Sprintf("%s_changes_%d_%d", loc, first, last), "changes(" + loc + ")"}, nil
+}
+
+// noTravel is the time-travel half of a fake Sources that has none.
+type noTravel struct{}
+
+func (noTravel) ReadTableAt(string, bind.At) (plan.Source, error) {
+	return nil, errors.New("no time travel")
+}
+
+func (noTravel) TableChanges(string, int64, int64) (plan.Source, error) {
+	return nil, errors.New("no time travel")
 }
 
 func cfg() *bind.Config { return &bind.Config{Sources: fakeSources{}} }
@@ -225,6 +248,17 @@ func TestErrors(t *testing.T) {
 		{"SELECT CAST(a AS ARRAY<INT>) FROM t", "type ARRAY is not supported"},
 		{"SELECT *, count(*) FROM t", "* is not valid in a query with GROUP BY"},
 		{"SELECT ts + INTERVAL '1' MONTH FROM t", "a month has no fixed length"},
+		{"SELECT * FROM t AT (VERSION => 2)", "unknown table t"},
+		{"SELECT * FROM `/lake/t` AT (VERSION => 'x')", "VERSION => takes a version number"},
+		{"SELECT * FROM `/lake/t` AT (VERSION => 0)", "VERSION => takes a version number"},
+		{"SELECT * FROM `/lake/t` AT (TIMESTAMP => 'noon')", "TIMESTAMP => takes a time as text"},
+		{"SELECT * FROM `/lake/t` AT (TAG => 3)", "TAG => takes the name of a tag"},
+		{"SELECT * FROM `/lake/t` AT (TAG => 'missing')", "no tag missing"},
+		{"WITH c AS (SELECT 1 AS x) SELECT * FROM c AT (VERSION => 1)", "c is a common table expression"},
+		{"SELECT * FROM table_changes('/lake/t', 2)", "table_changes takes three arguments"},
+		{"SELECT * FROM table_changes('/lake/t', 5, 2)", "the last version of table_changes is before the first"},
+		{"SELECT * FROM table_changes('/lake/t', 0, 2)", "a version of table_changes is a number, from 1"},
+		{"SELECT * FROM table_changes(t, 1, 2)", "the first argument of table_changes is the table's name as text"},
 	}
 	for _, c := range cases {
 		t.Run(c.sql, func(t *testing.T) {
@@ -240,6 +274,21 @@ func TestErrors(t *testing.T) {
 				t.Fatalf("error %T is not a *token.Error", err)
 			}
 		})
+	}
+}
+
+// A time-travel read binds to the source Sources makes for the location
+// and the version, aliased by the table's name.
+func TestTimeTravel(t *testing.T) {
+	cases := []struct{ sql, want string }{
+		{"SELECT * FROM `/lake/t` AT (VERSION => 2)", "scan source /lake/t_at = table(/lake/t) at {Version:2 "},
+		{"SELECT o.id FROM `/lake/t` AT (TAG => 'v1') o", "Tag:v1} AS o"},
+		{"SELECT * FROM table_changes('/lake/t', 2, 5)", "scan source /lake/t_changes_2_5 = changes(/lake/t)"},
+	}
+	for _, c := range cases {
+		if got := bindQuery(t, c.sql); !strings.Contains(got, c.want) {
+			t.Errorf("%s binds to\n%s\nwant it to contain %q", c.sql, got, c.want)
+		}
 	}
 }
 
@@ -274,6 +323,11 @@ func TestFileErrors(t *testing.T) {
 		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS ts + INTERVAL '1' MINUTE) AS SELECT * FROM a2;", "must be the column minus an interval"},
 		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS other) AS SELECT * FROM a2;", "must be computed from ts"},
 		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS ts - INTERVAL '-1' MINUTE) AS SELECT * FROM a2;", "cannot be negative"},
+		{"CREATE STREAMING TABLE s AS SELECT * FROM `/lake/t` AT (VERSION => 2);", "streaming table s cannot read /lake/t AT (...)"},
+		{"CREATE STREAMING TABLE s AS SELECT * FROM table_changes('/lake/t', 1, 2);", "streaming table s cannot read table_changes(...)"},
+		{"CREATE STREAMING TABLE s; CREATE FLOW f AS INSERT INTO s BY NAME SELECT * FROM `/lake/t` AT (VERSION => 2);", "streaming table s cannot read"},
+		{"CREATE MATERIALIZED VIEW m AS SELECT * FROM STREAM(`/lake/t`) AT (VERSION => 2);", "STREAM(/lake/t) cannot have AT (...)"},
+		{"CREATE MATERIALIZED VIEW m AS SELECT * FROM a2 AT (VERSION => 2);", "a2 is a table of this pipeline"},
 	}
 	for _, c := range cases {
 		t.Run(c.sql, func(t *testing.T) {

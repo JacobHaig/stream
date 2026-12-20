@@ -9,7 +9,10 @@ import (
 )
 
 // hintSources records the schema hints each read_files call gets.
-type hintSources struct{ hints *[]string }
+type hintSources struct {
+	noTravel
+	hints *[]string
+}
 
 func (sources hintSources) ReadFiles(name, url string, opts map[string]string) (plan.Source, error) {
 	*sources.hints = append(*sources.hints, opts["schemahints"])
@@ -42,7 +45,7 @@ func TestDeclaredDecimalsBecomeSchemaHints(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := bind.Files(&bind.Config{Sources: hintSources{&hints}}, file); err != nil {
+		if _, err := bind.Files(&bind.Config{Sources: hintSources{hints: &hints}}, file); err != nil {
 			t.Fatalf("%s: %v", query, err)
 		}
 		if len(hints) != 1 || hints[0] != want {

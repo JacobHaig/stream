@@ -83,8 +83,10 @@ type Server struct {
 	// not run because their saved settings could not be used, with why.
 	settings   *settingsStore
 	settingsMu sync.Mutex
-	pending    map[string]*pendingChange
-	skipped    map[string]string
+	// backfills are the backfills of every pipeline (backfills.go).
+	backfills *backfillStore
+	pending   map[string]*pendingChange
+	skipped   map[string]string
 	// ignored are saved layers found under the checkpoints that do not
 	// apply, because the target refuses saved settings.
 	ignored map[string]config.Overrides
@@ -349,7 +351,7 @@ func New(opts ...Option) *Server {
 		cfg.declaredTriggers[spec.p.Name()] = spec.t
 	}
 	s := &Server{cfg: cfg, tables: map[string]tableSample{}, settings: cfg.settings, pending: map[string]*pendingChange{},
-		skipped: map[string]string{}, ignored: map[string]config.Overrides{}, watching: map[string]bool{}}
+		skipped: map[string]string{}, ignored: map[string]config.Overrides{}, watching: map[string]bool{}, backfills: newBackfillStore(cfg.checkpoints)}
 	if err := config.CheckTokens(config.Server{Tokens: cfg.tokens}); err != nil {
 		s.addErrs = append(s.addErrs, fmt.Errorf("server: %w", err))
 	}

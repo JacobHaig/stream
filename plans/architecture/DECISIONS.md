@@ -69,6 +69,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0024](2026/2026-12.md#adr-0024--hold-the-checkpoint-location-with-a-lease-of-write-once-generations-so-a-second-engine-is-refused) | A lease of write-once generations on the checkpoint location; a second engine is refused | Proposed | 2026-12 |
 | [ADR-0025](2026/2026-12.md#adr-0025--ingest-a-source-file-of-any-size-as-one-epoch-run-it-through-the-graph-in-pieces-stage-every-tables-files-and-name-them-in-one-commit) | A source file of any size is one epoch: it runs through the graph in pieces, each table stages its files, one commit names them | Proposed | 2026-12 |
 | [ADR-0029](2026/2026-12.md#adr-0029--bound-operator-state-with-a-watermark-declared-on-a-streaming-table) | A streaming table declares a watermark; aggregates, joins and DISTINCT drop state below it; late rows are dropped and counted, or quarantined; `pipelines.state.ttl` bounds state without a time key in event time | Proposed | 2026-12 |
+| [ADR-0031](2026/2026-12.md#adr-0031--run-a-backfill-value-as-an-update-of-the-pipeline-that-reads-its-own-input-and-keeps-the-tables-stored-definitions) | A backfill value is an update of the pipeline: moved sources read under names of their place, the rest held, tables keep their stored definitions; nothing is recomputed | Proposed | 2026-12 |
 
 ### Dependencies
 
@@ -85,6 +86,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0004](2026/2026-12.md#adr-0004--store-tables-in-our-own-format-a-commit-log-of-z-set-delta-files) | Our own table format: commit log of Z-set delta files, JSON Lines data | Accepted | 2026-12 |
 | [ADR-0011](2026/2026-12.md#adr-0011--make-an-epoch-durable-with-one-full-device-flush-with-ordering-barriers-for-the-writes-before-it) | One full device flush per epoch; ordering barriers before it | Accepted | 2026-12 |
 | [ADR-0026](2026/2026-12.md#adr-0026--store-decimal-as-an-exact-128-bit-scaled-integer-with-its-type-on-the-column) | DECIMAL is an exact 128-bit scaled integer, its precision and scale on the column; overflow is an error | Proposed | 2026-12 |
+| [ADR-0033](2026/2026-12.md#adr-0033--read-older-versions-in-sql-with-at--and-table_changes-and-pin-versions-with-tags-stored-beside-the-table) | `FROM t AT (VERSION, TIMESTAMP or TAG => …)` and `table_changes('t', from, to)` read older versions; a tag in `_tags/<name>.json` keeps its version from clean-up | Proposed | 2026-12 |
 
 ### API design
 
@@ -117,4 +119,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 28 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 32 | [2026/INDEX.md](2026/INDEX.md) |

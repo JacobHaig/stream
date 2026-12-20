@@ -20,6 +20,13 @@ type Sources interface {
 	// ReadTable returns the change feed of a table that this pipeline does
 	// not define, given by its location (a URL or a path).
 	ReadTable(location string) (plan.Source, error)
+	// ReadTableAt returns a source of the rows of the table at location at
+	// one version, for FROM t AT (...).
+	ReadTableAt(location string, travel At) (plan.Source, error)
+	// TableChanges returns a source of the changes that the versions first
+	// to last (both included) made to the table at location, for
+	// table_changes('t', first, last).
+	TableChanges(location string, first, last int64) (plan.Source, error)
 }
 
 // Config is what the binder needs to know besides the syntax tree.
@@ -53,6 +60,11 @@ type Config struct {
 	// to, with a description of each input of its by-name union, in order:
 	// "the table's query" or "flow <name>".
 	Inputs func(table string, inputs []string)
+	// SourceNames renames sources: a source that would be named by a key
+	// is named by its value instead. The engine keeps a source's progress
+	// under its name, so a backfill reads another place under another name
+	// (ADR-0031).
+	SourceNames map[string]string
 }
 
 func (c *Config) udf(name string) (*plan.Func, bool) {
@@ -91,6 +103,11 @@ type binder struct {
 	// fileHints are schema hints for read_files calls of the table being
 	// bound, from its declared DECIMAL columns (see declaredDecimalHints).
 	fileHints map[*ast.TableFunc]string
+
+	// streaming names the streaming table whose query or flow is being
+	// bound, empty otherwise. A streaming table cannot read an older
+	// version of a table (see timeTravel).
+	streaming string
 }
 
 func newBinder(cfg *Config, file *ast.File) *binder {
@@ -138,10 +155,14 @@ func (b *binder) sourceName(suffix string) string {
 	}
 	base += suffix
 	b.srcSeen[base]++
+	name := base
 	if n := b.srcSeen[base]; n > 1 {
-		return base + itoa(n)
+		name = base + itoa(n)
 	}
-	return base
+	if renamed, ok := b.cfg.SourceNames[name]; ok {
+		return renamed
+	}
+	return name
 }
 
 func itoa(n int) string {

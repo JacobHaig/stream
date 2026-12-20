@@ -78,6 +78,9 @@ type Spec struct {
 	// Compute names the compute pool the pipeline runs in. The loader does
 	// not use it; it is kept for the service that schedules the pipeline.
 	Compute string
+	// Options are applied to this pipeline after every other option, such
+	// as stream.Backfill for the definition of a backfill.
+	Options []stream.PipelineOption
 }
 
 // Defaults are pipeline-wide defaults for the tables that do not set their
@@ -326,9 +329,11 @@ func Load(o Options, specs []Spec) (*Project, error) {
 	parallelism := map[string]int{}
 	budgets := map[string]budget.Budget{}
 	capture := map[string]config.Lineage{}
+	extra := map[string][]stream.PipelineOption{}
 	for _, s := range specs {
 		parallelism[s.Name] = s.Parallelism
 		capture[s.Name] = s.Lineage
+		extra[s.Name] = s.Options
 		if !s.Budget.IsZero() {
 			budgets[s.Name] = s.Budget
 		}
@@ -363,7 +368,8 @@ func Load(o Options, specs []Spec) (*Project, error) {
 		if declared := capture[sp.name]; declared.Set {
 			out = append(out, stream.CaptureLineage(declared.Capture))
 		}
-		return append(out, o.PipelineOptions...)
+		out = append(out, o.PipelineOptions...)
+		return append(out, extra[sp.name]...)
 	}
 	// Pass 1: plan each pipeline once, reading the other pipelines' tables
 	// at their default locations, to learn every table's own location and

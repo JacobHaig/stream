@@ -539,7 +539,7 @@ func (w *Writer) load(ctx context.Context, txn string) (mine int64, err error) {
 
 // Drop deletes the table at location: its hint, its log (newest version
 // first, so that an interrupted Drop leaves a shorter but valid log), its
-// data files and its staging markers. Other objects under the location are left alone. Dropping a
+// data files, its staging markers and its tags. Other objects under the location are left alone. Dropping a
 // table that does not exist is not an error.
 //
 // Drop returns an error unless the table really is gone. What to delete
@@ -555,7 +555,7 @@ func Drop(ctx context.Context, location string) error {
 	if err := s.b.Delete(ctx, hintKey); err != nil {
 		return s.errorf("drop: %w", err)
 	}
-	for _, prefix := range []string{logPrefix, dataPrefix, lineagePrefix, stagingPrefix} {
+	for _, prefix := range []string{logPrefix, dataPrefix, lineagePrefix, stagingPrefix, tagPrefix} {
 		var keys []string
 		for info, err := range s.b.List(ctx, prefix) {
 			if err != nil {

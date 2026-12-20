@@ -51,6 +51,8 @@ type program struct {
 	dynamic bool
 	storage string            // the lake the tables and the catalog live in
 	tables  []*plan.TableInfo // topological order
+	// backfill is set for a backfill definition (backfill.go).
+	backfill *plan.Backfill
 }
 
 func (p *program) table(name string) *plan.TableInfo {
@@ -108,11 +110,21 @@ func compile(ctx context.Context, p Pipeline, schemaOf sourceSchemaFunc, stored 
 		if err != nil {
 			return nil, err
 		}
+		tables := prog.Tables()
+		if pp.Backfill != nil {
+			// A backfill keeps the stored definition of every table, and
+			// runs only when that leaves every table unchanged.
+			if err := checkBackfill(pp.Name, backfillChanges(tables, stored), len(stored) > 0); err != nil {
+				return nil, err
+			}
+			tables = keepStoredDefinitions(tables, stored)
+		}
 		return &program{
-			build:   func() (*dataflow.Graph, error) { return prog.NewGraph(), nil },
-			dynamic: true,
-			storage: prog.Storage(),
-			tables:  prog.Tables(),
+			build:    func() (*dataflow.Graph, error) { return prog.NewGraph(), nil },
+			dynamic:  true,
+			storage:  prog.Storage(),
+			tables:   tables,
+			backfill: pp.Backfill,
 		}, nil
 	}
 	return nil, check(p)

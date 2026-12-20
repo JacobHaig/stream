@@ -380,6 +380,12 @@ type RunOptions struct {
 	// Actor names who asked for the run, such as the name of the API
 	// token used. Its update records it.
 	Actor string
+	// Backfill marks the definition as a backfill (stream.Backfill,
+	// ADR-0031): it may read sources the pipeline does not have, and need
+	// not have the pipeline's own, but a source it shares with the
+	// pipeline must read the same place. A backfill is never a full
+	// refresh.
+	Backfill bool
 }
 
 // RunWith runs one update of the pipeline with settings given for that
@@ -405,6 +411,9 @@ type RunOptions struct {
 // feeds: a run cannot change the dependency graph.
 // The reservation rules are those of Replace.
 func (service *Service) RunWith(ctx context.Context, name string, run RunOptions, prepare func() (engine.Pipeline, error)) (int64, error) {
+	if run.Backfill && (run.FullRefresh || prepare == nil) {
+		return 0, errors.New("schedule: a backfill needs a definition of its own and cannot be a full refresh")
+	}
 	target, err := service.reserve(name, false)
 	if err != nil {
 		return 0, err
@@ -421,7 +430,11 @@ func (service *Service) RunWith(ctx context.Context, name string, run RunOptions
 		service.mu.Lock()
 		own := target.info
 		service.mu.Unlock()
-		if err := sameSources(name, own, candidate.info); err != nil {
+		check := sameSources
+		if run.Backfill {
+			check = backfillSources
+		}
+		if err := check(name, own, candidate.info); err != nil {
 			return 0, err
 		}
 	}
@@ -550,6 +563,23 @@ func sameSources(name string, own, run *observe.PipelineInfo) error {
 	for source := range before {
 		if _, ok := after[source]; !ok {
 			return fmt.Errorf("schedule: a run of %s with its own settings cannot drop the source %s; change the pipeline's settings instead", name, source)
+		}
+	}
+	return nil
+}
+
+// backfillSources refuses a backfill definition that reads a source of the
+// pipeline from another place under the source's own name. A backfill
+// reads its own input under names of its own (ADR-0031), and the engine
+// holds every source it shares with the pipeline.
+func backfillSources(name string, own, run *observe.PipelineInfo) error {
+	places := make(map[string]string, len(own.Sources))
+	for _, source := range own.Sources {
+		places[source.Name] = source.Kind + " " + source.Path + " " + source.TableLocation
+	}
+	for _, source := range run.Sources {
+		if place, ok := places[source.Name]; ok && place != source.Kind+" "+source.Path+" "+source.TableLocation {
+			return fmt.Errorf("schedule: a backfill of %s reads source %s from another place under its own name; a backfill reads its input under a name of its own", name, source.Name)
 		}
 	}
 	return nil

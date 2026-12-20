@@ -28,6 +28,9 @@ hint: did you mean FROM?`
 // TestErrors checks the first line and the hint of many errors.
 func TestErrors(t *testing.T) {
 	tests := []struct{ src, msg, hint string }{
+		// Time travel.
+		{"SELECT * FROM t AT (VERSOIN => 2)", `1:21: expected VERSION, TIMESTAMP or TAG after AT (, found "VERSOIN"`, "AT (VERSION => 2), AT (TIMESTAMP => '2026-12-01 10:00:00') or AT (TAG => 'name')"},
+		{"SELECT * FROM read_files('/x') AT (VERSION => 2)", `1:32: AT (...) reads an older version of a stored table; a table function has no versions`, "for the changes of a range of versions, use table_changes('table', first, last)"},
 		// Misspelled keywords.
 		{"SELECT a FORM t", `1:10: expected FROM, found "FORM"`, "did you mean FROM?"},
 		{"SELECT * FORM t", `1:10: expected FROM, found "FORM"`, "did you mean FROM?"},

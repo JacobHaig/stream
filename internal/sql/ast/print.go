@@ -623,6 +623,13 @@ func (p *printer) tableRef(t TableRef, paren bool) {
 		} else {
 			p.dotted(t.Name)
 		}
+		if t.Travel != nil {
+			p.s(" AT (")
+			p.s(t.Travel.Kind)
+			p.s(" => ")
+			p.expr(t.Travel.Value, 0)
+			p.s(")")
+		}
 		p.alias(t.Alias)
 	case *TableFunc:
 		if t.Stream {

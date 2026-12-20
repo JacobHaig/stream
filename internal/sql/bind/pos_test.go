@@ -20,7 +20,7 @@ type schemaSource struct {
 
 func (s schemaSource) Schema(context.Context) (*row.Schema, error) { return s.schema, nil }
 
-type schemaSources struct{}
+type schemaSources struct{ noTravel }
 
 func (schemaSources) ReadFiles(name, url string, _ map[string]string) (plan.Source, error) {
 	s := row.MustSchema(

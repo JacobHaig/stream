@@ -1,0 +1,1 @@
+{"pipeline":"analytics","table":"views_per_day","tags":[{"name":"before-backfill","version":12,"created":"2026-12-07T15:36:50Z","created_by":"carol","note":"kept for the December audit"},{"name":"release-2026-12","version":17,"created":"2026-12-07T15:40:50Z","created_by":"bob","note":""}]}

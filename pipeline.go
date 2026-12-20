@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,9 @@ type Pipeline struct {
 	// lineageSet says that it was given (stream.CaptureLineage).
 	captureLineage bool
 	lineageSet     bool
+	// backfill and backfillSources are set by the Backfill option.
+	backfill        *plan.Backfill
+	backfillSources map[string]string
 
 	tables []*tableDef
 	byName map[string]*tableDef
@@ -146,6 +150,21 @@ func CaptureLineage(capture bool) PipelineOption {
 // The engine reads it when the pipeline is added.
 func (pipeline *Pipeline) LineageCapture() (capture, declared bool) {
 	return pipeline.captureLineage, pipeline.lineageSet
+}
+
+// Backfill makes the pipeline a backfill of the pipeline of the same name
+// (ADR-0031): one update that adds the input of other parameter values to
+// that pipeline's tables, with its state, and leaves the tables defined
+// as they are. sources maps the name of each source of the pipeline's SQL
+// that reads the backfill's input to the name it reads it under, which
+// must differ from every name the pipeline's own definition uses: the
+// engine keeps a source's progress under its name. Every other source
+// reads nothing new. key names the backfill and its value.
+func Backfill(key string, sources map[string]string) PipelineOption {
+	return func(pipeline *Pipeline) {
+		pipeline.backfill = &plan.Backfill{Key: key, Reads: slices.Sorted(maps.Values(sources))}
+		pipeline.backfillSources = maps.Clone(sources)
+	}
 }
 
 // Opener returns the pipeline's storage opener, or nil when it uses the
@@ -689,7 +708,7 @@ func (p *Pipeline) bindConfig() *bind.Config {
 	// The pipeline is one schema of the lake's catalog, so its SQL may
 	// name its own tables in full: main.<pipeline>.<table>.
 	return &bind.Config{Sources: p.sources(), Funcs: p.funcs, Views: p.views,
-		Catalog: catalog.DefaultCatalog, Schema: p.name}
+		Catalog: catalog.DefaultCatalog, Schema: p.name, SourceNames: p.backfillSources}
 }
 
 // condition converts a condition argument: an Expr, or SQL text.
@@ -734,7 +753,7 @@ func (p *Pipeline) condition(what string, v any) (plan.Expr, error) {
 // Column names are checked by Compile, which reads the source schemas.
 func (p *Pipeline) Plan() (*plan.Pipeline, error) {
 	errs := append([]error{}, p.errs...)
-	out := &plan.Pipeline{Name: p.name, Storage: p.storage, Parallelism: p.parallelism}
+	out := &plan.Pipeline{Name: p.name, Storage: p.storage, Parallelism: p.parallelism, Backfill: p.backfill}
 	for _, d := range p.tables {
 		errs = append(errs, d.err)
 		t := *d.t

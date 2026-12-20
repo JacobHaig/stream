@@ -1,0 +1,150 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backfills checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<script type="module">
+// The Backfills tab of a pipeline: one row per value with its state, update,
+// rows and duration; cancel and resume; and a form whose dry run shows the
+// plan of each value, and whose refusal shows the plan and the reason.
+const result = document.querySelector('#result');
+function check(condition, message) {
+  if (!condition) throw Error(message);
+}
+async function until(ready, what) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + (what || ready));
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+async function run() {
+  const listed = await fetch('../fixtures/api/pipelines/ingest/backfills.json').then((response) => response.json());
+  const requests = [];
+  let canceled = false;
+  let caller = null;
+  const plan = [
+    { value: '2026-12-04', sources: [{ source: 'orders', reads: 'files /landing/day=2026-12-04', as: 'orders__backfill_1a2b3c4d5e6f' }],
+      changes: [{ table: 'orders', decision: 'new_data' }, { table: 'totals', decision: 'new_data' }] },
+    { value: '2026-12-05', sources: [{ source: 'orders', reads: 'files /landing/day=2026-12-05', as: 'orders__backfill_6f5e4d3c2b1a' }],
+      changes: [{ table: 'orders', decision: 'new_data' }, { table: 'totals', decision: 'new_data' }] },
+  ];
+  window.fetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    const body = init.body ? JSON.parse(init.body) : null;
+    requests.push({ method, url, body });
+    if (method === 'GET' && url === '/api/info') return Response.json({ auth: true, caller });
+    if (method === 'GET' && url === '/api/pipelines/ingest/backfills') {
+      if (!canceled) return Response.json(listed);
+      const [running, ...rest] = listed.backfills;
+      return Response.json({ ...listed, backfills: [{ ...running, state: 'canceled' }, ...rest] });
+    }
+    if (method === 'POST' && url === '/api/pipelines/ingest/backfills/2/cancel') {
+      canceled = true;
+      return Response.json({ backfill: { ...listed.backfills[0], state: 'canceled' } });
+    }
+    if (method === 'POST' && url === '/api/pipelines/ingest/backfills') {
+      if (body.dry_run) return Response.json({ dry_run: true, plan });
+      if (body.values?.includes('2026-12-07')) {
+        const refused = [{ value: '2026-12-07', sources: [], changes: [], refused: 'the pipeline reads 2026-12-07 itself' }];
+        return Response.json({ dry_run: false, plan: refused, message: 'refused: 2026-12-07: the pipeline reads 2026-12-07 itself' }, { status: 409 });
+      }
+      return Response.json({ dry_run: false, plan, backfill: { ...listed.backfills[0], id: '3' } }, { status: 202 });
+    }
+    return Response.json({ error: 'not stubbed: ' + method + ' ' + url }, { status: 404 });
+  };
+  const { backfillsPanel } = await import('../js/pages/backfills.js');
+  const panel = backfillsPanel('ingest');
+  document.body.append(panel.el);
+  await panel.load();
+
+  // One card per backfill, newest first, with one row per value.
+  const cards = () => [...panel.el.querySelectorAll('.card.backfill')];
+  check(cards().length === 2, 'Expected two backfills, got ' + cards().length);
+  const running = cards()[0];
+  check(running.querySelector('h2').textContent === 'Backfill #2', 'The newest backfill is not first');
+  check(running.textContent.includes('late files from the eu region') && running.textContent.includes('alice'), 'Missing the reason or actor');
+  check(running.textContent.includes('1 of 3 values completed'), 'Missing the count of completed values');
+  const rows = [...running.querySelectorAll('tbody tr')];
+  check(rows.length === 3, 'Expected one row per value');
+  const cell = (row, label) => row.querySelector(`td[data-label="${label}"]`).textContent;
+  check(cell(rows[0], 'Value') === '2026-12-01' && cell(rows[0], 'State') === 'Completed', 'The first value is wrong');
+  check(cell(rows[0], 'Update') === '#41' && rows[0].querySelector('a').getAttribute('href').includes('/updates/41'), 'The first value does not link its update');
+  check(cell(rows[0], 'Rows read') === '1.8k' && cell(rows[0], 'Duration') !== '—', 'The first value misses its rows or duration');
+  check(cell(rows[1], 'State') === 'Running' && cell(rows[2], 'State') === 'Pending', 'The running and pending values are wrong');
+  check(cell(rows[2], 'Update') === '—' && cell(rows[2], 'Rows read') === '—', 'A pending value shows numbers');
+  const stopped = cards()[1];
+  check(stopped.textContent.includes('Interrupted') && stopped.textContent.includes('resume it'), 'The interrupted backfill does not say so');
+  check(stopped.querySelector('[aria-label="Resume backfill 1"]'), 'The interrupted backfill offers no resume');
+  check(!stopped.querySelector('[aria-label="Cancel backfill 1"]'), 'An ended backfill offers a cancel');
+
+  // Cancel the running backfill.
+  running.querySelector('[aria-label="Cancel backfill 2"]').click();
+  await until(() => cards()[0]?.textContent.includes('Canceled'), 'the canceled backfill');
+  check(requests.some((request) => request.method === 'POST' && request.url.endsWith('/backfills/2/cancel')), 'No cancel was sent');
+  check(cards()[0].querySelector('[aria-label="Resume backfill 2"]'), 'A canceled backfill offers no resume');
+
+  // The form: a dry run over a range, then a start over a list.
+  const form = panel.el.querySelector('.card:not(.backfill)');
+  const input = (name) => form.querySelector(`input[name="${name}"]`);
+  for (const name of ['parameter', 'values', 'from', 'to', 'step', 'reason']) {
+    check(input(name) && form.querySelector(`label[for="${input(name).id}"]`), `The ${name} field has no label`);
+  }
+  const button = (text) => [...form.querySelectorAll('button')].find((one) => one.textContent === text);
+  input('parameter').value = 'day';
+  input('from').value = '2026-12-04';
+  input('to').value = '2026-12-05';
+  input('reason').value = 'late files';
+  button('Dry run').click();
+  await until(() => form.querySelectorAll('.backfill-plan tbody tr').length === 2, 'the dry run plan');
+  const dry = requests.filter((request) => request.method === 'POST' && request.url === '/api/pipelines/ingest/backfills')[0];
+  check(dry.body.dry_run === true && dry.body.from === '2026-12-04' && dry.body.to === '2026-12-05' && !dry.body.values, 'The dry run is wrong: ' + JSON.stringify(dry.body));
+  const planText = form.querySelector('.backfill-plan').textContent;
+  check(planText.includes('Dry run: nothing ran.') && planText.includes('files /landing/day=2026-12-04') && planText.includes('New data'), 'The plan misses its reads or decisions');
+
+  input('values').value = '2026-12-06, 2026-12-07';
+  button('Start backfill').click();
+  await until(() => form.querySelector('.backfill-plan .error-box'), 'the refusal');
+  const refusal = form.querySelector('.backfill-plan').textContent;
+  check(refusal.includes('the pipeline reads 2026-12-07 itself') && refusal.includes('Refused'), 'The refusal misses its reason');
+  const refusedBody = requests.filter((request) => request.method === 'POST' && request.url === '/api/pipelines/ingest/backfills')[1].body;
+  check(JSON.stringify(refusedBody.values) === '["2026-12-06","2026-12-07"]' && !refusedBody.dry_run && !refusedBody.from, 'The start is wrong: ' + JSON.stringify(refusedBody));
+
+  input('values').value = '2026-12-04, 2026-12-05';
+  button('Start backfill').click();
+  await until(() => document.querySelector('.toast')?.textContent.includes('Backfill #3 started'), 'the started toast');
+  check(document.documentElement.scrollWidth <= innerWidth, 'Horizontal overflow');
+
+  // An operator sees the backfills, but starting, canceling and resuming
+  // are off, with a tooltip that names the editor role.
+  const api = await import('../js/api.js');
+  caller = { name: 'ops', role: 'operator' };
+  canceled = false;
+  await api.info();
+  const viewer = backfillsPanel('ingest');
+  document.body.append(viewer.el);
+  await viewer.load();
+  const controls = [...viewer.el.querySelectorAll('button')];
+  check(controls.length === 4, 'Expected Dry run, Start, Cancel and Resume, got ' + controls.map((one) => one.textContent));
+  for (const control of controls) {
+    check(control.disabled && control.dataset.needsRole === 'editor' && control.title.includes('Needs the editor role on ingest.'),
+      `${control.textContent} is not off for an operator: ${control.title}`);
+  }
+  caller = { name: 'deploy', role: 'editor' };
+  await api.info();
+  const editor = backfillsPanel('ingest');
+  document.body.append(editor.el);
+  await editor.load();
+  check([...editor.el.querySelectorAll('button')].every((one) => !one.disabled), 'A control is off for an editor');
+}
+
+try {
+  await run();
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = 'FAIL ' + error.message;
+  throw error;
+}
+</script>
