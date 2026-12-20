@@ -8,6 +8,7 @@ import (
 	"time"
 
 	stream "github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/config"
 	"github.com/uhstray-io/stream/observe"
 	"github.com/uhstray-io/stream/schedule"
 	"github.com/uhstray-io/stream/server"
@@ -86,5 +87,33 @@ func TestChecksAPI(t *testing.T) {
 	}
 	if code, _ := apiClient.do("POST", "/api/pipelines/ingest/checks/run", map[string]string{"Origin": "http://evil.example"}); code != http.StatusForbidden {
 		t.Errorf("a checks run from another origin = %d, want 403", code)
+	}
+}
+
+// A checks-only run needs the operator role; a viewer reads the runs.
+func TestChecksRunNeedsAnOperator(t *testing.T) {
+	testLake := newLake(t)
+	testLake.drop(t, 2)
+	ingest := stream.NewPipeline("ingest", stream.Storage(testLake.storage))
+	ingest.StreamingTable("views", ingest.ReadFiles("view_files", testLake.landing+"/", stream.JSON),
+		stream.Gate("enough", "row_count() >= 1"))
+	apiClient := startService(t, server.New(
+		server.Pipeline(ingest, schedule.Every(30*time.Millisecond)),
+		server.Checkpoints(testLake.checkpoints), server.Storage(testLake.storage),
+		server.RoleToken("vera", "viewer-token", config.RoleViewer),
+		server.RoleToken("otto", "operator-token", config.RoleOperator),
+		server.NoSignals(), server.Logger(quiet())))
+	apiClient.token = "viewer-token"
+	waitFor(t, "a check run", func() bool {
+		var checks observe.Checks
+		apiClient.get("/api/pipelines/ingest/checks", &checks)
+		return len(checks.Runs) > 0
+	})
+	if code, body := apiClient.do("POST", "/api/pipelines/ingest/checks/run", nil); code != http.StatusForbidden {
+		t.Errorf("a viewer's checks run = %d %s, want 403", code, body)
+	}
+	apiClient.token = "operator-token"
+	if code, body := apiClient.do("POST", "/api/pipelines/ingest/checks/run", nil); code != http.StatusOK {
+		t.Errorf("an operator's checks run = %d %s, want 200", code, body)
 	}
 }

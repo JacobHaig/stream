@@ -50,7 +50,7 @@ func (s *Server) routes() *http.ServeMux {
 	api("DELETE /api/pipelines/{p}/settings", s.handleSettingsDelete)
 	api("GET /api/pipelines/{p}/updates/{id}", s.handleUpdate)
 	api("GET /api/pipelines/{p}/checks", s.handleChecks)
-	mux.Handle("POST /api/pipelines/{p}/checks/run", s.guard(http.HandlerFunc(s.handleChecksRun), true))
+	api("POST /api/pipelines/{p}/checks/run", s.handleChecksRun)
 	api("GET /api/tables/{p}/{t}", s.handleTable)
 	api("GET /api/tables/{p}/{t}/preview", s.handlePreview)
 	api("GET /api/catalog", s.handleCatalogTree)

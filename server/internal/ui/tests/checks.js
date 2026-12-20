@@ -36,8 +36,13 @@ async function run() {
   const read = window.fetch;
   const posts = [];
   window.EventSource = class extends EventTarget { close() {} };
+  let caller = null; // null: the fixture's info, which names no role
   window.fetch = async (url, options) => {
     const path = url.split('?')[0];
+    if (path === '/api/info' && caller) {
+      const info = await read('../fixtures/api/info.json').then(response => response.json());
+      return new Response(JSON.stringify({ ...info, auth: true, caller }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
     if (options?.method === 'POST') {
       posts.push(url);
       check(path === '/api/pipelines/ingest/checks/run', 'Unexpected write ' + url);
@@ -99,6 +104,18 @@ async function run() {
   await until(() => posts.length === 1 && !document.querySelector('[data-focus="run-checks"][disabled]'), 'the checks run');
   check(posts[0] === '/api/pipelines/ingest/checks/run?table=events_clean', 'The run asked for ' + posts[0]);
   check([...document.querySelectorAll('.toast')].some(toast => toast.textContent.includes('checks passed')), 'No toast says the checks passed');
+
+  // A viewer sees the button off, with the role it needs.
+  const api = await import('../js/api.js');
+  caller = { name: 'vera', role: 'viewer', pipelines: [] };
+  api.invalidate('/api/');
+  await api.info();
+  location.hash = '#/pipelines/ingest/tables/events_clean?tab=checks&as=viewer';
+  await until(() => document.querySelector('[data-focus="run-checks"][data-needs-role="operator"]'), 'the run button off for a viewer');
+  const off = document.querySelector('[data-focus="run-checks"]');
+  check(off.disabled && off.title.includes('Needs the operator role on ingest.'), 'The run button is not off for a viewer: ' + off.title);
+  off.click();
+  check(posts.length === 1, 'A viewer could start a checks run');
 }
 
 try {

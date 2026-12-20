@@ -87,9 +87,13 @@ export async function mount(ctx) {
   function checksPane(t) {
     const runs = t.checks || [];
     const latest = runs[0];
-    const runNow = api.INFO.read_only ? null : h('button', {
-      class: 'btn sm', 'data-focus': 'run-checks', disabled: checking || null,
-      title: 'Measure the gates again over the stored table. Nothing is recomputed and no action is taken.',
+    // A role below operator keeps the button in its place, off, with a
+    // tooltip naming the role it needs (server/API.md, "Roles").
+    const allowed = api.can('operator', pname) && !api.INFO.read_only;
+    const runNow = h('button', {
+      class: 'btn sm', 'data-focus': 'run-checks', disabled: checking || !allowed || null,
+      'data-needs-role': allowed ? null : 'operator',
+      title: allowed ? 'Measure the gates again over the stored table. Nothing is recomputed and no action is taken.' : api.whyNot('operator', pname),
       onclick: async () => {
         checking = true;
         paint(t);

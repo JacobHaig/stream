@@ -1258,6 +1258,7 @@ another test fails when a route is not in it.
 | `GET /api/pipelines/{p}` | viewer |  |
 | `GET /api/pipelines/{p}/backfills` | viewer |  |
 | `GET /api/pipelines/{p}/backfills/{id}` | viewer |  |
+| `GET /api/pipelines/{p}/checks` | viewer |  |
 | `GET /api/pipelines/{p}/settings` | viewer |  |
 | `GET /api/pipelines/{p}/settings/diff` | viewer |  |
 | `GET /api/pipelines/{p}/settings/history` | viewer |  |
@@ -1282,6 +1283,7 @@ another test fails when a route is not in it.
 | `POST /api/inspect/{p}/preview` | viewer |  |
 | `POST /api/pipelines/{p}/{action}` | viewer | any other action: 404 |
 | `POST /api/pipelines/{p}/cancel` | operator |  |
+| `POST /api/pipelines/{p}/checks/run` | operator | measures the gates again; takes no action |
 | `POST /api/pipelines/{p}/pause` | operator |  |
 | `POST /api/pipelines/{p}/resume` | operator |  |
 | `POST /api/pipelines/{p}/run` | operator | editor with `full_refresh=true`, or with a body that changes the definition (parameters and the like); a body that changes only `compute` or `parallelism`, and a `dry_run`, need operator |
