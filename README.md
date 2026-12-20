@@ -442,7 +442,11 @@ stream run DIR --once           # process available input and stop
 stream show TABLE --dir DIR     # print a table's rows, schema, or version history
 stream serve DIR                # run as a service, with a dashboard, an API and metrics
 stream lineage DIR              # where every column comes from, and the files behind a version
+stream config show DIR          # the effective stream.yaml, every default filled in
 ```
+
+Every command that loads a project takes `--target NAME` to apply a
+target of `stream.yaml` (see [Environments](#environments-targets)).
 
 A valid definition can still require a full refresh. Check the decisions
 in `stream validate DIR --changes --json` before deploying. A checkpoint
@@ -619,7 +623,8 @@ stream settings set shop --param min_amount=100 --dry-run   # what each table wo
 stream settings set shop --compute large --trigger every --every 30s
 stream settings set shop --unset parameters.region          # stream.yaml applies to that field again
 stream settings reset shop                      # forget the saved settings
-stream settings export shop                     # the saved settings as stream.yaml keys
+stream settings export shop                     # the saved settings that differ from stream.yaml, as stream.yaml keys
+stream settings drift .                         # every pipeline whose saved settings differ from stream.yaml; exit 1 if any
 stream settings history shop                    # every saved version: who, when, why
 stream settings diff shop --from 3 --to 5       # what changed between two versions
 stream settings rollback shop --version 3 --reason "bad parameter"   # save version 3 again
@@ -640,11 +645,99 @@ and `rollback` send the version they read, so a change that someone else
 saved in between is refused, not overwritten: run the command again. A change that
 a table cannot take without a full refresh is refused until you add
 `--full-refresh`. Without a server, `show`, `diff` and `export` read
-`stream.yaml` and the saved file. To make saved settings permanent, paste
-the output of `export` into the pipeline's entry in `stream.yaml`, then run
-`reset`. `stream validate` checks the saved file too: a compute pool that
+`stream.yaml` and the saved file. To make saved settings permanent, merge
+the output of `export` (the settings that differ from `stream.yaml`) into
+`stream.yaml`, then run `reset`. `stream validate` checks the saved file too: a compute pool that
 is gone is an error, and a saved parameter that no SQL file uses is a
 warning.
+
+### Environments (targets)
+
+One `stream.yaml` can describe the same project in several environments.
+Each target changes some keys of the file, and a command chooses one with
+`--target NAME` or the `STREAM_TARGET` environment variable. Without
+both, the file applies as written.
+
+```yaml
+storage: ./_lake
+compute:
+  large: { parallelism: 8, max_concurrent_updates: 1 }
+defaults:
+  trigger: { every: 10s }
+  parameters: { region: us }
+pipelines:
+  - name: ingest
+    sql: pipelines/ingest
+    compute: large
+targets:
+  dev:
+    storage: ./_dev                  # its own lake and checkpoints
+  prod:
+    storage: s3://lake/shop
+    saved_settings: refuse           # only this file counts in prod
+    server: { address: 0.0.0.0:8081, auth_token: ${PROD_TOKEN} }
+    compute:
+      large: { max_concurrent_updates: 4 }   # parallelism stays 8
+    defaults:
+      trigger: { cron: "@hourly" }
+    pipelines:
+      ingest:
+        parameters: { region: eu }
+```
+
+```sh
+stream serve . --target prod
+STREAM_TARGET=dev stream run . --once
+stream config show --target prod      # the file as prod sees it
+stream config targets                 # the targets, and the one that applies
+```
+
+The rules:
+
+- A target may set every key of the file except `name` (every target
+  runs the same project) and `targets`. Its `pipelines` key is a mapping
+  of the file's pipeline names to settings: a target changes the settings
+  of the pipelines the file has, and cannot add, remove, rename or
+  re-point one (no `name` or `sql`).
+- A target's keys go over the same keys of the file. Two mappings merge
+  key by key (a pool or a notification target of the file keeps the keys
+  the target does not set). Any other value, and every list (such as
+  `maintenance`), replaces the file's. `server.tokens` replaces the file's
+  whole, so that a target never keeps a token of another environment.
+- Under `defaults` and `pipelines`, the target's settings go over the
+  file's as a pipeline's settings go over the defaults: `trigger`,
+  `retries` and each budget dimension replace whole, parameters merge
+  name by name, and a short value (`region: eu`) keeps the type the file
+  declares. A pipeline's own value in the file wins over the target's
+  `defaults`; the target's `pipelines` entry wins over both.
+- `checkpoints` defaults to `<storage>/_checkpoints`, so a target with its
+  own storage also has its own checkpoints and its own saved settings.
+- An unknown key is an error in every target, also in one that is not
+  chosen. The values of a target that is not chosen are not read, so it
+  may use `${VARIABLES}` that only its own environment sets. `stream
+  validate --target NAME` checks them.
+
+**Production: only the file.** With `saved_settings: refuse` (in a target
+or at the top of the file), the server refuses to save settings: the
+dashboard shows the settings without a Save button and says why, and
+`stream settings set` and `rollback` fail. A saved file found under the
+checkpoints does not apply. A run with its own settings (`Run with…`) is
+still allowed, because it saves nothing. The default is `allow`.
+
+**Drift and promotion.** `stream.yaml` stays the source of truth.
+When saved settings differ from the file for the current target, the
+pipeline's settings page lists the differences and shows the
+`stream.yaml` keys to commit, and the Overview counts the pipelines with
+drift. From a terminal or CI:
+
+```sh
+stream settings drift --target prod            # exit 1 when a pipeline drifts
+stream settings export ingest --target prod    # the keys to commit, under targets.prod.pipelines.ingest
+```
+
+Commit the keys, deploy, then `stream settings reset ingest`. With
+`--server`, both ask the running server, and `--target` checks that the
+server runs that target.
 
 ### Parameters and secrets
 

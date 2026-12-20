@@ -98,6 +98,8 @@ Conventions:
 | `GET /api/pipelines/{p}/settings/history/{version}` | one saved version |
 | `GET /api/pipelines/{p}/settings/diff?from=&to=` | what changed between two versions, field by field |
 | `POST /api/pipelines/{p}/settings/rollback?dry_run=&full_refresh=` | save an old version again (a control action) |
+| `GET /api/pipelines/{p}/settings/patch` | the stream.yaml keys that promote the saved settings into the file, see "Drift and promotion" |
+| `GET /api/settings/drift` | every pipeline whose saved settings differ from stream.yaml, see "Drift and promotion" |
 | `POST /api/pipelines/{p}/run` | `ControlResult`: queue an update now (cause `manual`); an optional body runs once with other settings, see below |
 | `POST /api/pipelines/{p}/full-refresh` | `ControlResult`: queue a full refresh (and of its downstreams) |
 | `POST /api/pipelines/{p}/pause` | `ControlResult`: no new updates; a running one finishes |
@@ -152,8 +154,12 @@ and `run` and `full-refresh` still run. Each pipeline it holds gets a
 ```json
 {"name":"shop","version":"devel","now":"2026-12-07T15:41:58Z","started_at":"2026-12-07T15:24:40Z",
  "address":"127.0.0.1:8081","read_only":false,"auth":false,"checkpoints":"s3://lake/_checkpoints",
- "go_version":"go1.27.4","pipelines":2}
+ "go_version":"go1.27.4","pipelines":2,"target":"prod","saved_settings":"allow"}
 ```
+
+`target` is the target of stream.yaml the server runs (`--target` or
+`STREAM_TARGET`); it is absent when none applies. `saved_settings` is
+`refuse` when only stream.yaml counts (see "Drift and promotion").
 
 ## GET /api/pipelines
 
@@ -990,7 +996,8 @@ earlier one, field by field (parameters key by key):
 1. the built-in defaults;
 2. the compute pool: its `parallelism` and `memory_bound` fill the
    pipeline's when the pipeline does not set them;
-3. `stream.yaml`: `defaults:`, then the pipeline's own entry;
+3. `stream.yaml`: `defaults:`, then the pipeline's own entry, each with
+   the server's target (`targets.<name>`) merged in;
 4. the saved settings, in `<checkpoints>/_settings/<pipeline>.json`.
    The server writes this file; `stream.yaml` is never changed. `stream
    run` reads it too;
@@ -1157,6 +1164,72 @@ The event log has a `settings_saved` event for each change that applied
 (with its number in the history, the first 12 digits of its settings
 hash, and the reason) and a `settings_failed` event for a pending change
 that could not apply. Both name the actor.
+
+### Drift and promotion
+
+stream.yaml stays the source of truth: saved settings are an operator
+layer for live tuning, and should end up in the file. **Drift** is a
+saved setting whose value differs from what stream.yaml gives for the
+server's target. `GET /api/pipelines/{p}/settings` has three more fields:
+
+```json
+{"target": "prod", "saved_settings": "allow",
+ "drift": [{"setting": "trigger", "file": "manual", "saved": "every 30s"},
+           {"setting": "parameters.min_amount", "file": "10", "saved": "100"}],
+ "ignored": {"trigger": {"kind": "every", "every": "1m"}}}
+```
+
+`drift` lists the settings of the saved layer that change the file's
+value, with both values as text (an empty `file` is stream's default).
+A saved setting that holds the file's value is not drift. `ignored` is
+present only with `saved_settings: refuse` (below).
+
+`GET /api/settings/drift` lists every pipeline with a saved layer:
+
+```json
+{"target": "prod", "saved_settings": "allow",
+ "pipelines": [{"pipeline": "shop", "drift": true, "applied": true,
+                "changed": [{"setting": "trigger", "file": "manual", "saved": "every 30s"}],
+                "same": ["compute"]}],
+ "drifted": 1}
+```
+
+`drifted` counts the pipelines whose layer changes a setting, or cannot
+apply to the file as it is now (`error` says why). `applied` is false for
+a layer the target refuses. Pipelines built in Go are not listed.
+
+`GET /api/pipelines/{p}/settings/patch` gives the stream.yaml keys that
+make the file say what the saved layer says, for the drifted settings
+only:
+
+```json
+{"pipeline": "shop", "target": "prod", "path": ["targets", "prod", "pipelines", "shop"],
+ "changed": [{"setting": "trigger", "file": "manual", "saved": "every 30s"}],
+ "keys": "trigger: { every: 30s }\n",
+ "yaml": "# The saved settings of pipeline shop that differ from stream.yaml for target prod.\n# ...\ntargets:\n  prod:\n    pipelines:\n      shop:\n        trigger: { every: 30s }\n",
+ "applied": true}
+```
+
+`keys` are the settings alone; `yaml` puts them under `path` with
+comments that say where they go. Under a target, the keys merge into
+`targets.<target>.pipelines.<pipeline>`, and parameters merge name by
+name. With no target they go in the pipeline's entry under `pipelines:`,
+whose `parameters` mapping is written whole. A parameter with a declared
+type is written with it (`{ type: int, default: "100" }`). With no drift,
+`keys` and `yaml` are empty. Commit the keys, deploy, then reset the
+saved settings (`DELETE .../settings`). A pipeline built in Go returns
+409: it has no entry in stream.yaml.
+
+**`saved_settings: refuse`.** A target (or the whole file) can make
+stream.yaml the only source of settings. Then `PUT .../settings` and
+`POST .../settings/rollback` return 409 (`target prod refuses saved
+settings (saved_settings: refuse): only stream.yaml counts...`). A saved
+file found under the checkpoints at start does not apply and holds back
+nothing: the pipeline runs with stream.yaml, the file shows as `ignored`
+and as drift with `applied: false`, and the history is left as it is.
+`DELETE .../settings` deletes that file (recorded in the history as a
+reset). A run with its own settings (`POST .../run` with a body) is
+still allowed: it saves nothing.
 
 ### Settings history
 
