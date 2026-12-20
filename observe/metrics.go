@@ -40,6 +40,8 @@ type Metrics struct {
 	StateRows          *m.GaugeVec     // pipeline, node
 	StateRowsUpdated   *m.CounterVec   // pipeline, node
 	StateRowsRemoved   *m.CounterVec   // pipeline, node
+	StateRowsExpired   *m.CounterVec   // pipeline, node
+	LateRows           *m.CounterVec   // pipeline, node
 	StateCommit        *m.HistogramVec // pipeline, node
 	TableFilesAdded    *m.CounterVec   // pipeline, table
 	TableFilesRemoved  *m.CounterVec   // pipeline, table
@@ -105,6 +107,8 @@ func NewMetrics() *Metrics {
 	x.StateRows = reg.Gauge("stream_state_rows", "Entries an operator's state holds after the last epoch.", "pipeline", "node")
 	x.StateRowsUpdated = reg.Counter("stream_state_rows_updated_total", "State entries added or changed.", "pipeline", "node")
 	x.StateRowsRemoved = reg.Counter("stream_state_rows_removed_total", "State entries dropped.", "pipeline", "node")
+	x.StateRowsExpired = reg.Counter("stream_state_rows_expired_total", "State entries dropped because a watermark passed them.", "pipeline", "node")
+	x.LateRows = reg.Counter("stream_late_rows_total", "Rows a watermark dropped because they came too late.", "pipeline", "node")
 	x.StateCommit = reg.Histogram("stream_state_commit_seconds", "How long writing an operator's state took at the end of an epoch.", m.DefBuckets, "pipeline", "node")
 	x.TableFilesAdded = reg.Counter("stream_table_files_added_total", "Data files added to a table.", "pipeline", "table")
 	x.TableFilesRemoved = reg.Counter("stream_table_files_removed_total", "Data files removed from a table.", "pipeline", "table")

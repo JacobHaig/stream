@@ -336,6 +336,11 @@ type Operator struct {
 	StateRows        int64 `json:"state_rows"`
 	StateRowsUpdated int64 `json:"state_rows_updated"`
 	StateRowsRemoved int64 `json:"state_rows_removed"`
+	// StateRowsExpired is how many entries the update dropped because a
+	// watermark passed them, and LateRows how many rows a watermark
+	// dropped as late. Both 0 without a watermark.
+	StateRowsExpired int64 `json:"state_rows_expired,omitempty"`
+	LateRows         int64 `json:"late_rows,omitempty"`
 	// StateCommitNS is the time the update spent writing the operator's
 	// state at the ends of its epochs (engine.NodeEvent.StateCommitNS).
 	StateCommitNS int64 `json:"state_commit_ns"`

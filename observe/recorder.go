@@ -275,8 +275,11 @@ type nodeTotals struct {
 	// stateRows is the state after the last epoch; stateUpdated and
 	// stateRemoved add up over the update's epochs.
 	stateRows, stateUpdated, stateRemoved int64
-	stateCommitNS                         int64
-	origin                                string
+	// stateExpired and late add up the entries a watermark dropped and
+	// the rows it dropped as late.
+	stateExpired, late int64
+	stateCommitNS      int64
+	origin             string
 }
 
 // stageLayout places the epoch's stages back to back, ending when the
@@ -659,6 +662,8 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 		t.stateRows = n.StateRows
 		t.stateUpdated += n.StateRowsUpdated
 		t.stateRemoved += n.StateRowsRemoved
+		t.stateExpired += n.StateRowsExpired
+		t.late += n.LateRows
 		t.stateCommitNS += n.StateCommitNS
 		t.origin = string(n.Origin)
 		if strings.HasPrefix(n.Label, "source ") {
@@ -673,6 +678,12 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 			m.StateRows.With(p.name, node).Set(float64(n.StateRows))
 			m.StateRowsUpdated.With(p.name, node).Add(float64(n.StateRowsUpdated))
 			m.StateRowsRemoved.With(p.name, node).Add(float64(n.StateRowsRemoved))
+		}
+		if m != nil && n.StateRowsExpired > 0 {
+			m.StateRowsExpired.With(p.name, fmt.Sprintf("%d %s", n.ID, n.Label)).Add(float64(n.StateRowsExpired))
+		}
+		if m != nil && n.LateRows > 0 {
+			m.LateRows.With(p.name, fmt.Sprintf("%d %s", n.ID, n.Label)).Add(float64(n.LateRows))
 		}
 		if m != nil && n.StateCommitNS > 0 {
 			m.StateCommit.With(p.name, fmt.Sprintf("%d %s", n.ID, n.Label)).Observe(float64(n.StateCommitNS) / 1e9)
@@ -757,6 +768,7 @@ func (r *Recorder) committed(p *pipeRec, ur *updateRec, ev engine.Event, now tim
 			if t := ur.nodes[*op.Node]; t != nil {
 				op.RowsIn, op.RowsOut, op.StateBytes = t.rowsIn, t.rowsOut, t.stateBytes
 				op.StateRows, op.StateRowsUpdated, op.StateRowsRemoved = t.stateRows, t.stateUpdated, t.stateRemoved
+				op.StateRowsExpired, op.LateRows = t.stateExpired, t.late
 				op.StateCommitNS = t.stateCommitNS
 				op.TimeNS, op.TimeUS, op.TimeMS, op.Origin = t.ns, t.ns/1000, t.ns/1_000_000, t.origin
 				if op.Kind == "scan" {
@@ -1154,6 +1166,12 @@ func (ur *updateRec) stageSpans(e *epochRec, starts []time.Time, ep int, state s
 				attrs["state_rows"] = fmt.Sprint(n.StateRows)
 				attrs["state_rows_updated"] = fmt.Sprint(n.StateRowsUpdated)
 				attrs["state_rows_removed"] = fmt.Sprint(n.StateRowsRemoved)
+			}
+			if n.StateRowsExpired > 0 {
+				attrs["state_rows_expired"] = fmt.Sprint(n.StateRowsExpired)
+			}
+			if n.LateRows > 0 {
+				attrs["late_rows"] = fmt.Sprint(n.LateRows)
 			}
 			if n.Origin != "" {
 				attrs["origin"] = string(n.Origin)

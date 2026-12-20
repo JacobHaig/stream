@@ -31,7 +31,8 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 		Nodes: []engine.NodeEvent{
 			{ID: 0, Label: "source raw", Rows: 400},
 			{ID: 4, Label: "group", Rows: 7, RowsIn: 400, StateBytes: 2048,
-				StateRows: 120, StateRowsUpdated: 7, StateRowsRemoved: 2, StateCommitNS: 3_000_000}},
+				StateRows: 120, StateRowsUpdated: 7, StateRowsRemoved: 2, StateRowsExpired: 30, StateCommitNS: 3_000_000},
+			{ID: 2, Label: "watermark", Rows: 397, RowsIn: 400, LateRows: 3}},
 		Tables: []engine.TableEvent{{Name: "bronze", Rows: 400, Added: 400, Committed: true, Version: 1,
 			BytesWritten: 5120, BytesData: 4096, BytesLog: 1024, FilesAdded: 1, FilesRemoved: 0, RowsTotal: 400,
 			// Two drop rules rejected overlapping rows: 5 + 4 rejections,
@@ -109,6 +110,8 @@ func TestRecorderCarriesEpochMetrics(t *testing.T) {
 		`stream_epoch_input_rows_per_second{pipeline="shop"} 200`,
 		`stream_epoch_processed_rows_per_second{pipeline="shop"} 10000`,
 		`stream_state_commit_seconds_sum{pipeline="shop",node="4 group"} 0.003`,
+		`stream_state_rows_expired_total{pipeline="shop",node="4 group"} 30`,
+		`stream_late_rows_total{pipeline="shop",node="2 watermark"} 3`,
 		`stream_epoch_stage_seconds_sum{pipeline="shop",stage="offset_log"} 0.0015`,
 	} {
 		if !strings.Contains(text.String(), line+"\n") {

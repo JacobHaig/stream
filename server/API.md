@@ -370,7 +370,10 @@ State: an operator that keeps state reports `state_rows` (the entries it
 holds after the update's last epoch), `state_rows_updated` and
 `state_rows_removed` (what the update's epochs added, changed and dropped),
 alongside `state_bytes` (the size of its checkpoint on disk). The same
-three are in operator spans' `attrs`.
+three are in operator spans' `attrs`. Where a watermark bounds the state,
+`state_rows_expired` counts the entries it dropped (closed groups, join rows
+nothing can match any more), and a table's watermark operator reports
+`late_rows`, the rows it dropped as late; both are left out when 0.
 
 Process: `process` is what the whole process did while the update ran, read
 from `runtime/metrics` at the start and end of each epoch. The counters
@@ -1259,6 +1262,7 @@ settings body.
 | `stream_source_read_seconds` | histogram | pipeline, source |
 | `stream_state_rows` | gauge | pipeline, node |
 | `stream_state_rows_updated_total`, `stream_state_rows_removed_total` | counter | pipeline, node |
+| `stream_state_rows_expired_total` (entries a watermark dropped), `stream_late_rows_total` (rows a watermark dropped as late) | counter | pipeline, node |
 | `stream_table_files_added_total`, `stream_table_files_removed_total` | counter | pipeline, table |
 | `stream_failures_total` | counter | pipeline, kind (`source`, `compute`, `table`, `sink`, `state`, `checkpoint`, `expectation`, `schema`, `upstream`, `waiting`, `canceled`, `other`) |
 | `stream_epoch_alloc_bytes_total` | counter | pipeline |

@@ -319,6 +319,13 @@ type NodeEvent struct {
 	StateRows        int64 `json:"state_rows,omitempty"`
 	StateRowsUpdated int64 `json:"state_rows_updated,omitempty"`
 	StateRowsRemoved int64 `json:"state_rows_removed,omitempty"`
+	// StateRowsExpired is how many entries the epoch dropped because a
+	// watermark passed them: closed groups, join rows nothing can match
+	// any more. They are not in StateRowsRemoved.
+	StateRowsExpired int64 `json:"state_rows_expired,omitempty"`
+	// LateRows, on a table's watermark node, is how many rows the epoch
+	// dropped because they came after the watermark (or had no time).
+	LateRows int64 `json:"late_rows,omitempty"`
 	// StateCommitNS is how long writing the node's state took at the
 	// end of the epoch: encoding it and handing its file to storage
 	// (Spark's commitTimeMs). The flush that makes the epoch durable is

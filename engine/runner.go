@@ -1590,6 +1590,7 @@ func (r *runner) nodeEvent(res *dataflow.Result, n dataflow.Node, stateBytes int
 	ne.Rows, ne.RowsIn = from.Rows(n.ID()), st.RowsIn
 	ne.DurationMS, ne.DurationUS, ne.DurationNS = st.Duration.Milliseconds(), st.Duration.Microseconds(), st.Duration.Nanoseconds()
 	ne.StateRows, ne.StateRowsUpdated, ne.StateRowsRemoved = st.State.Rows, st.State.Updated, st.State.Removed
+	ne.StateRowsExpired, ne.LateRows = st.State.Expired, st.Late
 	ne.StateCommitNS = r.stateCommit[n.ID()].Nanoseconds()
 	ne.AllocBytes, ne.AllocObjects = st.AllocBytes, st.AllocObjects
 	return ne

@@ -348,6 +348,7 @@ type tableConfig struct {
 	cdcSet       []string // names of CDC options used
 	scd2         bool
 	contract     *plan.Contract
+	watermark    *plan.Watermark
 	errs         []error
 }
 
@@ -401,6 +402,17 @@ func Gate(name string, rule any, policy Policy) TableOption {
 		config.errs = append(config.errs, err)
 		config.gates = append(config.gates, plan.Gate{Name: name, Cond: bound, Policy: policy})
 	}
+}
+
+// Watermark declares a streaming table's watermark on a TIMESTAMP or DATE
+// column: the newest time the table has accepted, less delay. A row before
+// the watermark is late, and the table drops it and counts it. Aggregates,
+// inner joins and DISTINCT downstream drop the state that only such rows
+// could change. It is SQL's WATERMARK FOR column AS column - INTERVAL.
+//
+//	stream.Watermark("event_time", 10*time.Minute)
+func Watermark(column string, delay time.Duration) TableOption {
+	return func(c *tableConfig) { c.watermark = &plan.Watermark{Column: column, Delay: delay} }
 }
 
 // Comment sets the table's description.
@@ -545,6 +557,7 @@ func (p *Pipeline) define(name string, kind plan.TableKind, df *DataFrame, opts 
 	t.Expectations, t.Gates = c.expectations, c.gates
 	t.Comment, t.Properties, t.Location = c.comment, c.props, c.location
 	t.Contract = c.contract
+	t.Watermark = c.watermark
 	if kind == plan.AutoCDC {
 		cdc := c.cdc
 		t.CDC = &cdc
