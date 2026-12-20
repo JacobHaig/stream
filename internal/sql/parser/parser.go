@@ -701,8 +701,9 @@ func (parse *parser) parseOnViolation() ast.Violation {
 	return ast.ViolationWarn
 }
 
-// parseGate parses a table-level rule:
-// CONSTRAINT name GATE (rule) [ON VIOLATION FAIL UPDATE].
+// parseGate parses a table-level rule (see ast.Gate):
+// CONSTRAINT name GATE (rule) [ON VIOLATION FAIL UPDATE] [levels]
+// [NON BLOCKING] [RETRIES n].
 func (parse *parser) parseGate() *ast.Gate {
 	start := parse.expectKw("CONSTRAINT")
 	gate := &ast.Gate{Constraint: start.Pos, Name: parse.parseIdent("constraint name")}
@@ -711,7 +712,58 @@ func (parse *parser) parseGate() *ast.Gate {
 	gate.Rule = parse.parseExpr()
 	parse.expectPunct(")")
 	gate.OnViolation = parse.parseGateViolation()
-	return gate
+	for {
+		switch {
+		case parse.isKw("WARN") || parse.isKw("ERROR") || parse.isKw("CRITICAL"):
+			gate.Levels = append(gate.Levels, parse.parseGateLevel())
+		case parse.isKw("NON") && parse.peek(1).Is("BLOCKING"):
+			parse.next()
+			parse.next()
+			gate.NonBlocking = true
+		case parse.isKw("BLOCKING"):
+			parse.next()
+		case parse.isKw("RETRIES"):
+			parse.next()
+			if parse.tok().Kind != token.Number {
+				parse.errExpected("a number of retries")
+			}
+			gate.Retries = parse.parseNumber()
+		default:
+			return gate
+		}
+	}
+}
+
+// parseGateLevel parses one level of a graded gate:
+// WARN | ERROR | CRITICAL AT threshold [THEN action].
+func (parse *parser) parseGateLevel() *ast.GateLevel {
+	word := parse.next()
+	level := &ast.GateLevel{Start: word.Pos, Severity: strings.ToUpper(word.Text)}
+	parse.expectKw("AT")
+	if parse.tok().Kind != token.Number {
+		parse.errExpected("a count such as 1 or a fraction such as 0.05")
+	}
+	level.Threshold = parse.parseNumber()
+	if !parse.acceptKw("THEN") {
+		return level
+	}
+	switch {
+	case parse.acceptKw("LOG"):
+		level.Action = "LOG"
+	case parse.isKw("FAIL"):
+		parse.next()
+		parse.expectKw("UPDATE")
+		level.Action = "FAIL UPDATE"
+	case parse.acceptKw("QUARANTINE"):
+		level.Action = "QUARANTINE"
+	case parse.isKw("PAUSE"):
+		parse.next()
+		parse.expectKw("PIPELINE")
+		level.Action = "PAUSE PIPELINE"
+	default:
+		parse.errExpected("LOG, FAIL UPDATE, QUARANTINE or PAUSE PIPELINE", "LOG", "FAIL", "QUARANTINE", "PAUSE")
+	}
+	return level
 }
 
 // parseGateViolation parses "[ON VIOLATION FAIL UPDATE]" after a gate. A

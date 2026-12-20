@@ -16,8 +16,8 @@ func TestGatesFollowTheStoredRows(t *testing.T) {
 	id := func(number int64) row.Row { return row.Make(row.Int(number)) }
 	inner := NewMaterializedView[row.Row](TableConfig{Name: "kept"}, 0, nil)
 	inner.SetGates([]Gate[row.Row]{
-		RowCountGate[row.Row]("rows", Warn, 0, 0, false, false),
-		UniqueGate("one", Warn, []string{"id"}, func(stored row.Row) (string, bool) { return stored.Encoding(), true },
+		RowCountGate[row.Row]("rows", WarnOnly(), 0, 0, false, false),
+		UniqueGate("one", WarnOnly(), []string{"id"}, func(stored row.Row) (string, bool) { return stored.Encoding(), true },
 			func(key string) string { return fmt.Sprint(row.FromEncoding(key)) }),
 	})
 	kept := NewRowTable(inner, []*row.Schema{schema}, schema, func(in []*row.Schema) *row.Schema { return in[0] }, "")

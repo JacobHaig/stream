@@ -77,7 +77,7 @@ func revisedPipeline(lake *lake, bound int64, revised revision) *dyn.Pipeline {
 	pipeline := dyn.NewPipeline("revised", dyn.Storage(lake.storage))
 	source := files.Rows("raw", lake.landing, files.JSON, files.MemoryBound(bound))
 	pipeline.StreamingTable("bronze", pipeline.FromSource(source), dyn.Expect("good", revised.rule, dyn.Quarantine))
-	options := []dyn.TableOption{dyn.Expect("small", revised.small, dyn.Quarantine), dyn.Gate("one_per_id", "unique(id)", dyn.Fail)}
+	options := []dyn.TableOption{dyn.Expect("small", revised.small, dyn.Quarantine), dyn.Gate("one_per_id", "unique(id)", dyn.FailUpdate)}
 	if revised.keeps {
 		options = append(options, dyn.RefreshPolicy(dyn.RefreshNewDataOnly))
 	}
@@ -422,7 +422,7 @@ func TestARecomputeTriedAgainKeepsItsKeys(t *testing.T) {
 				dyn.Column("amount", dyn.Float), dyn.Column("note", dyn.String)), dyn.ContractKeys("id"))
 		options := []dyn.TableOption{
 			dyn.Contract(dyn.Column("id", dyn.Int).NotNull(), dyn.Column("amount", dyn.Float)), dyn.ContractKeys("id"),
-			dyn.Expect("small", revised.small, dyn.Quarantine), dyn.Gate("one_per_id", "unique(id)", dyn.Fail)}
+			dyn.Expect("small", revised.small, dyn.Quarantine), dyn.Gate("one_per_id", "unique(id)", dyn.FailUpdate)}
 		if revised.keeps {
 			options = append(options, dyn.RefreshPolicy(dyn.RefreshNewDataOnly))
 		}

@@ -54,10 +54,10 @@ func TestRulesJudgeTheWholeLargeEpoch(t *testing.T) {
 		options []dyn.TableOption
 		refusal string // "" if the epoch commits
 	}{
-		{"gate_met_only_by_the_whole", plain, []dyn.TableOption{dyn.Gate("full", "row_count() >= 80", dyn.Fail)}, ""},
-		{"gate_broken_only_by_the_whole", plain, []dyn.TableOption{dyn.Gate("few", "row_count() <= 79", dyn.Fail)}, "few"},
-		{"gate_unique_across_pieces", repeated, []dyn.TableOption{dyn.Gate("once", "unique(id)", dyn.Fail)}, "once"},
-		{"gate_warn", repeated, []dyn.TableOption{dyn.Gate("once", "unique(id)", dyn.Warn)}, ""},
+		{"gate_met_only_by_the_whole", plain, []dyn.TableOption{dyn.Gate("full", "row_count() >= 80", dyn.FailUpdate)}, ""},
+		{"gate_broken_only_by_the_whole", plain, []dyn.TableOption{dyn.Gate("few", "row_count() <= 79", dyn.FailUpdate)}, "few"},
+		{"gate_unique_across_pieces", repeated, []dyn.TableOption{dyn.Gate("once", "unique(id)", dyn.FailUpdate)}, "once"},
+		{"gate_warn", repeated, []dyn.TableOption{dyn.Gate("once", "unique(id)")}, ""},
 		{"contract_met", plain, recordContract(dyn.ContractKeys("id")), ""},
 		{"contract_key_across_pieces", repeated, recordContract(dyn.ContractKeys("id")), "declared key"},
 		{"contract_key_under_drop", repeated, recordContract(dyn.ContractKeys("id"), dyn.OnViolation(dyn.ContractDrop)), "declared key"},

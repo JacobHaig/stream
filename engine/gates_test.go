@@ -24,7 +24,7 @@ func gated(lake *lake) *dyn.Pipeline {
 	pipeline.StreamingTable("bronze", pipeline.ReadFiles("raw", lake.landing, dyn.JSON),
 		dyn.Expect("has_user", "user IS NOT NULL", dyn.Quarantine))
 	pipeline.StreamingTable("silver", pipeline.ReadTable("bronze").Select("id", "user", "amount"),
-		dyn.Gate("one_per_id", "unique(id)", dyn.Fail))
+		dyn.Gate("one_per_id", "unique(id)", dyn.FailUpdate))
 	return pipeline
 }
 
@@ -238,7 +238,7 @@ func TestRowCountGate(t *testing.T) {
 	build := func(lake *lake, low, high int64) *dyn.Pipeline {
 		pipeline := dyn.NewPipeline("shop", dyn.Storage(lake.storage))
 		pipeline.StreamingTable("bronze", pipeline.ReadFiles("raw", lake.landing, dyn.JSON),
-			dyn.Gate("size", fmt.Sprintf("row_count() BETWEEN %d AND %d", low, high), dyn.Fail))
+			dyn.Gate("size", fmt.Sprintf("row_count() BETWEEN %d AND %d", low, high), dyn.FailUpdate))
 		return pipeline
 	}
 	lake := newLake(t)
@@ -263,7 +263,7 @@ func TestWarnGateCommits(t *testing.T) {
 	build := func() *dyn.Pipeline {
 		warned := dyn.NewPipeline("shop", dyn.Storage(lake.storage))
 		warned.StreamingTable("bronze", warned.ReadFiles("raw", lake.landing, dyn.JSON),
-			dyn.Gate("small", "row_count() <= 1", dyn.Warn))
+			dyn.Gate("small", "row_count() <= 1"))
 		return warned
 	}
 	lake.drop(`{"id":1}`, `{"id":2}`)
@@ -273,7 +273,7 @@ func TestWarnGateCommits(t *testing.T) {
 		t.Fatalf("bronze %v, want both rows", rows)
 	}
 	gates := gateEvents(lastCommit(t, lake.ckpt, "shop"), "bronze")
-	if len(gates) != 1 || gates[0].Passed || gates[0].Policy != "warn" || gates[0].Value != 2 {
+	if len(gates) != 1 || gates[0].Passed || gates[0].Severity != "warn" || gates[0].Value != 2 {
 		t.Fatalf("gate events %+v", gates)
 	}
 }

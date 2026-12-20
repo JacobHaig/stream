@@ -38,7 +38,7 @@ func FormatTable(t *Table) string {
 		fmt.Fprintf(&b, "  expect %s %s on violation %s\n", e.Name, formatExpr(e.Cond), policyText(e.Policy))
 	}
 	for _, gate := range t.Gates {
-		fmt.Fprintf(&b, "  gate %s %s on violation %s\n", gate.Name, formatExpr(gate.Cond), policyText(gate.Policy))
+		fmt.Fprintf(&b, "  gate %s %s %s\n", gate.Name, formatExpr(gate.Cond), GradingText(gate.Grading))
 	}
 	if t.Watermark != nil {
 		fmt.Fprintf(&b, "  watermark for %s delay %s\n", t.Watermark.Column, t.Watermark.Delay)

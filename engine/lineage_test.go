@@ -355,7 +355,7 @@ func TestLineageCaptureSettings(t *testing.T) {
 func replacingPipeline(lake *lake, edit string) *dyn.Pipeline {
 	pipeline := dyn.NewPipeline("ingest", dyn.Storage(lake.storage))
 	pipeline.StreamingTable("kept", pipeline.ReadFiles("kept_files", lake.landing, dyn.JSON).Where("id > 0"),
-		dyn.Gate("one_per_id", "unique(id)", dyn.Fail))
+		dyn.Gate("one_per_id", "unique(id)", dyn.FailUpdate))
 	pipeline.StreamingTable("side", pipeline.ReadFiles("side_files", lake.landing, dyn.JSON).Where(edit))
 	return pipeline
 }

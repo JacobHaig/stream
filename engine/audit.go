@@ -66,6 +66,9 @@ type Staged struct {
 	// is not a verdict on the data, so the epoch may be tried again.
 	failed error
 
+	// gated is the table's node, for its gates; nil for a typed table.
+	gated *dataflow.RowTable
+
 	// held are the rows kept out of the table, from the table's own
 	// Quarantine expectations and from Hold. In an epoch read in pieces
 	// they are only those not yet staged.
@@ -324,9 +327,9 @@ func (run *runner) measured(epoch uint64, table dataflow.Table) *Staged {
 		}
 		staged.Expectations = append(staged.Expectations, event)
 	}
-	for _, measured := range table.Gates() {
-		staged.Gates = append(staged.Gates, GateEvent{Name: measured.Name, Policy: measured.Policy.String(),
-			Kind: measured.Kind.String(), Passed: measured.Passed, Value: measured.Value, Rule: measured.Rule, Detail: measured.Detail})
+	staged.Gates = nodeGateEvents(table)
+	if gated, ok := table.(*dataflow.RowTable); ok && gated.Gated() {
+		staged.gated = gated
 	}
 	return staged
 }
@@ -355,12 +358,16 @@ func quarantinedRows(table dataflow.Table) []QuarantineRow {
 }
 
 // auditOne checks one table's declared gates and then runs the auditors.
+// The gates go first: those the engine measures are measured, the rows a
+// gate quarantines are taken out, and then a gate whose level fails the
+// update refuses the epoch.
 func auditOne(ctx context.Context, staged *Staged, auditors []Auditor) error {
-	for _, gate := range staged.Gates {
-		if gate.Passed || gate.Policy != dataflow.Fail.String() {
-			continue
-		}
-		return &dataflow.GateError{Table: staged.Table, Gate: gate.Name, Rule: gate.Rule, Value: gate.Value, Detail: gate.Detail}
+	staged.measureSchemaGates()
+	if err := staged.quarantineGates(ctx); err != nil {
+		return err
+	}
+	if err := staged.refusingGate(); err != nil {
+		return err
 	}
 	for _, auditor := range auditors {
 		if err := auditor.Audit(ctx, staged); err != nil {

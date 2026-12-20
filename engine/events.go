@@ -86,6 +86,14 @@ const (
 	EventBudgetFailed EventType = "budget_failed"
 	// EventBudgetResumed: a pipeline a budget held runs again.
 	EventBudgetResumed EventType = "budget_resumed"
+	// EventGatePaused: a gate reached a level whose action is to pause the
+	// pipeline. The epoch committed; no further epoch runs until the
+	// pipeline is resumed (Engine.ResumeGates). Message names the gate.
+	EventGatePaused EventType = "gate_paused"
+	// EventChecksRun: the gates were measured again over the stored
+	// tables, with nothing recomputed (Engine.CheckPipeline). Tables holds
+	// what each table's gates measured and the version they read.
+	EventChecksRun EventType = "checks_run"
 )
 
 // BudgetEvents are the event types a cost budget writes.
@@ -456,23 +464,46 @@ type ExpectationEvent struct {
 
 // GateEvent is what one table-level rule measured over the table an epoch
 // leaves behind. It is recorded for a committed epoch and for an epoch a
-// gate refused, so a stopped pipeline explains itself from the log alone.
+// gate refused, so a stopped pipeline explains itself from the log alone,
+// and for a check of the stored tables (EventChecksRun).
 type GateEvent struct {
 	Name string `json:"name"`
-	// Policy is "warn" or "fail".
-	Policy string `json:"policy"`
-	// Kind is what the gate measures: "row_count" or "unique".
+	// Kind is what the gate measures: "row_count", "unique", "range",
+	// "outliers_iqr", "schema_matches" or "reconcile".
 	Kind string `json:"kind"`
-	// Passed says whether Value is inside the rule.
-	Passed bool `json:"passed"`
-	// Value is the measured figure: the table's live rows for a row_count
-	// gate, the keys held more than once for a unique gate.
-	Value int64 `json:"value"`
 	// Rule is what Value was checked against, such as
 	// "row_count() BETWEEN 1 AND 10".
 	Rule string `json:"rule"`
-	// Detail names an example of the breach when the epoch produced one.
+	// Levels is the gate's grading as SQL writes it, such as
+	// "WARN AT 1 THEN LOG ERROR AT 0.05 THEN FAIL UPDATE".
+	Levels string `json:"levels"`
+	// Blocking says whether the gate may stop the update (it is not
+	// declared NON BLOCKING).
+	Blocking bool `json:"blocking"`
+	// Passed says whether the gate reached no level.
+	Passed bool `json:"passed"`
+	// Value is the measured figure: the table's live rows for a row_count
+	// gate, the keys held more than once for a unique gate, the rows that
+	// break a range or outliers_iqr gate, and 1 when a schema_matches or
+	// reconcile gate fails.
+	Value int64 `json:"value"`
+	// Failing of Units is what the levels judge: rows, keys, or the table
+	// as one unit.
+	Failing int64 `json:"failing"`
+	Units   int64 `json:"units"`
+	// Severity is the highest level reached ("warn", "error",
+	// "critical"), and Action that level's action ("log", "fail_update",
+	// "quarantine", "pause_pipeline"). Both are empty when Passed.
+	Severity string `json:"severity,omitempty"`
+	Action   string `json:"action,omitempty"`
+	// Detail names an example of the breach when the epoch produced one,
+	// or says what was compared.
 	Detail string `json:"detail,omitempty"`
+	// Quarantined is the rows a QUARANTINE action kept out of the table.
+	Quarantined int64 `json:"quarantined,omitempty"`
+	// Error is why the gate could not be measured; it then reaches no
+	// level and is not Passed.
+	Error string `json:"error,omitempty"`
 }
 
 // eventLog sends events to slog and buffers them for the JSON Lines files

@@ -42,8 +42,8 @@ func TestRun(t *testing.T) {
 	pipeline := stream.NewPipeline("shop", stream.Storage(lake))
 	pipeline.StreamingTable("orders", pipeline.ReadFiles("order_files", landing, stream.JSON),
 		stream.Expect("has_customer", "customer_id IS NOT NULL", stream.Quarantine),
-		stream.Gate("one_per_order", "unique(order_id)", stream.Warn),
-		stream.Gate("not_empty", "row_count() >= 1", stream.Warn))
+		stream.Gate("one_per_order", "unique(order_id)"),
+		stream.Gate("not_empty", "row_count() >= 1"))
 	if err := runOnce(t.Context(), lake, pipeline); err != nil {
 		t.Fatalf("run after the rule changed: %v", err)
 	}

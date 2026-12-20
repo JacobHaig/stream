@@ -91,7 +91,7 @@ func largePipeline(lake *lake, bound int64, bronze ...dyn.TableOption) *dyn.Pipe
 	bronze = append([]dyn.TableOption{dyn.Expect("has_user", "user IS NOT NULL", dyn.Quarantine)}, bronze...)
 	pipeline.StreamingTable("bronze", pipeline.FromSource(source), bronze...)
 	pipeline.StreamingTable("silver", pipeline.ReadTable("bronze").Select("id", "user", "person", "amount"),
-		dyn.Gate("one_per_id", "unique(id)", dyn.Fail))
+		dyn.Gate("one_per_id", "unique(id)", dyn.FailUpdate))
 	pipeline.MaterializedView("gold", pipeline.ReadTable("silver").GroupBy("user").
 		Agg(dyn.Sum("amount").As("total"), dyn.Count().As("n")))
 	pipeline.AutoCDC("people", pipeline.ReadTable("bronze").Select("person", "id", "user"),

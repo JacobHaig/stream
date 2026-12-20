@@ -148,7 +148,7 @@ func gatedPipeline(lake *lake) *dyn.Pipeline {
 	pipeline.StreamingTable("bronze", pipeline.ReadFiles("raw", lake.landing, dyn.JSON),
 		dyn.Expect("has_user", "user IS NOT NULL", dyn.Quarantine))
 	pipeline.StreamingTable("silver", pipeline.ReadTable("bronze").Select("id", "user", "amount"),
-		dyn.Gate("one_per_id", "unique(id)", dyn.Fail))
+		dyn.Gate("one_per_id", "unique(id)", dyn.FailUpdate))
 	return pipeline
 }
 

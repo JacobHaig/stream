@@ -55,6 +55,8 @@ type TableInfo struct {
 	// bound plan. It needs no data, so it is here before the table has
 	// ever run. See the lineage package.
 	Lineage *lineage.Table
+	// Gates are the table's compiled gates, the same ones its node runs.
+	Gates []dataflow.Gate[row.Row]
 }
 
 // Explain is one operator of a compiled table, as the dashboard shows it.
@@ -690,7 +692,7 @@ func (c *compiler) table(ts *tableState) error {
 	if err != nil {
 		return err
 	}
-	bound, gateTexts, err := bindGates(t.Gates, root.rel, named)
+	bound, gateTexts, err := bindGates(t, root.rel, named, c.locate)
 	if err != nil {
 		return err
 	}
@@ -716,6 +718,7 @@ func (c *compiler) table(ts *tableState) error {
 		Explain:  root.explain,
 		Inputs:   ts.reads,
 		Contract: t.Contract,
+		Gates:    bound,
 	}
 	if len(t.Properties) > 0 {
 		ts.info.Properties = maps.Clone(t.Properties)
@@ -832,7 +835,7 @@ func definition(t *Table) string {
 	// definition and so in the fingerprint: change a gate and the table is
 	// recomputed and measured again.
 	for _, gate := range t.Gates {
-		fmt.Fprintf(&b, "GATE %s: %s ON VIOLATION %s\n", quoteIdent(gate.Name), str(gate.Cond), gate.Policy)
+		fmt.Fprintf(&b, "GATE %s: %s %s\n", quoteIdent(gate.Name), str(gate.Cond), GradingText(gate.Grading))
 	}
 	if d := t.CDC; d != nil {
 		keys := make([]string, len(d.Keys))
@@ -893,4 +896,16 @@ func (c *compiler) fingerprint(ts *tableState) string {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// locate returns where the table of the given name is stored: where this
+// pipeline put it, or in the pipeline's storage for a table of another
+// pipeline.
+func (c *compiler) locate(name string) string {
+	for _, table := range c.p.Tables {
+		if table != nil && strings.EqualFold(table.Name, name) {
+			return cmp(table.Location, TableLocation(c.p.Storage, table.Name))
+		}
+	}
+	return TableLocation(c.p.Storage, name)
 }

@@ -344,7 +344,7 @@ func TestUnsupported(t *testing.T) {
 		return &plan.Table{Name: "out", Kind: plan.AutoCDC, Query: query, CDC: &plan.CDC{Keys: []string{"person"}, Sequence: plan.C("place")}}
 	}
 	gated := view("out", orders)
-	gated.Gates = []plan.Gate{{Name: "some", Cond: plan.Gt(plan.Fn("row_count"), plan.V(0)), Policy: plan.Fail}}
+	gated.Gates = []plan.Gate{{Name: "some", Cond: plan.Gt(plan.Fn("row_count"), plan.V(0)), Grading: dataflow.FailOnly()}}
 	contracted := view("out", orders)
 	contracted.Contract = &plan.Contract{}
 	exported := view("out", orders)

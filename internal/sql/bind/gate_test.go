@@ -25,9 +25,9 @@ CREATE STREAMING TABLE clean (
 	want := lines(
 		"table clean STREAMING TABLE",
 		"  expect has_user (user IS NOT NULL) on violation QUARANTINE",
-		"  gate one_per_id unique(id) on violation FAIL UPDATE",
-		"  gate not_empty (row_count() >= 1) on violation WARN",
-		"  gate in_range (row_count() BETWEEN 1 AND 1000) on violation FAIL UPDATE",
+		"  gate one_per_id unique(id) ERROR AT 1 THEN FAIL UPDATE",
+		"  gate not_empty (row_count() >= 1) WARN AT 1 THEN LOG",
+		"  gate in_range (row_count() BETWEEN 1 AND 1000) ERROR AT 1 THEN FAIL UPDATE",
 		"  project id, user",
 		"    scan raw",
 		"table raw STREAMING TABLE",

@@ -279,15 +279,39 @@ type ContractRequirement struct {
 }
 
 // Gate is a table-level rule:
-// CONSTRAINT name GATE (rule) [ON VIOLATION FAIL UPDATE].
 //
-// A gate is about the table's resulting contents, not about one row, so
-// its only violations are the warn form (no clause) and FAIL UPDATE.
+//	CONSTRAINT name GATE (rule)
+//	  [ON VIOLATION FAIL UPDATE]
+//	  [WARN AT n [THEN action]] [ERROR AT n [THEN action]] [CRITICAL AT n [THEN action]]
+//	  [NON BLOCKING] [RETRIES n]
+//
+// A gate is about the table's resulting contents, not about one row. The
+// simple form warns, or with ON VIOLATION FAIL UPDATE refuses the update.
+// The graded form names levels instead, each reached at a count (an
+// integer) or a fraction (a number between 0 and 1) of failing units, and
+// each with an action: LOG, FAIL UPDATE, QUARANTINE or PAUSE PIPELINE.
 type Gate struct {
 	Constraint  Pos // position of CONSTRAINT
 	Name        *Ident
 	Rule        Expr
 	OnViolation Violation
+	Levels      []*GateLevel
+	// NonBlocking is NON BLOCKING: the gate never stops an update.
+	NonBlocking bool
+	// Retries is RETRIES n, nil when it is not given.
+	Retries *Literal
+}
+
+// GateLevel is one level of a graded gate: SEVERITY AT threshold [THEN
+// action].
+type GateLevel struct {
+	Start Pos // position of the severity word
+	// Severity is WARN, ERROR or CRITICAL.
+	Severity  string
+	Threshold *Literal
+	// Action is LOG, FAIL UPDATE, QUARANTINE or PAUSE PIPELINE, and "" when
+	// THEN is left out.
+	Action string
 }
 
 // Watermark is WATERMARK FOR column AS expression, in the column list of a
