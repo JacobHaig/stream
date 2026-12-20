@@ -10,6 +10,7 @@ The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-
 
 ## December 20
 
+- [The MVP milestone: a single-machine 1.0 release candidate](2026-12-20-mvp-milestone.md)
 - [Run-as identities, and no secret on disk](2026-12-20-run-as.md)
 
 ## December 19

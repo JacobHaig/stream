@@ -1,0 +1,71 @@
+# The MVP milestone: a single-machine 1.0 release candidate
+
+- **Status:** Proposal for the owner. It ratifies no ADR.
+- **Written:** 2026-12-20, after waves 1 to 4 of the
+  [pipeline settings roadmap](2026-12-18-pipeline-settings-roadmap.md)
+  merged.
+- **Why:** to close this chapter with one clear finish line. The
+  [direction review](2026-12-17-direction-review.md) recommends that 1.0 is
+  a single-machine product: M1 to M4, the Delta copy, watermarks and one
+  proven connector, with clusters after. This file takes that
+  recommendation as the MVP and says what is done, what is left, and who
+  must do it.
+
+## The MVP in one sentence
+
+Lakeflow-style pipelines on one machine, with answers you can check:
+exact numbers, bounded state, tables that other tools can read, the SQL
+people port first, one proven streaming connector, and evidence from a
+machine that is not the owner's Mac.
+
+## The eight release blockers today
+
+| # | Blocker (direction review) | Status on `main`, 2026-12-20 |
+| --- | --- | --- |
+| 1 | Sums and averages go wrong after an update or delete | **Done.** Exact integer and decimal maths (#14, #22, ADR-0026) |
+| 2 | `DECIMAL` is a float; `BIGINT` sums wrap | **Done.** `DECIMAL(p, s)` and overflow errors (#14, #22) |
+| 3 | No automated test run on Linux or Windows | **Part done.** `scripts/test-linux.sh` passes in a Linux container (#29). Nothing runs it on a timer. No Windows run |
+| 4 | It cannot be installed or legally reused | **Open, owner.** No licence; the module path does not resolve |
+| 5 | No test against a real S3, ADLS or Kafka service | **Done, except ADLS listing.** MinIO, Azurite and Redpanda (#29). ADLS List Paths needs a real account |
+| 6 | No written 1.0 scope or compatibility promise | **Open, owner.** This file proposes the scope |
+| 7 | State has no bound in SQL or YAML | **Done.** Watermarks, state TTL, joins on disk, cross-pipeline watermarks (#23, #32, #40) |
+| 8 | ADRs Proposed while their code ships | **Open, owner, and larger.** 23 ADRs are Proposed: 0017 to 0021, 0024, and 0025 to 0041 |
+
+## What is left: engineering
+
+Each row is one work stream. "Done when" is the test.
+
+| # | Work | Done when |
+| --- | --- | --- |
+| E1 | **Ship the Delta copy** (G1, G2). Today it is a prototype that the engine does not call, so only stream can read a stream table | A table property turns it on. After each commit, DuckDB and delta-rs read the same rows as stream, also after a crash at each step |
+| E2 | **The SQL people port first.** Refused today: `CREATE TEMPORARY VIEW`, `IN (subquery)` and `EXISTS`, `row_number() ... = 1` deduplication, `window()` time buckets | Each form binds, runs incrementally, and equals a full recompute in a brute-force test |
+| E3 | **Nested JSON.** `from_json` and `explode` are refused; nested values are JSON text | `from_json` with arrays and structs, field access, and `explode` over an array, with an ADR for the value types |
+| E4 | **Prove Kafka end to end.** At most 1,024 records per epoch, a new client per read, no record timestamp, no example | The broker timestamp is a column, epochs are sized by bytes and rows, the client is reused, throughput is measured on Redpanda, and an example shows the raw-table-first pattern |
+| E5 | **Evidence on a timer.** | A script and a launchd or systemd unit run the Linux suite and the service tests nightly and keep dated logs. The flaky `TestLargeEpochHoldsOnlyAPiece` is fixed. The browser walkthrough runs in the local checks when a browser is present |
+| E6 | **Follow-ups from waves 3 and 4** | A checks-only run measures changed checks on the stored rows; simple merge rules keep only the row; Go `ReadTable` takes a writer's watermark; merge rules in the typed API; the fast restart works on Windows |
+| E7 | **Release-candidate evidence and docs** | `make replay-medium` matches on the candidate; `bench/ab.py` reruns the M3 targets; README, KICKSTART and AGENTS.md match the code; a draft ADR replaces ADR-0023 with a compatibility promise for the owner to accept or change |
+
+## What is left: owner decisions
+
+Only the owner can close these. The MVP cannot be tagged without them.
+
+1. **Licence**, and whether the repository is public (blocker 4).
+2. **Module path and home** (M14). The move to `github.com/uhstray-io/stream`
+   needs Joe's OK (#2).
+3. **The 1.0 scope and compatibility promise** (blocker 6). E7 drafts the
+   ADR; the owner accepts or changes it.
+4. **Ratify or change the 23 Proposed ADRs** (blocker 8). Each lists its
+   open questions.
+5. **A Windows machine** for one full run, or a decision that 1.0 supports
+   Linux and macOS only.
+6. **May the Delta copy write Parquet with `parquet-go`** (direction review
+   decision 5), or must it use the prototype writer? E1 proposes one in its
+   ADR.
+
+## Out of the MVP
+
+Clusters (M7 to M9), the workspace apart from compute (M6), more sources
+(Postgres change feeds, Avro, XML), a catalog REST API, the Postgres wire
+protocol, sliding windows and general window functions, sinks in SQL,
+`AUTO CDC FROM SNAPSHOT`, and the short-name baseline at zero (M13).
+Each stays on the roadmap for after 1.0.
