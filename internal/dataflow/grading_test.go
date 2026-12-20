@@ -134,9 +134,9 @@ func TestNumberGatesMatchAFromScratchCount(t *testing.T) {
 	}
 }
 
-// TestGateStateReadsVersionTwo proves figures written before the range
-// count was saved are read: a version 2 block has no count after the keys.
-func TestGateStateReadsVersionTwo(t *testing.T) {
+// TestGateStateReadsAnEarlierBlock proves the figures an earlier build
+// wrote are read: a gate other than range has no count after its keys.
+func TestGateStateReadsAnEarlierBlock(t *testing.T) {
 	var block bytes.Buffer
 	writer := newStateWriter(&block)
 	writer.b[1] = 2

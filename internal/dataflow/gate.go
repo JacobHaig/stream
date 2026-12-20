@@ -532,8 +532,11 @@ func (state *gateState[T]) keyCount() int {
 }
 
 // snapshot writes the running figures. Key counts are written in map
-// order, as the other map-backed state of this package is. Since state
-// version 3, each gate's failing rows follow its key counts.
+// order, as the other map-backed state of this package is. A range gate's
+// failing rows follow its (empty) key counts. A table whose state was
+// written before range gates existed has none, so the format needs no new
+// version: a changed set of gates changes the table's definition, and the
+// table is measured again from its rows.
 func (state *gateState[T]) snapshot(writer *stateWriter) {
 	writer.varint(state.rows)
 	writer.count(len(state.gates))
@@ -544,7 +547,9 @@ func (state *gateState[T]) snapshot(writer *stateWriter) {
 			writer.str(key)
 			writer.varint(count)
 		}
-		writer.varint(state.failing[i])
+		if state.gates[i].Kind == GateRange {
+			writer.varint(state.failing[i])
+		}
 	}
 }
 
@@ -577,7 +582,7 @@ func (state *gateState[T]) restore(reader *stateReader) error {
 		if gate.Kind == GateUnique {
 			state.duplicates[i] = duplicates
 		}
-		if reader.version >= 3 {
+		if gate.Kind == GateRange {
 			state.failing[i] = reader.varint()
 		}
 	}
