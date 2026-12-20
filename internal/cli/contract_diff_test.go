@@ -39,7 +39,8 @@ AS SELECT * FROM STREAM read_files('landing', format => 'json');
 func TestContractDiffFiles(t *testing.T) {
 	cases := []struct {
 		name      string
-		from, to  string
+		from      string
+		into      string
 		code      int
 		wantLines []string
 	}{
@@ -71,7 +72,7 @@ func TestContractDiffFiles(t *testing.T) {
 				if !strings.Contains(edited, testCase.from) {
 					t.Fatalf("the SQL has no %q", testCase.from)
 				}
-				edited = strings.Replace(edited, testCase.from, testCase.to, 1)
+				edited = strings.Replace(edited, testCase.from, testCase.into, 1)
 			}
 			write(t, newFile, edited)
 			// Narrowing is widening read backwards: the edited file is the old one.
