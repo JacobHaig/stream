@@ -1029,6 +1029,18 @@ type ServerInfo struct {
 	// "allow" otherwise.
 	Target        string `json:"target,omitempty"`
 	SavedSettings string `json:"saved_settings,omitempty"`
+	// Caller is who asked, and what they may do.
+	Caller Caller `json:"caller"`
+}
+
+// Caller is who sent a request: the name of their token (the actor, or
+// "anonymous" on a server without tokens), its role (viewer, operator,
+// editor or admin) and, when the role applies to some pipelines only,
+// those pipelines (on the others the caller is a viewer).
+type Caller struct {
+	Name      string   `json:"name"`
+	Role      string   `json:"role"`
+	Pipelines []string `json:"pipelines,omitempty"`
 }
 
 // ControlResult is the answer of a control POST.

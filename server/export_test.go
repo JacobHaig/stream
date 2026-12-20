@@ -8,3 +8,19 @@ func SettingsFault(srv *Server, fail func(step string) error) {
 	defer srv.settings.lock.Unlock()
 	srv.settings.fail = fail
 }
+
+// RouteRoles returns every route pattern with the role it needs ("" for a
+// public route).
+func RouteRoles() map[string]string {
+	roles := make(map[string]string, len(routeAccess))
+	for pattern, rule := range routeAccess {
+		roles[pattern] = string(rule.role)
+	}
+	return roles
+}
+
+// BodyScoped reports whether a route checks the pipeline in its body.
+func BodyScoped(pattern string) bool { return routeAccess[pattern].bodyScope }
+
+// RegisteredRoutes returns the patterns srv registered.
+func RegisteredRoutes(srv *Server) []string { return srv.registeredRoutes() }

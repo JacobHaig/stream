@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -378,5 +379,58 @@ func TestMCPScriptedSession(t *testing.T) {
 	var result toolResult
 	if err := json.Unmarshal(answers[4].Result, &result); err != nil || !result.IsError || !strings.Contains(result.Content[0].Text, "reach the server") {
 		t.Errorf("a tool with the server down: %s", lines[4])
+	}
+}
+
+// The tools follow the token's role: a viewer gets no tool that changes
+// things even with --allow-writes, an operator gets the control tools but
+// not dry_run_settings, and a refused call names the role it needs. A 403
+// of the server says which role to ask for.
+func TestMCPToolsFollowTheRole(t *testing.T) {
+	role := "viewer"
+	api := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/api/info":
+			json.NewEncoder(writer).Encode(observe.ServerInfo{Name: "shop", Caller: observe.Caller{Name: "vera", Role: role}})
+		case "/api/pipelines/shop/pause":
+			writer.WriteHeader(http.StatusForbidden)
+			io.WriteString(writer, `{"error":"POST /api/pipelines/shop/pause needs the operator role on pipeline shop; the token \"vera\" has the viewer role","role":"viewer","needs_role":"operator"}`)
+		default:
+			writer.WriteHeader(http.StatusNotFound)
+			io.WriteString(writer, `{"error":"not here"}`)
+		}
+	}))
+	defer api.Close()
+	client, err := newAPIClient(api.URL, "viewer-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := startMCP(t, client, true)
+	listed := func() string { return string(session.request(t, "tools/list", nil).Result) }
+	tools := listed()
+	for _, name := range []string{"run_pipeline", "pause_pipeline", "resume_pipeline", "dry_run_settings"} {
+		if strings.Contains(tools, `"name":"`+name+`"`) {
+			t.Errorf("a viewer is offered %s", name)
+		}
+	}
+	if !strings.Contains(tools, `"name":"get_settings"`) {
+		t.Errorf("a viewer is not offered get_settings: %s", tools)
+	}
+	text, failed := session.callTool(t, "pause_pipeline", map[string]any{"pipeline": "shop"})
+	if !failed || !strings.Contains(text, `pause_pipeline needs the operator role; the token "vera" has the viewer role`) {
+		t.Errorf("pause_pipeline as a viewer: %v %s", failed, text)
+	}
+
+	role = "operator"
+	tools = listed()
+	if !strings.Contains(tools, `"name":"pause_pipeline"`) || strings.Contains(tools, `"name":"dry_run_settings"`) {
+		t.Errorf("an operator's tools: %s", tools)
+	}
+
+	// The server's own refusal names the role to ask for.
+	_, err = client.request(t.Context(), http.MethodPost, pipelinePath("shop", "pause"), nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "needs the operator role") || !strings.Contains(err.Error(), "ask an admin of the server for a token with the operator role") {
+		t.Errorf("a 403 for a role: %v", err)
 	}
 }

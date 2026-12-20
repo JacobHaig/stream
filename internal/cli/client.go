@@ -88,6 +88,9 @@ type apiError struct {
 	// Body is the whole answer, for the errors that carry a result (a
 	// settings change refused with 409 says what it would change).
 	Body []byte
+	// NeedsRole is the role a 403 says the request needs; empty when the
+	// refusal is not about the token's role.
+	NeedsRole string
 }
 
 func (failure *apiError) Error() string {
@@ -99,7 +102,11 @@ func (failure *apiError) Error() string {
 	case http.StatusUnauthorized:
 		text += " (set " + config.AuthTokenEnv + " or --token)"
 	case http.StatusForbidden:
-		text += " (the server refuses control actions: it needs a token)"
+		if failure.NeedsRole != "" {
+			text += " (ask an admin of the server for a token with the " + failure.NeedsRole + " role, and set it in " + config.AuthTokenEnv + " or --token)"
+		} else {
+			text += " (the server refuses control actions: it needs a token)"
+		}
 	case http.StatusPreconditionFailed:
 		text += " (someone else changed them while this command ran: run it again)"
 	}
@@ -150,11 +157,12 @@ func (client *apiClient) requestWith(ctx context.Context, method, path string, q
 	if response.StatusCode/100 != 2 {
 		failure := &apiError{Status: response.StatusCode, Body: data}
 		var message struct {
-			Error   string `json:"error"`
-			Message string `json:"message"`
+			Error     string `json:"error"`
+			Message   string `json:"message"`
+			NeedsRole string `json:"needs_role"`
 		}
 		if json.Unmarshal(data, &message) == nil {
-			failure.Message = message.Error
+			failure.Message, failure.NeedsRole = message.Error, message.NeedsRole
 			if failure.Message == "" {
 				failure.Message = message.Message
 			}

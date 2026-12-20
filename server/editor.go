@@ -35,7 +35,7 @@ import (
 // a POST gives with no correlation ids of our own (§12 of the design).
 
 // editorRoutes adds the editor endpoints to the mux.
-func (srv *Server) editorRoutes(mux *http.ServeMux, api func(string, func(http.ResponseWriter, *http.Request))) {
+func (srv *Server) editorRoutes(api func(string, func(http.ResponseWriter, *http.Request))) {
 	api("GET /api/editor/catalog", srv.handleEditorCatalog)
 	api("GET /api/editor/sources", srv.handleEditorSources)
 	api("GET /api/editor/pipelines", srv.handleEditorPipelines)
@@ -45,11 +45,11 @@ func (srv *Server) editorRoutes(mux *http.ServeMux, api func(string, func(http.R
 	api("POST /api/editor/validate", srv.handleEditorValidate)
 	api("POST /api/editor/preview", srv.handleEditorPreview)
 	api("GET /api/editor/events", srv.handleEditorEvents)
-	// Saving writes a file, so it takes the same guard as a control
-	// action: refused on a read-only server, and refused from another
-	// origin.
-	mux.Handle("POST /api/editor/save", srv.guard(http.HandlerFunc(srv.handleEditorSave), true))
-	mux.Handle("POST /api/editor/deploy", srv.guard(http.HandlerFunc(srv.handleEditorDeploy), true))
+	// Saving writes a file and deploying replaces a pipeline: they need
+	// the editor role, so they are also refused on a read-only server and
+	// from another origin (access.go).
+	api("POST /api/editor/save", srv.handleEditorSave)
+	api("POST /api/editor/deploy", srv.handleEditorDeploy)
 }
 
 // editorEnabled reports whether the server has a project folder to edit.
@@ -378,7 +378,7 @@ func (srv *Server) handleEditorSave(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	body, valid := srv.readEditorRequest(writer, request)
-	if !valid {
+	if !valid || !srv.permit(writer, request, config.RoleEditor, body.Document.Pipeline, "saving a pipeline") {
 		return
 	}
 	// A name the editor cannot open must not become a second copy of a

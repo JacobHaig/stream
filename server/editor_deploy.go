@@ -40,6 +40,9 @@ func (srv *Server) handleEditorDeploy(writer http.ResponseWriter, request *http.
 	}
 	document := body.Document
 	name := document.Pipeline
+	if !srv.permit(writer, request, config.RoleEditor, name, "deploying a pipeline") {
+		return
+	}
 	if !editor.ValidPipelineName(name) || document.SchemaVersion != editor.DocumentVersion {
 		writeError(writer, http.StatusBadRequest, "invalid pipeline name or document version")
 		return

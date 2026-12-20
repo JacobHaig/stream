@@ -259,7 +259,7 @@ func configOptions(cfg *config.Config, open storage.Opener) ([]Option, error) {
 		Target(cfg.Target, cfg.SavedSettings),
 	}
 	for _, named := range cfg.Server.Tokens {
-		o = append(o, NamedToken(named.Name, string(named.Token)))
+		o = append(o, RoleToken(named.Name, string(named.Token), named.Role, named.Pipelines...))
 	}
 	if cfg.Server.AllowUnauthenticated {
 		o = append(o, AllowUnauthenticated())

@@ -15,8 +15,10 @@
 //
 // Security defaults: the server listens on 127.0.0.1. A bearer token
 // (Token, or the STREAM_TOKEN environment variable) protects every
-// endpoint except /healthz and /readyz. Without a token, a server on a
-// non-loopback address is read-only: control actions are refused. Control
+// endpoint except /healthz and /readyz. Each token has a role (viewer,
+// operator, editor, admin; RoleToken), and each route needs one (see
+// access.go). Without a token, a server on a non-loopback address is
+// read-only: control actions are refused. Control
 // POSTs from another origin are refused (CSRF), and a loopback server
 // only answers Host names that are loopback (DNS rebinding).
 //
@@ -34,6 +36,7 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -67,7 +70,9 @@ type Server struct {
 	taps     *engine.Taps
 	mux      *http.ServeMux
 	handler  http.Handler // mux, with the Opener option in each request
-	addErrs  []error
+	// registered are the patterns of mux, each in routeAccess.
+	registered []string
+	addErrs    []error
 
 	editor editorHub
 
@@ -376,6 +381,16 @@ func New(opts ...Option) *Server {
 			s.addErrs = append(s.addErrs, err)
 		}
 	}
+	// A scope that names a pipeline the server does not run gives no
+	// rights there; it may be a typo, or a pipeline deployed later.
+	names := s.svc.Names()
+	for _, named := range cfg.tokens {
+		for _, pipeline := range named.Pipelines {
+			if !slices.Contains(names, pipeline) {
+				cfg.log.Warn("server: a token's pipelines name one this server does not run", "token", named.Name, "pipeline", pipeline)
+			}
+		}
+	}
 	s.mux = s.routes()
 	s.handler = s.mux
 	if cfg.opener != nil {
@@ -610,10 +625,12 @@ func (s *Server) info(r *http.Request) observe.ServerInfo {
 		addr = s.cfg.address
 	}
 	ready, why := s.svc.Ready()
+	who := callerOf(r)
 	return observe.ServerInfo{Name: s.cfg.name, Version: s.cfg.version, Now: time.Now().UTC(), StartedAt: started.UTC(),
 		Address: addr, ReadOnly: s.readOnly(r), Auth: s.authEnabled(), Checkpoints: s.cfg.checkpoints,
 		GoVersion: runtime.Version(), Pipelines: len(s.svc.Names()), Ready: ready, NotReady: why,
-		Target: s.cfg.target, SavedSettings: s.savedPolicy()}
+		Target: s.cfg.target, SavedSettings: s.savedPolicy(),
+		Caller: observe.Caller{Name: who.Name, Role: string(who.Role), Pipelines: who.Pipelines}}
 }
 
 // loopback reports whether the server only listens on loopback: the

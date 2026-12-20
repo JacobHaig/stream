@@ -17,6 +17,7 @@ import (
 	"sync"
 
 	"github.com/uhstray-io/stream/config"
+	"github.com/uhstray-io/stream/observe"
 )
 
 func init() {
@@ -43,6 +44,11 @@ Tools that change things, listed only with --allow-writes
   run_pipeline       queue an update now
   pause_pipeline     start no new updates; a running one finishes
   resume_pipeline    resume a paused pipeline
+
+The tools also follow the role of the token (GET /api/info): a viewer
+gets no tool that changes things, and dry_run_settings needs the editor
+role, because the server takes it as a settings change. A tool the role
+does not allow is not listed, and a call to it says which role it needs.
 
 The server is --server, else $STREAM_SERVER, else http://127.0.0.1:8081;
 the token is $STREAM_TOKEN or --token. Log lines go to stderr.
@@ -114,6 +120,34 @@ type rpcError struct {
 type mcpServer struct {
 	client      *apiClient
 	allowWrites bool
+	// caller is who the token is on the server, read from GET /api/info;
+	// the zero value until it is read. serveMCP handles one message at a
+	// time, so it needs no lock.
+	caller observe.Caller
+}
+
+// whoAmI reads the caller from the server. A server that does not answer
+// leaves it unknown: the tools are then offered, and the server refuses
+// what the token may not do.
+func (server *mcpServer) whoAmI(ctx context.Context) {
+	var info observe.ServerInfo
+	if err := server.client.getJSON(ctx, "/api/info", nil, &info); err == nil {
+		server.caller = info.Caller
+	}
+}
+
+// refusal says why the caller may not use a tool, or "" when it may (or
+// its role is not known).
+func (server *mcpServer) refusal(tool *mcpTool) string {
+	if tool.write && !server.allowWrites {
+		return tool.name + " changes the running service, and this MCP server was started without --allow-writes"
+	}
+	role, err := config.ParseRole(server.caller.Role)
+	if err != nil || role.Allows(tool.needs()) {
+		return ""
+	}
+	return fmt.Sprintf("%s needs the %s role; the token %q has the %s role (ask an admin of the server for a token with the %s role)",
+		tool.name, tool.needs(), server.caller.Name, role, tool.needs())
 }
 
 // serveMCP reads one JSON-RPC message per line from input and writes one
@@ -189,6 +223,7 @@ func (server *mcpServer) handle(ctx context.Context, message []byte) (rpcRespons
 		if slices.Contains(mcpVersions, params.ProtocolVersion) {
 			agreed = params.ProtocolVersion
 		}
+		server.whoAmI(ctx)
 		response.Result = map[string]any{
 			"protocolVersion": agreed,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
@@ -199,12 +234,13 @@ func (server *mcpServer) handle(ctx context.Context, message []byte) (rpcRespons
 	case "ping":
 		response.Result = map[string]any{}
 	case "tools/list":
+		server.whoAmI(ctx)
 		var tools []map[string]any
-		for _, tool := range mcpTools {
-			if tool.write && !server.allowWrites {
+		for index := range mcpTools {
+			if server.refusal(&mcpTools[index]) != "" {
 				continue
 			}
-			tools = append(tools, tool.describe())
+			tools = append(tools, mcpTools[index].describe())
 		}
 		response.Result = map[string]any{"tools": tools}
 	case "tools/call":
@@ -229,10 +265,18 @@ func (server *mcpServer) handle(ctx context.Context, message []byte) (rpcRespons
 }
 
 func (server *mcpServer) writeNote() string {
+	note := "The tools only read; the server was started without --allow-writes."
 	if server.allowWrites {
-		return "run_pipeline, pause_pipeline and resume_pipeline change the running service."
+		note = "run_pipeline, pause_pipeline and resume_pipeline change the running service."
 	}
-	return "The tools only read; the server was started without --allow-writes."
+	if server.caller.Role != "" {
+		note += fmt.Sprintf(" The token %q has the %s role on the server", server.caller.Name, server.caller.Role)
+		if len(server.caller.Pipelines) > 0 {
+			note += " for the pipelines " + strings.Join(server.caller.Pipelines, ", ") + " (a viewer on the others)"
+		}
+		note += "; the tools it does not allow are not listed."
+	}
+	return note
 }
 
 // call runs a tool and returns its result: the API's JSON as text, or the
@@ -241,8 +285,11 @@ func (server *mcpServer) call(ctx context.Context, tool *mcpTool, arguments map[
 	failure := func(err error) map[string]any {
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": err.Error()}}, "isError": true}
 	}
-	if tool.write && !server.allowWrites {
-		return failure(fmt.Errorf("%s changes the running service, and this MCP server was started without --allow-writes", tool.name))
+	if server.caller.Role == "" {
+		server.whoAmI(ctx)
+	}
+	if why := server.refusal(tool); why != "" {
+		return failure(errors.New(why))
 	}
 	data, err := tool.run(ctx, server.client, toolArguments(arguments))
 	if err != nil {
@@ -311,7 +358,21 @@ type mcpTool struct {
 	properties map[string]any
 	required   []string
 	write      bool
-	run        func(ctx context.Context, client *apiClient, arguments toolArguments) ([]byte, error)
+	// role is the role the tool needs on the server, when it needs more
+	// than a write tool (operator) or a read tool (viewer).
+	role config.Role
+	run  func(ctx context.Context, client *apiClient, arguments toolArguments) ([]byte, error)
+}
+
+// needs is the role the tool needs on the server.
+func (tool *mcpTool) needs() config.Role {
+	switch {
+	case tool.role != "":
+		return tool.role
+	case tool.write:
+		return config.RoleOperator
+	}
+	return config.RoleViewer
 }
 
 func (tool *mcpTool) describe() map[string]any {
@@ -458,7 +519,7 @@ var mcpTools = []mcpTool{
 			pipeline, err := arguments.text("pipeline", true)
 			return pipelinePath(pipeline, "settings"), nil, err
 		})},
-	{name: "dry_run_settings", title: "Dry-run a settings change",
+	{name: "dry_run_settings", title: "Dry-run a settings change", role: config.RoleEditor,
 		description: "What a change of a pipeline's saved settings would do, without saving it: whether the definition, trigger or compute changes, and each table's decision (recompute, new_data_only, breaking and so on). breaking means the change would need a full refresh.",
 		properties:  map[string]any{"pipeline": pipelineArgument, "changes": changesArgument}, required: []string{"pipeline", "changes"},
 		run: func(ctx context.Context, client *apiClient, arguments toolArguments) ([]byte, error) {

@@ -1190,6 +1190,13 @@ func specChanged(before, after sqlproject.Spec) bool {
 	return !reflect.DeepEqual(before, after)
 }
 
+// rowsChanged reports whether two specs give different rows: the compute
+// pool and the parallelism do not (ADR-0012), anything else may.
+func rowsChanged(before, after sqlproject.Spec) bool {
+	before.Parallelism, after.Parallelism = 0, 0
+	return specChanged(before, after)
+}
+
 // redeployable keeps the editor's deployment spec of the pipeline in step
 // with its settings, so that a deployment from the editor keeps them.
 func (srv *Server) redeployable(name string, spec sqlproject.Spec) {
@@ -1343,6 +1350,9 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 	compute := ""
 	var candidate *sqlproject.Pipeline
 	var revertErr error
+	// changesRows: the run's definition gives other rows than the
+	// pipeline's own, which needs the editor role.
+	changesRows := false
 	source, declared := srv.declared(name)
 	if declared == nil {
 		if extra := codeOnly(body); extra != "" {
@@ -1372,6 +1382,7 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 		}
 		// The comparison is with the saved definition, which the
 		// scheduler puts back as soon as the run ends.
+		changesRows = rowsChanged(base, run)
 		if specChanged(base, run) {
 			result.DefinitionChanged = true
 			if candidate, err = srv.buildPipeline(name, run); err != nil {
@@ -1405,6 +1416,12 @@ func (srv *Server) handleRunWith(writer http.ResponseWriter, request *http.Reque
 	}
 	if dryRun {
 		writeJSON(writer, http.StatusOK, result)
+		return
+	}
+	// A run with another definition writes other rows to the pipeline's
+	// tables: an operator may run with another compute pool or
+	// parallelism, but other parameters need the editor role.
+	if changesRows && !srv.permit(writer, request, config.RoleEditor, name, "a run that changes the pipeline's definition") {
 		return
 	}
 	if revertErr != nil {

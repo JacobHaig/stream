@@ -28,7 +28,8 @@ Conventions:
   at service start is kept even when it finds nothing.
 - Errors: a non-2xx status with `{"error": "message"}`.
   404 for an unknown pipeline, table or update; 400 for a bad parameter;
-  401 without a valid token; 403 for a control action on a read-only server;
+  401 without a valid token; 403 for a control action on a read-only server
+  or a request the token's role does not allow (see "Roles");
   409 for a `cancel` with no update running or queued; 503 for a control
   action while the service is not running (starting or shutting down).
   Every other control action returns 202 when accepted, even when it
@@ -45,7 +46,8 @@ Conventions:
   SSE endpoints (`/api/events` and `/api/inspect/{p}/tap`) also accept
   `?token=` because `EventSource` cannot send headers. Without a token, a server that listens on a non-loopback address
   is read-only: control POSTs return 403, unless `server.AllowUnauthenticated()`
-  (config `server.allow_unauthenticated`) is set.
+  (config `server.allow_unauthenticated`) is set. Each token has a
+  **role**, and each route needs one: see "Roles".
 - Engine decisions (`decision.kind`) are the engine's words: `new`,
   `unchanged`, `schema_grew`, `recompute`, `new_data_only`, `breaking`,
   `full_refresh` (a full refresh rebuilt the table: reason
@@ -92,12 +94,12 @@ Conventions:
 | `POST /api/inspect/{p}/preview` | `inspect.Report`: every step of a bounded run that writes nothing |
 | `POST /api/editor/preview` | the same shapes, over the document on the editor's canvas |
 | `GET /api/pipelines/{p}/settings` | the pipeline's settings: from stream.yaml, saved, and in effect, with the source of each, see below |
-| `PUT /api/pipelines/{p}/settings?dry_run=&full_refresh=&reason=` | save settings (a control action); returns what changes, see below |
-| `DELETE /api/pipelines/{p}/settings?dry_run=&full_refresh=&reason=` | forget the saved settings, so stream.yaml applies again (a control action) |
+| `PUT /api/pipelines/{p}/settings?dry_run=&full_refresh=&reason=` | save settings (role editor); returns what changes, see below |
+| `DELETE /api/pipelines/{p}/settings?dry_run=&full_refresh=&reason=` | forget the saved settings, so stream.yaml applies again (role editor) |
 | `GET /api/pipelines/{p}/settings/history` | every saved version of the settings, newest first, see "Settings history" |
 | `GET /api/pipelines/{p}/settings/history/{version}` | one saved version |
 | `GET /api/pipelines/{p}/settings/diff?from=&to=` | what changed between two versions, field by field |
-| `POST /api/pipelines/{p}/settings/rollback?dry_run=&full_refresh=` | save an old version again (a control action) |
+| `POST /api/pipelines/{p}/settings/rollback?dry_run=&full_refresh=` | save an old version again (role editor) |
 | `GET /api/pipelines/{p}/settings/patch` | the stream.yaml keys that promote the saved settings into the file, see "Drift and promotion" |
 | `GET /api/settings/drift` | every pipeline whose saved settings differ from stream.yaml, see "Drift and promotion" |
 | `POST /api/pipelines/{p}/run` | `ControlResult`: queue an update now (cause `manual`); an optional body runs once with other settings, see below |
@@ -153,13 +155,19 @@ and `run` and `full-refresh` still run. Each pipeline it holds gets a
 
 ```json
 {"name":"shop","version":"devel","now":"2026-12-07T15:41:58Z","started_at":"2026-12-07T15:24:40Z",
- "address":"127.0.0.1:8081","read_only":false,"auth":false,"checkpoints":"s3://lake/_checkpoints",
- "go_version":"go1.27.4","pipelines":2,"target":"prod","saved_settings":"allow"}
+ "address":"127.0.0.1:8081","read_only":false,"auth":true,"checkpoints":"s3://lake/_checkpoints",
+ "go_version":"go1.27.4","pipelines":2,"ready":true,"target":"prod","saved_settings":"allow",
+ "caller":{"name":"bob","role":"operator","pipelines":["ingest"]}}
 ```
 
 `target` is the target of stream.yaml the server runs (`--target` or
 `STREAM_TARGET`); it is absent when none applies. `saved_settings` is
 `refuse` when only stream.yaml counts (see "Drift and promotion").
+
+`caller` is who asked: the name of the token (`anonymous` on a server
+without tokens), its role, and, when the role applies to some pipelines
+only, those pipelines. The dashboard uses it to turn off the controls
+the caller cannot use. See "Roles".
 
 ## GET /api/pipelines
 
@@ -969,9 +977,117 @@ misses epochs rather than holding the pipeline up, and the next frame it
 takes says how many in `missed`. `live` is false for a replayed epoch of a
 pipeline that is no longer running.
 
+## Roles
+
+Each token has a role. A role can do everything the roles above it in
+this list can:
+
+- **viewer** reads everything the API shows. No role reads a secret's
+  value: the server masks secrets in every answer.
+- **operator** also runs, pauses, resumes and cancels pipelines, and
+  starts a one-off run that does not change the definition (another
+  compute pool or parallelism, or a dry run).
+- **editor** also changes, resets and rolls back settings, asks for a
+  full refresh, saves and deploys from the editor, and starts a one-off
+  run that changes the definition (other parameters, for example).
+- **admin** can do everything. No route needs more than editor today;
+  admin is the role for what only an admin may do later.
+
+Config: `server.tokens` takes the short form `alice: ${ALICE_TOKEN}`,
+which is the role **admin** on every pipeline (so a config written
+before roles keeps working), or the long form
+`alice: {token: ${ALICE_TOKEN}, role: editor, pipelines: [ingest, reports]}`.
+With `pipelines`, the role applies to those pipelines only, and the
+token is a viewer on the others; a route without a pipeline (editor
+save and deploy name theirs in the body) checks it there. `auth_token`
+and `STREAM_TOKEN` (the token named `default`) are admin. A server
+without tokens gives the caller `anonymous` the role admin, or viewer
+when it is read-only. In Go: `server.NamedToken(name, token)` (admin) and
+`server.RoleToken(name, token, role, pipelines...)`.
+
+The role is checked before anything else the request needs, so a token
+whose role is too low gets 403 even where `saved_settings: refuse` would
+answer 409. A request the role does not allow gets 403, with the role needed:
+
+```json
+{"error": "POST /api/pipelines/shop/full-refresh needs the editor role on pipeline shop; the token \"bob\" has the operator role",
+ "role": "operator", "needs_role": "editor"}
+```
+
+Every route is in this table, with the role it needs. The server's own
+table is in `server/access.go`; a test keeps this one equal to it, and
+another test fails when a route is not in it.
+
+| Route | Role | Note |
+|---|---|---|
+| `/api/` | viewer | any other API path: 404 |
+| `GET /api/catalog` | viewer |  |
+| `GET /api/catalog/{cat}` | viewer |  |
+| `GET /api/catalog/{cat}/{sch}` | viewer |  |
+| `GET /api/catalog/{cat}/{sch}/{tbl}` | viewer |  |
+| `GET /api/catalog/{cat}/{sch}/{tbl}/preview` | viewer |  |
+| `GET /api/compute` | viewer |  |
+| `GET /api/editor/catalog` | viewer |  |
+| `GET /api/editor/document/{pipeline}` | viewer |  |
+| `GET /api/editor/events` | viewer |  |
+| `GET /api/editor/folders` | viewer |  |
+| `GET /api/editor/pipelines` | viewer |  |
+| `GET /api/editor/sources` | viewer |  |
+| `GET /api/events` | viewer |  |
+| `GET /api/info` | viewer |  |
+| `GET /api/inspect/{p}/nodes` | viewer |  |
+| `GET /api/inspect/{p}/nodes/{node}/compare` | viewer |  |
+| `GET /api/inspect/{p}/nodes/{node}/profile` | viewer |  |
+| `GET /api/inspect/{p}/nodes/{node}/rows` | viewer |  |
+| `GET /api/inspect/{p}/tap` | viewer |  |
+| `GET /api/lineage` | viewer |  |
+| `GET /api/lineage/{p}/{t}` | viewer |  |
+| `GET /api/lineage/{p}/{t}/impact` | viewer |  |
+| `GET /api/lineage/{p}/{t}/trace` | viewer |  |
+| `GET /api/lineage/{p}/{t}/versions/{version}` | viewer |  |
+| `GET /api/log` | viewer |  |
+| `GET /api/metrics` | viewer |  |
+| `GET /api/pipelines` | viewer |  |
+| `GET /api/pipelines/{p}` | viewer |  |
+| `GET /api/pipelines/{p}/settings` | viewer |  |
+| `GET /api/pipelines/{p}/settings/diff` | viewer |  |
+| `GET /api/pipelines/{p}/settings/history` | viewer |  |
+| `GET /api/pipelines/{p}/settings/history/{version}` | viewer |  |
+| `GET /api/pipelines/{p}/settings/patch` | viewer |  |
+| `GET /api/pipelines/{p}/settings/records/{hash}` | viewer |  |
+| `GET /api/pipelines/{p}/updates` | viewer |  |
+| `GET /api/pipelines/{p}/updates/{id}` | viewer |  |
+| `GET /api/schema/settings` | viewer |  |
+| `GET /api/schema/stream.yaml` | viewer |  |
+| `GET /api/settings/drift` | viewer |  |
+| `GET /api/tables/{p}/{t}` | viewer |  |
+| `GET /api/tables/{p}/{t}/preview` | viewer |  |
+| `GET /api/workloads` | viewer |  |
+| `GET /metrics` | viewer |  |
+| `POST /api/editor/changes` | viewer |  |
+| `POST /api/editor/preview` | viewer |  |
+| `POST /api/editor/validate` | viewer |  |
+| `POST /api/inspect/{p}/preview` | viewer |  |
+| `POST /api/pipelines/{p}/{action}` | viewer | any other action: 404 |
+| `POST /api/pipelines/{p}/cancel` | operator |  |
+| `POST /api/pipelines/{p}/pause` | operator |  |
+| `POST /api/pipelines/{p}/resume` | operator |  |
+| `POST /api/pipelines/{p}/run` | operator | editor with `full_refresh=true`, or with a body that changes the definition (parameters and the like); a body that changes only `compute` or `parallelism`, and a `dry_run`, need operator |
+| `DELETE /api/pipelines/{p}/settings` | editor |  |
+| `POST /api/editor/deploy` | editor | checked on the pipeline in the body |
+| `POST /api/editor/save` | editor | checked on the pipeline in the body |
+| `POST /api/pipelines/{p}/full-refresh` | editor |  |
+| `POST /api/pipelines/{p}/settings/rollback` | editor |  |
+| `PUT /api/pipelines/{p}/settings` | editor |  |
+| `/` | none | the dashboard's files; they hold no data |
+| `GET /healthz` | none | no token |
+| `GET /readyz` | none | no token |
+
 ## Control
 
 `POST /api/pipelines/{p}/run|full-refresh|pause|resume|cancel`, no body.
+`run`, `pause`, `resume` and `cancel` need the operator role,
+`full-refresh` the editor role (see "Roles").
 
 ```json
 {"ok": true, "pipeline": "analytics", "action": "run", "update_id": "19", "message": "queued"}

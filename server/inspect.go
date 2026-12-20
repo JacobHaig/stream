@@ -35,13 +35,13 @@ import (
 const maxInspectRows = engine.MaxTapRows
 
 // inspectRoutes registers the inspector's endpoints.
-func (srv *Server) inspectRoutes(mux *http.ServeMux, api func(string, func(http.ResponseWriter, *http.Request))) {
+func (srv *Server) inspectRoutes(api func(string, func(http.ResponseWriter, *http.Request))) {
 	api("GET /api/inspect/{p}/nodes", srv.handleInspectNodes)
 	api("GET /api/inspect/{p}/nodes/{node}/rows", srv.handleInspectRows)
 	api("GET /api/inspect/{p}/nodes/{node}/compare", srv.handleInspectCompare)
 	api("GET /api/inspect/{p}/nodes/{node}/profile", srv.handleInspectProfile)
 	api("GET /api/inspect/{p}/tap", srv.handleInspectTap)
-	mux.Handle("POST /api/inspect/{p}/preview", srv.guard(sameOrigin(http.HandlerFunc(srv.handleInspectPreview)), false))
+	api("POST /api/inspect/{p}/preview", sameOrigin(http.HandlerFunc(srv.handleInspectPreview)).ServeHTTP)
 }
 
 // sameOrigin refuses a POST from another origin. A preview writes nothing,

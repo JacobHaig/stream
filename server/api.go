@@ -25,11 +25,12 @@ import (
 	"github.com/uhstray-io/stream/table"
 )
 
-// routes builds the handler.
+// routes builds the handler. Every route goes through route, which gives
+// it the role routeAccess names (access.go).
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	api := func(pattern string, h func(w http.ResponseWriter, r *http.Request)) {
-		mux.Handle(pattern, s.guard(http.HandlerFunc(h), false))
+		s.route(mux, pattern, http.HandlerFunc(h))
 	}
 	api("GET /api/info", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.info(r)) })
 	api("GET /api/compute", s.handleCompute)
@@ -43,9 +44,9 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/pipelines/{p}/settings/diff", s.handleSettingsDiff)
 	api("GET /api/pipelines/{p}/settings/patch", s.handleSettingsPatch)
 	api("GET /api/settings/drift", s.handleDrift)
-	mux.Handle("POST /api/pipelines/{p}/settings/rollback", s.guard(http.HandlerFunc(s.handleSettingsRollback), true))
-	mux.Handle("PUT /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsPut), true))
-	mux.Handle("DELETE /api/pipelines/{p}/settings", s.guard(http.HandlerFunc(s.handleSettingsDelete), true))
+	api("POST /api/pipelines/{p}/settings/rollback", s.handleSettingsRollback)
+	api("PUT /api/pipelines/{p}/settings", s.handleSettingsPut)
+	api("DELETE /api/pipelines/{p}/settings", s.handleSettingsDelete)
 	api("GET /api/pipelines/{p}/updates/{id}", s.handleUpdate)
 	api("GET /api/tables/{p}/{t}", s.handleTable)
 	api("GET /api/tables/{p}/{t}/preview", s.handlePreview)
@@ -65,9 +66,16 @@ func (s *Server) routes() *http.ServeMux {
 	api("GET /api/events", s.handleEvents)
 	api("GET /api/schema/stream.yaml", schemaHandler(config.StreamSchema))
 	api("GET /api/schema/settings", schemaHandler(config.SettingsSchema))
-	s.inspectRoutes(mux, api)
-	s.editorRoutes(mux, api)
-	mux.Handle("POST /api/pipelines/{p}/{action}", s.guard(http.HandlerFunc(s.handleControl), true))
+	s.inspectRoutes(api)
+	s.editorRoutes(api)
+	// Each control action is its own route, so the access table gives
+	// each its role. Any other action is a 404.
+	for _, action := range controlActions {
+		api("POST /api/pipelines/{p}/"+action, s.handleControl(action))
+	}
+	api("POST /api/pipelines/{p}/{action}", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "unknown action "+strconv.Quote(r.PathValue("action"))+": want "+strings.Join(controlActions[:len(controlActions)-1], ", ")+" or "+controlActions[len(controlActions)-1])
+	})
 	api("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such endpoint: "+r.Method+" "+r.URL.Path)
 	})
@@ -79,7 +87,7 @@ func (s *Server) routes() *http.ServeMux {
 	}
 	// The probes need no token and say only a status word: the reason a
 	// server is not ready (paths, SQL) is in GET /api/info, behind the token.
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	api("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if !s.svc.Healthy() {
 			http.Error(w, "not running", http.StatusServiceUnavailable)
@@ -88,7 +96,7 @@ func (s *Server) routes() *http.ServeMux {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write([]byte("ok\n"))
 	})
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+	api("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		ok, _ := s.svc.Ready()
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -103,32 +111,38 @@ func (s *Server) routes() *http.ServeMux {
 		// The dashboard's own files hold no data, so a browser loads them
 		// without the token; the UI then asks for the token and sends it
 		// to /api. The Host check still applies.
-		mux.Handle("/", s.hostGuard(s.dashboardHandler()))
+		s.route(mux, "/", s.hostGuard(s.dashboardHandler()))
 	}
 	return mux
 }
 
-// guard applies the Host check, the token, and for control actions the
-// read-only and same-origin rules.
-func (s *Server) guard(h http.Handler, control bool) http.Handler {
+// controlActions are the control actions of a pipeline, each a POST to
+// /api/pipelines/{p}/<action>.
+var controlActions = []string{"run", "full-refresh", "pause", "resume", "cancel"}
+
+// guard applies the Host check, the token, and the role the route needs.
+// A route that changes something (it needs more than the viewer role)
+// also gets the read-only and same-origin rules. pipelineRoute says the
+// pattern has {p}: the role is checked on that pipeline.
+func (s *Server) guard(h http.Handler, needed config.Role, pipelineRoute bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// API answers are live data: never cache them.
 		w.Header().Set("Cache-Control", "no-store")
 		if !s.hostOK(w, r) {
 			return
 		}
-		actor := anonymousActor
+		who := s.anonymous(r)
 		if s.authEnabled() {
-			name, authenticated := s.authenticate(r)
+			named, authenticated := s.authenticate(r)
 			if !authenticated {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="stream"`)
 				writeError(w, http.StatusUnauthorized, "a bearer token is required")
 				return
 			}
-			actor = name
+			who = named
 		}
-		r = withActor(r, actor)
-		if control {
+		r = withCaller(r, who)
+		if needed != config.RoleViewer {
 			if s.readOnly(r) {
 				writeError(w, http.StatusForbidden, "control actions are disabled: the server listens on a non-loopback address without a token")
 				return
@@ -140,6 +154,13 @@ func (s *Server) guard(h http.Handler, control bool) http.Handler {
 					return
 				}
 			}
+		}
+		pipeline := ""
+		if pipelineRoute {
+			pipeline = r.PathValue("p")
+		}
+		if !s.permit(w, r, needed, pipeline, r.Method+" "+r.URL.Path) {
+			return
 		}
 		h.ServeHTTP(w, r)
 	})
@@ -462,8 +483,14 @@ func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, observe.Log{Events: s.rec.Events(f)})
 }
 
-func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
-	name, action := r.PathValue("p"), r.PathValue("action")
+// handleControl returns the handler of one control action. A run with
+// full_refresh=true is a full refresh, and needs the editor role too.
+func (s *Server) handleControl(action string) func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) { s.control(w, r, action) }
+}
+
+func (s *Server) control(w http.ResponseWriter, r *http.Request, action string) {
+	name := r.PathValue("p")
 	if _, ok := s.pipelineOr404(w, name); !ok {
 		return
 	}
@@ -475,6 +502,9 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		dryRun, fullRefresh := queryFlag(r, "dry_run"), queryFlag(r, "full_refresh")
+		if fullRefresh && !dryRun && !s.permit(w, r, config.RoleEditor, name, "a run with full_refresh=true") {
+			return
+		}
 		if !body.IsZero() || dryRun {
 			s.handleRunWith(w, r, body, dryRun, fullRefresh)
 			return
@@ -502,9 +532,6 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	case "cancel":
 		res.UpdateID, err = s.svc.Cancel(name, actor)
 		res.Message = "canceled"
-	default:
-		writeError(w, http.StatusNotFound, "unknown action "+strconv.Quote(action)+": want run, full-refresh, pause, resume or cancel")
-		return
 	}
 	switch {
 	case errors.Is(err, schedule.ErrNotRunning):
