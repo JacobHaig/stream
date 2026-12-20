@@ -138,7 +138,11 @@ type Project struct {
 	// Locations maps a table to its own location, when it has one (set
 	// with LOCATION); other tables are at <Storage>/<table>.
 	Locations map[string]string
-	opener    storage.Opener
+	// Watermarks maps a streaming table that declares a watermark to the
+	// column of its WATERMARK FOR. A pipeline that reads the table bounds
+	// its state with it (ADR-0041).
+	Watermarks map[string]string
+	opener     storage.Opener
 }
 
 // Opener returns the storage opener of the project's pipelines, or nil.
@@ -240,7 +244,7 @@ func SpecOf(cfg *config.Config, declared *config.Pipeline, layers ...config.Over
 // Syntax errors in every file, and tables defined twice, are reported
 // together. Binding errors are reported when the pipelines are planned.
 func Load(o Options, specs []Spec) (*Project, error) {
-	pr := &Project{Root: o.Root, Storage: o.Storage, Checkpoints: o.Checkpoints, Locations: map[string]string{}}
+	pr := &Project{Root: o.Root, Storage: o.Storage, Checkpoints: o.Checkpoints, Locations: map[string]string{}, Watermarks: map[string]string{}}
 	var errs []error
 	byName := map[string]bool{}
 	owner := map[string]*Pipeline{} // table -> pipeline that defines it
@@ -393,6 +397,8 @@ func Load(o Options, specs []Spec) (*Project, error) {
 			}
 			if t.Kind != plan.StreamingTable {
 				changing[t.Name] = true
+			} else if t.Watermark != nil {
+				pr.Watermarks[t.Name] = t.Watermark.Column
 			}
 		}
 	}
@@ -485,6 +491,9 @@ func (pr *Project) build(sp *Pipeline, opts []stream.PipelineOption, configure f
 			}
 			var src plan.Source = table.Rows(stream.FeedName(loc), loc, topts...)
 			if !changing[t] {
+				if column, marked := pr.Watermarks[t]; marked {
+					topts = append(topts, table.DeclaredWatermark(other.name, t, column))
+				}
 				src = &appendOnlyFeed{RowsSource: table.Rows(stream.FeedName(loc), loc, topts...), table: t, pipeline: other.name,
 					location: loc, reader: sp.name, opener: pr.opener}
 			}

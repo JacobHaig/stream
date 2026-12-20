@@ -533,6 +533,7 @@ func (one *splitTable) commit(ctx context.Context) (TableEvent, error) {
 	}
 	event.schema = one.rows.schema()
 	if event.Rows > 0 || (event.schema != nil && !event.schema.Equal(run.meta[name].Schema)) {
+		markCommit(run.writers[name], one.node)
 		version, committed, err := one.rows.commit(ctx)
 		if err != nil {
 			return event, fmt.Errorf("table %s: commit epoch %d: %w", name, one.epoch.epoch, err)

@@ -1862,6 +1862,7 @@ func (r *runner) commitTableTimed(ctx context.Context, epoch uint64, t dataflow.
 		te.Quarantined = staged.heldWeight()
 	}
 	w := r.writers[t.Name()]
+	markCommit(w, t)
 	var v int64
 	var committed bool
 	var err error
