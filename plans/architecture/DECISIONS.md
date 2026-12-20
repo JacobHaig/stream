@@ -73,6 +73,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0031](2026/2026-12.md#adr-0031--run-a-backfill-value-as-an-update-of-the-pipeline-that-reads-its-own-input-and-keeps-the-tables-stored-definitions) | A backfill value is an update of the pipeline: moved sources read under names of their place, the rest held, tables keep their stored definitions; nothing is recomputed | Proposed | 2026-12 |
 | [ADR-0035](2026/2026-12.md#adr-0035--give-each-planned-table-change-an-action-and-a-category-and-keep-the-tables-an-upstream-change-leaves-as-they-were) | Each planned table change has an action and a category (directly or indirectly, breaking or non-breaking) from a stored shape of each definition; an indirectly non-breaking table is kept with its state | Proposed | 2026-12 |
 | [ADR-0041](2026/2026-12.md#adr-0041--carry-a-streaming-tables-watermark-in-each-commit-so-a-pipeline-that-reads-the-table-bounds-its-state-with-it) | Each commit of a watermarked streaming table records its watermark; a reader of the table's feed keeps the largest it applied in its offset and bounds its state with it | Proposed | 2026-12 |
+| [ADR-0045](2026/2026-12.md#adr-0045--size-a-kafka-epoch-by-records-and-bytes-set-in-read_kafka-give-each-record-its-broker-timestamp-and-read-a-long-range-in-pieces) | `read_kafka` takes `maxRecordsPerEpoch` and `maxBytesPerEpoch`; the plan fetches the records to cut by bytes and keeps them for the read; each record has its `timestamp` (and `headers` on request); a range over the record bound is read in pieces; one client per source | Proposed | 2026-12 |
 
 ### Dependencies
 
@@ -127,4 +128,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 40 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 41 | [2026/INDEX.md](2026/INDEX.md) |

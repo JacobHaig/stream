@@ -111,7 +111,7 @@ update a supported pipeline already loaded by the service.
 | --- | --- | --- |
 | Local or S3 landing files | `read_files('landing/orders', format => 'json')` | Use a server path or an `s3://` URL. CSV is also supported. |
 | Azure Data Lake Gen2 | `read_files('abfss://landing@mylake.dfs.core.windows.net/orders/', format => 'csv')` | [Read-only SAS or account key](storage/adls/README.md) on the server. |
-| Kafka | `read_kafka('sales', 'orders')` | [Named profile](source/kafka/README.md) with TLS by default. Use a contiguous, non-transactional topic with UTF-8 keys and values. |
+| Kafka | `read_kafka('sales', 'orders')` | [Named profile](source/kafka/README.md) with TLS by default. Use a contiguous, non-transactional topic with UTF-8 keys and values. See [Read a Kafka topic](#read-a-kafka-topic). |
 | Delta Lake | `read_delta('lake/orders')` | Select the folder containing `_delta_log`. A Stream catalog table uses its own storage format. |
 
 Delta reads start with a snapshot and track added and removed files.
@@ -123,6 +123,40 @@ column mapping. A Delta `decimal(p,s)` column reads as an exact
 must fit in memory. See [the reader limitations](source/delta/delta.go).
 
 Grant server credentials access only to data that pipeline authors may read.
+
+### Read a Kafka topic
+
+Read a topic into a raw table first, and point every other table at the
+raw table. Kafka removes old records when retention passes. A table that
+reads the topic directly cannot be computed again after that.
+
+```sql
+CREATE OR REFRESH STREAMING TABLE orders_raw AS
+SELECT * FROM STREAM read_kafka('sales', 'orders',
+  maxRecordsPerEpoch => 100000, maxBytesPerEpoch => '32MiB');
+
+CREATE OR REFRESH STREAMING TABLE orders AS
+SELECT CAST(get_json_object(value, '$.order_id') AS BIGINT) AS order_id,
+       get_json_object(value, '$.customer') AS customer,
+       timestamp AS ordered_at
+FROM STREAM(orders_raw);
+```
+
+- Each record is one row: `topic`, `partition`, `offset`, `key`, `value`
+  and the record `timestamp`. `includeHeaders => true` adds a `headers`
+  column of JSON text.
+- An epoch reads up to `maxRecordsPerEpoch` records (default 100,000) and
+  about `maxBytesPerEpoch` bytes (default 32 MiB). A recompute reads the
+  topic in pieces of that size and commits them as one epoch.
+- A replay after a crash reads the same records: the checkpoint names the
+  exact offsets.
+- Compacted and transactional topics are refused: a gap in the offsets or
+  a transactional record fails the read.
+
+The settings, limits and measured throughput are in the
+[Kafka source README](source/kafka/README.md).
+[`examples/kafka-raw-first`](examples/kafka-raw-first/) runs this pattern
+against Redpanda.
 
 ### Transform rows with SQL expressions
 
@@ -1962,10 +1996,12 @@ Redpanda (the Kafka API) in containers on `127.0.0.1`, runs the
 `TestService*` tests (build tag `integration`), and removes the containers.
 Choose services with `STREAM_SERVICES=minio,redpanda`. The tests check the
 storage contract, conditional writes and a lost answer to a commit write on
-MinIO; reads, ranges and errors of the ADLS client on Azurite; epochs,
-replays, the epoch limit and a replaced topic on Redpanda; and the engine's
-crash and restart cases with tables and checkpoints in MinIO and input from
-Redpanda. Azurite has no Data Lake (DFS) endpoint, so the ADLS listing is
+MinIO; reads, ranges and errors of the ADLS client on Azurite; epochs cut
+by records and bytes, replays, reads in pieces, a replaced topic and the
+`kafka-raw-first` example on Redpanda; and the engine's crash and restart
+cases with tables and checkpoints in MinIO and input from Redpanda.
+`STREAM_KAFKA_THROUGHPUT=1000000` also measures how many Kafka records a
+second the source and the engine read. Azurite has no Data Lake (DFS) endpoint, so the ADLS listing is
 not tested on it. Without the containers, `go test -tags integration`
 skips these tests.
 
