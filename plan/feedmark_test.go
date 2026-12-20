@@ -83,16 +83,16 @@ func TestFeedWatermarkBoundsAnAggregate(t *testing.T) {
 func TestFeedWatermarkLateRows(t *testing.T) {
 	source := clicksFeed("ts")
 	run := newRunner(t, compileT(t, hourlyOverFeed(source)))
-	at := func(minutes int) row.Value {
+	clickAt := func(minutes int) row.Value {
 		return row.Timestamp(watermarkStart.Add(time.Duration(minutes) * time.Minute))
 	}
 	micros := func(minutes int) int64 { return watermarkStart.Add(time.Duration(minutes) * time.Minute).UnixMicro() }
-	batch := ins(source.schema, row.Make(at(100), row.String("a"), row.Int(1)))
+	batch := ins(source.schema, row.Make(clickAt(100), row.String("a"), row.Int(1)))
 	batch.Watermarks = &dataflow.FeedWatermarks{Next: map[string]int64{"ts": micros(90)}}
 	run.mustStep(map[string]Batch{"clicks": batch})
 	batch = ins(source.schema,
-		row.Make(at(89), row.String("late"), row.Int(1)),
-		row.Make(at(90), row.String("b"), row.Int(1)),
+		row.Make(clickAt(89), row.String("late"), row.Int(1)),
+		row.Make(clickAt(90), row.String("b"), row.Int(1)),
 		row.Make(row.Null(), row.String("none"), row.Int(1)))
 	batch.Watermarks = &dataflow.FeedWatermarks{Judged: map[string]int64{"ts": micros(90)}, Next: map[string]int64{"ts": micros(90)}}
 	run.mustStep(map[string]Batch{"clicks": batch})
