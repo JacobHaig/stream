@@ -193,5 +193,19 @@
     "since_days": "30"
    }
   }
- }
+ },
+ "target": "prod",
+ "saved_settings": "allow",
+ "drift": [
+  {
+   "setting": "on_violation",
+   "file": "warn",
+   "saved": "drop"
+  },
+  {
+   "setting": "parameters.since_days",
+   "file": "7",
+   "saved": "30"
+  }
+ ]
 }

@@ -1,0 +1,102 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings drift checks</title>
+<link rel="stylesheet" href="../app.css">
+<output id="result">Checking…</output>
+<script type="module">
+// The settings page against stream.yaml: the saved settings that drift
+// from the file of the server's target, with the stream.yaml keys to
+// commit; and a target with saved_settings: refuse, where the page saves
+// nothing and offers to delete a saved file that does not apply.
+const result = document.querySelector('#result');
+function check(condition, message) {
+  if (!condition) throw Error(message);
+}
+async function until(ready, what) {
+  const deadline = performance.now() + 5000;
+  while (!ready()) {
+    check(performance.now() < deadline, 'Timed out waiting for ' + (what || ready));
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+async function run() {
+  const fixture = (path) => fetch('../fixtures/api/' + path).then((response) => response.json());
+  const settings = await fixture('pipelines/ingest/settings.json');
+  const requests = [];
+  let answer = settings;
+  let copied = null;
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => { copied = text; } }, configurable: true });
+  const realFetch = window.fetch;
+  window.fetch = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    const [path] = url.split('?');
+    requests.push({ method, path });
+    if (method === 'GET' && path === '/api/pipelines/ingest/settings') return Response.json(answer);
+    if (method === 'DELETE' && path === '/api/pipelines/ingest/settings') {
+      answer = { ...answer, ignored: undefined, drift: [] };
+      return Response.json({ pipeline: 'ingest', changes: [], message: 'the saved settings file is deleted' });
+    }
+    if (method === 'GET' && path.startsWith('/api/')) return realFetch('../fixtures/api/' + path.slice(5) + '.json');
+    return realFetch(url, init);
+  };
+  const { mount } = await import('../js/pages/settings.js');
+  const api = await import('../js/api.js');
+
+  // Drift under a target that takes saved settings.
+  let page = await mount({ args: { pipeline: 'ingest' }, setCrumbs() {} });
+  document.body.append(page.el);
+  const driftCard = () => page.el.querySelector('.drift-card');
+  await until(() => driftCard()?.querySelector('.patch-yaml'), 'the drift card and its patch');
+  const rows = [...driftCard().querySelectorAll('tbody tr')];
+  check(rows.length === 2 && rows[0].textContent.includes('on_violation') && rows[0].textContent.includes('warn') && rows[0].textContent.includes('drop'),
+    'The drift rows are wrong: ' + rows.map((row) => row.textContent).join(' | '));
+  check(driftCard().textContent.includes('stream.yaml (target prod)'), 'The drift does not name the target');
+  const yaml = driftCard().querySelector('.patch-yaml');
+  check(yaml.textContent.includes('targets:\n  prod:\n    pipelines:\n      ingest:\n        expectations:'), 'The patch is not under the target: ' + yaml.textContent);
+  check(yaml.getAttribute('aria-label') && yaml.tabIndex === 0, 'The patch is not reachable with the keyboard');
+  check(requests.some((request) => request.path === '/api/pipelines/ingest/settings/patch'), 'The page did not ask for the patch');
+  [...driftCard().querySelectorAll('button')].find((button) => button.textContent === 'Copy the keys').click();
+  await until(() => copied, 'the copy');
+  check(copied.startsWith('# The saved settings of pipeline ingest'), 'The copy is not the patch');
+  check(page.el.querySelector('.settings-footer'), 'The save footer is missing where saving is allowed');
+  check(!page.el.querySelector('.refuse-note'), 'A refuse note shows where saving is allowed');
+  check(document.documentElement.scrollWidth <= innerWidth, 'Horizontal overflow');
+  page.el.remove();
+
+  // A target that refuses saved settings, with a saved file that does not apply.
+  answer = { ...settings, saved: {}, saved_settings: 'refuse', ignored: settings.saved, updated_at: undefined,
+    effective: settings.file, sources: { ...settings.sources, on_violation: 'stream.yaml' } };
+  requests.length = 0;
+  page = await mount({ args: { pipeline: 'ingest' }, setCrumbs() {} });
+  document.body.append(page.el);
+  await until(() => page.el.querySelector('.refuse-note'), 'the refuse note');
+  check(page.el.querySelector('.refuse-note').textContent.includes('Target prod sets saved_settings: refuse'), 'The note does not name the target');
+  check(!page.el.querySelector('.settings-footer'), 'The page offers to save where saving is refused');
+  check(driftCard()?.textContent.includes('does not apply here'), 'The drift card does not say the file does not apply');
+  const inputs = [...page.el.querySelectorAll('.setting-row select, .setting-row input, .settings-page table input')];
+  check(inputs.length && inputs.every((input) => input.disabled), 'A setting can still be edited');
+  check(!page.el.querySelector('.param-add'), 'A parameter can still be added');
+  await until(() => page.el.querySelector('.settings-history tbody tr'), 'the history');
+  check(!page.el.querySelector('.settings-history [aria-label^="Roll back"]'), 'The history offers a rollback');
+  const remove = [...page.el.querySelectorAll('.page-head button')].find((button) => button.textContent === 'Delete the saved file');
+  check(remove, 'No way to delete the saved file');
+  remove.click();
+  await until(() => document.querySelector('dialog[open]'), 'the confirm dialog');
+  check(document.querySelector('dialog[open]').textContent.includes('Delete the saved settings file?'), 'The dialog does not say what it deletes');
+  [...document.querySelectorAll('dialog[open] button')].find((button) => button.textContent === 'Delete').click();
+  await until(() => requests.some((request) => request.method === 'DELETE'), 'the delete');
+  await until(() => !page.el.querySelector('.drift-card'), 'the page without drift');
+  check(!api.INFO.read_only, 'The page is read-only');
+  check(document.documentElement.scrollWidth <= innerWidth, 'Horizontal overflow');
+}
+
+try {
+  await run();
+  result.textContent = 'PASS';
+} catch (error) {
+  result.textContent = 'FAIL ' + error.message;
+  throw error;
+}
+</script>

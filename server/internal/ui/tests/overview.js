@@ -82,6 +82,15 @@ async function run() {
   // A source that cannot be read is listed from the summary's count, and
   // links to the pipeline's Sources tab.
   check(items.some(item => item.textContent.includes('Source error') && item.querySelector('a[href="#/pipelines/billing/sources"]')), 'Source error missing');
+  // Drift: saved settings that differ from stream.yaml for the target, a
+  // count in the head and one item per pipeline that links to its settings.
+  const head = content.querySelector('.page-head');
+  check(head.querySelector('.target-name')?.textContent === 'target prod', 'The head does not name the target');
+  check(head.querySelector('.drift-count')?.textContent === '3 pipelines with drift', 'The drift count is ' + head.querySelector('.drift-count')?.textContent);
+  const drifts = items.filter(item => item.textContent.includes('Drift'));
+  check(drifts.length === 3 && drifts.some(item => item.querySelector('a[href="#/pipelines/ingest/settings"]') && item.textContent.includes('2 saved settings differ from stream.yaml')),
+    'Drift items: ' + drifts.map(item => item.textContent).join(' | '));
+  check(items.indexOf(drifts[0]) > items.findIndex(item => item.textContent.includes('held by its budget')), 'Drift comes before what is worse');
   for (const item of items) check(item.querySelector('a.level-link[href^="#/pipelines/"]'), 'An item has no pipeline link');
   check(content.querySelector('.ov-run a[href="#/pipelines/ingest/updates/24"]'), 'Running update missing');
   check(content.textContent.includes('batch') && content.textContent.includes('0 of 2'), 'Compute pools missing');

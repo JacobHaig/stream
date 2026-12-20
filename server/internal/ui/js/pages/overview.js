@@ -26,18 +26,21 @@ export async function mount(ctx) {
   }
 
   async function load() {
-    const [info, list, work, hour, compute] = await Promise.all([
-      api.info(), api.pipelines(), api.workloads(), api.workloads({ since: now() - 3600e3, limit: HOUR_LIMIT }), api.get('/api/compute').catch(() => null)]);
-    repaint(el, () => paint(info, list.pipelines, work, hour, compute));
+    const [info, list, work, hour, compute, drift] = await Promise.all([
+      api.info(), api.pipelines(), api.workloads(), api.workloads({ since: now() - 3600e3, limit: HOUR_LIMIT }), api.get('/api/compute').catch(() => null),
+      api.settingsDrift().catch(() => null)]);
+    repaint(el, () => paint(info, list.pipelines, work, hour, compute, drift));
   }
 
-  function paint(info, pipelines, work, hour, compute) {
+  function paint(info, pipelines, work, hour, compute, drift) {
     clocks = [];
     const tables = sum(pipelines, (pipeline) => (typeof pipeline.tables === 'number' ? pipeline.tables : (pipeline.tables || []).length));
     const started = toMs(info.started_at);
     const head = pageHead({
       level: 'workspace', detail: info.name, title: 'Overview',
-      sub: [h('span', null, plural(pipelines.length, 'pipeline')), h('span', null, plural(tables, 'table')),
+      sub: [info.target ? h('span', { class: 'target-name', title: 'The target of stream.yaml this server runs' }, 'target ', h('b', null, info.target)) : null,
+        h('span', null, plural(pipelines.length, 'pipeline')), h('span', null, plural(tables, 'table')),
+        driftCount(drift),
         started ? h('span', null, 'up ', clock(() => fmtDur(now() - started))) : null],
       actions: [h('a', { class: 'btn', href: '#/pipelines' }, 'Pipelines'), h('a', { class: 'btn', href: '#/updates' }, 'Updates')],
     });
@@ -50,7 +53,7 @@ export async function mount(ctx) {
     fill(el, head,
       healthTiles(pipelines),
       h('div', { class: 'grid g2 overview-grid' },
-        attention(pipelines),
+        attention(pipelines, drift),
         activity(work),
         comingUp(work),
         recentUpdates(work),
@@ -78,9 +81,18 @@ export async function mount(ctx) {
   // pipelines, late tables, budgets that hold a pipeline, and a last update
   // that failed on a pipeline that is not failed now, and sources that
   // cannot be read.
-  function attention(pipelines) {
+  function attention(pipelines, drift) {
     const items = [];
+    const drifting = new Map(((drift && drift.pipelines) || []).filter((entry) => entry.drift).map((entry) => [entry.pipeline, entry]));
     for (const pipeline of pipelines) {
+      const saved = drifting.get(pipeline.name);
+      if (saved) {
+        const count = saved.changed.length;
+        items.push({ rank: 4, pipeline, badge: h('span', { class: 'badge st-paused' }, h('span', { class: 'dot' }), 'Drift'),
+          text: [h('a', { href: pipelineHref(pipeline.name, 'settings') }, count ? plural(count, 'saved setting') : 'saved settings'),
+            `${count === 1 ? ' differs' : ' differ'} from stream.yaml${saved.applied ? '' : ' and ' + (count === 1 ? 'does' : 'do') + ' not apply'}`],
+          detail: saved.error || saved.changed.map((change) => change.setting).join(', ') });
+      }
       const last = pipeline.last_update;
       if (pipeline.state === 'failed') {
         items.push({ rank: 0, pipeline, badge: stateBadge('failed'),
@@ -117,6 +129,19 @@ export async function mount(ctx) {
         item.detail ? h('div', { class: 'sub attention-detail', title: item.detail }, item.detail) : null)))
       : h('div', { class: 'empty-state small' }, 'Nothing needs attention. No pipeline failed, is late or is held.');
     return card('Needs attention', body, { flush: true, hint: items.length ? plural(items.length, 'item') : null });
+  }
+
+  // driftCount is the number of pipelines whose saved settings differ from
+  // stream.yaml, linked to where they are listed.
+  function driftCount(drift) {
+    if (!drift || !drift.drifted) return null;
+    const first = drift.pipelines.find((entry) => entry.drift);
+    const title = 'Saved settings that differ from stream.yaml: commit them to the file, then reset them. Needs attention lists them.';
+    // One pipeline links to its settings; more are listed in Needs attention.
+    if (drift.drifted === 1 && first) {
+      return h('a', { class: 'drift-count', href: pipelineHref(first.pipeline, 'settings'), title }, '1 pipeline with drift');
+    }
+    return h('span', { class: 'drift-count', title }, plural(drift.drifted, 'pipeline'), ' with drift');
   }
 
   // activity is what runs now, with progress, and what waits to run.

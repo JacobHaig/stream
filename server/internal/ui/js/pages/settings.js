@@ -11,6 +11,11 @@
 // idle point, and the page shows it as pending. The History section lists
 // every saved version with who saved it and why, shows what each changed,
 // and rolls back to one.
+//
+// stream.yaml stays the source of truth. When the saved settings differ
+// from it (for the server's target), the page lists the drift and shows
+// the stream.yaml keys to commit. A target with saved_settings: refuse
+// takes no saved settings: the page says so and offers no save.
 
 import { h, fill, fmtAgo, fmtTime, triggerText } from '../util.js';
 import * as api from '../api.js';
@@ -95,6 +100,8 @@ export async function mount(ctx) {
   const name = ctx.args.pipeline;
   const el = h('div', { class: 'detail-page settings-page' });
   let view = null;
+  // patch is the promotion patch while the saved settings drift.
+  let patch = null;
   let draft = {};
   let adding = { name: '', value: '' };
   // stale is set when the server refused a change because the settings
@@ -110,11 +117,12 @@ export async function mount(ctx) {
 
   async function load() {
     view = await api.settings(name);
+    patch = (view.drift || []).length ? await api.settingsPatch(name).catch(() => null) : null;
     draft = tidy(base());
     stale = false;
     history = historySection(name, {
       current: () => view,
-      readOnly: api.INFO.read_only,
+      readOnly: api.INFO.read_only || refuses(),
       onRefused: refused,
       onChange: () => load().catch((error) => toast(error.message, true)),
     });
@@ -136,7 +144,14 @@ export async function mount(ctx) {
     return result.update_id ? `${name}: ${verb}; update #${result.update_id} applies it` : `${name}: ${verb}`;
   }
 
-  const editable = (key) => (view.editable || []).includes(key.split('.')[0]);
+  // refuses says that the target takes settings from stream.yaml only.
+  const refuses = () => view.saved_settings === 'refuse';
+  // allowed says that the pipeline takes a setting at all (a Go pipeline
+  // takes only the trigger and compute); editable that the page may change
+  // it now.
+  const allowed = (key) => (view.editable || []).includes(key.split('.')[0]);
+  const editable = (key) => !refuses() && allowed(key);
+  const targetText = () => (view.target ? `stream.yaml (target ${view.target})` : 'stream.yaml');
 
   // The value stream.yaml (or the code) gives a field, and the one in effect
   // with the draft applied.
@@ -253,7 +268,7 @@ export async function mount(ctx) {
     return card('Compute', h('div', { class: 'stack' },
       h('div', { class: 'grid g2' },
         row('Compute pool', 'compute', pool, 'A pool sets the default parallelism and memory of its pipelines, and how many of their updates run at once.'),
-        editable('parallelism') ? row('Parallelism', 'parallelism', text('parallelism', { placeholder: 'from the pool', numeric: true }), 'Operators run at once in each update. Blank or 0: the pool\'s value, else the engine default (one per CPU).') : null),
+        allowed('parallelism') ? row('Parallelism', 'parallelism', text('parallelism', { placeholder: 'from the pool', numeric: true }), 'Operators run at once in each update. Blank or 0: the pool\'s value, else the engine default (one per CPU).') : null),
       table(poolCols, pools, { records: true, compact: true, empty: 'No pools.' }),
       h('div', { class: 'sub muted' }, 'Pools are declared under compute: in stream.yaml. Every pool runs in this server\'s engine today; a pool is where a remote cluster will attach when distributed execution lands.')),
     { hint: 'pool changes apply to the next update' });
@@ -261,7 +276,7 @@ export async function mount(ctx) {
 
   // ---- parameters ----
   function parametersCard() {
-    if (!editable('parameters')) return null;
+    if (!allowed('parameters')) return null;
     const parameters = view.parameters.map((item) => item.name);
     for (const extra of Object.keys(draft.parameters || {})) if (!parameters.includes(extra)) parameters.push(extra);
     parameters.sort();
@@ -288,7 +303,7 @@ export async function mount(ctx) {
         placeholder: key in fileParams ? '' : TYPE_EXAMPLE[typeOf(key)] || 'no value',
         inputmode: ['int', 'decimal', 'double'].includes(typeOf(key)) ? 'decimal' : null,
         'aria-label': `Value of ${key} (${typeOf(key)})`, 'aria-invalid': problem ? 'true' : null,
-        'aria-describedby': 'param-error-' + key, onchange: (event) => setParam(key, event.target.value) });
+        'aria-describedby': 'param-error-' + key, disabled: refuses() || null, onchange: (event) => setParam(key, event.target.value) });
       return h('div', null, input, item && item.secret ? h('div', { class: 'sub muted' }, `the value of the secret ${item.secret}; it never shows here`) : null, message);
     };
     const cols = [
@@ -316,14 +331,14 @@ export async function mount(ctx) {
       view.missing.length ? h('div', { class: 'warn-box' }, h('b', null, 'Missing values. '),
         `The SQL refers to ${view.missing.map((key) => '{{' + key + '}}').join(', ')} with no value, so the pipeline cannot be built until each has one.`) : null,
       rows.length ? table(cols, rows, { records: true }) : emptyState('No parameters', 'Write {{name}} in the SQL, then give it a value here or under parameters: in stream.yaml.'),
-      h('div', { class: 'row param-add' }, newName, newValue, add),
+      refuses() ? null : h('div', { class: 'row param-add' }, newName, newValue, add),
       h('div', { class: 'sub muted' }, 'Each value goes into the SQL as one literal of its type, declared in stream.yaml (string when none): WHERE region = {{region}} compares with the string \'eu\'. Inside a quoted string the value is part of the string. A secret is written {{secret:name}} and its value never shows. {{pipeline.name}} is always the pipeline\'s name. A changed value is a changed definition: tables follow their refresh policy.')),
     { hint: 'changes run one update' });
   }
 
   // ---- file sources and tables ----
   function readingCard() {
-    if (!editable('ingestion')) return null;
+    if (!allowed('ingestion')) return null;
     const choices = view.choices;
     return card('Reading files', h('div', { class: 'grid g2' },
       row('Schema evolution', 'schema_evolution', select('schema_evolution', choices.schema_evolution), 'What a new column in the files does, for read_files calls that do not say.'),
@@ -335,9 +350,9 @@ export async function mount(ctx) {
     { hint: 'defaults for read_files; SQL options win' });
   }
   function tablesCard() {
-    if (!editable('refresh_policy')) return null;
+    if (!allowed('refresh_policy')) return null;
     const lineage = draftValue('lineage_capture') ?? view.effective.lineage_capture;
-    const lineageSelect = h('select', { class: 'sel', onchange: (event) => set('lineage_capture', event.target.value === '' ? undefined : event.target.value === 'true') },
+    const lineageSelect = h('select', { class: 'sel', disabled: !editable('lineage_capture') || null, onchange: (event) => set('lineage_capture', event.target.value === '' ? undefined : event.target.value === 'true') },
       [['', 'engine default'], ['true', 'record files read'], ['false', 'do not record']].map(([value, label]) =>
         h('option', { value, selected: String(lineage ?? '') === value || null }, label)));
     return card('Tables', h('div', { class: 'grid g2' },
@@ -345,6 +360,35 @@ export async function mount(ctx) {
       row('Failed expectations', 'on_violation', select('on_violation', view.choices.on_violation), 'For expectations with no ON VIOLATION: keep and count, drop the row, or fail the update.'),
       row('File lineage', 'lineage_capture', lineageSelect, 'Record which files each epoch read, for stream lineage TABLE --version N.')),
     { hint: 'defaults for tables that set none' });
+  }
+
+  // ---- drift and promotion ----
+  function driftCard() {
+    const drift = view.drift || [];
+    if (!drift.length) return null;
+    const cols = [
+      { label: 'Setting', render: (item) => h('span', { class: 'mono' }, item.setting) },
+      { label: 'stream.yaml', render: (item) => item.file ? h('span', { class: 'mono' }, item.file) : h('span', { class: 'muted' }, 'default') },
+      { label: 'Saved', render: (item) => h('span', { class: 'mono' }, item.saved) },
+    ];
+    const code = patch && patch.yaml ? h('pre', { class: 'code patch-yaml', tabindex: '0', 'aria-label': 'stream.yaml keys to commit' }, patch.yaml) : null;
+    const copy = code ? h('button', { class: 'btn sm', type: 'button', onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(patch.yaml);
+        toast('Copied the stream.yaml keys');
+      } catch {
+        toast('Select the keys and copy them: the browser did not allow the copy', true);
+      }
+    } }, 'Copy the keys') : null;
+    const applied = !(view.ignored && refuses());
+    return card('Drift from stream.yaml', h('div', { class: 'stack drift-card' },
+      h('div', null, applied
+        ? `The saved settings change ${drift.length === 1 ? '1 setting' : drift.length + ' settings'} of ${targetText()}. stream.yaml is the source of truth: commit these keys to it, deploy, then reset the saved settings.`
+        : `A saved settings file changes ${drift.length === 1 ? '1 setting' : drift.length + ' settings'} of ${targetText()}, but it does not apply here. Commit these keys if you want them, then delete the file.`),
+      table(cols, drift, { records: true, compact: true }),
+      code ? h('div', { class: 'row patch-head' }, h('span', { class: 'sub' }, 'The keys for ' + (patch.path || []).join(' › ')), copy) : null,
+      code),
+    { hint: 'promote to the file' });
   }
 
   // ---- saving ----
@@ -368,7 +412,10 @@ export async function mount(ctx) {
     }
   }
   async function resetAll() {
-    if (!(await confirmDialog('Reset every setting?', `${name} goes back to stream.yaml. Changes that touch the definition run one update.`, 'Reset'))) return;
+    const question = view.ignored
+      ? ['Delete the saved settings file?', `${name} already runs with ${targetText()}: the file does not apply here. Commit what you want to keep first.`, 'Delete']
+      : ['Reset every setting?', `${name} goes back to ${targetText()}. Changes that touch the definition run one update.`, 'Reset'];
+    if (!(await confirmDialog(...question))) return;
     try {
       const result = await api.resetSettings(name, { version: view.version });
       toast(savedText(result, 'reset'));
@@ -386,13 +433,17 @@ export async function mount(ctx) {
       h('div', null,
         h('h2', null, 'Settings'),
         h('div', { class: 'sub' },
-          h('span', null, (view.editable || []).length > 2 ? 'Saved settings win over stream.yaml until they are reset.' : 'A Go pipeline: its code fixes everything but when and where it runs.'),
+          h('span', null, refuses() ? `Only ${targetText()} counts here: saved settings are refused.`
+            : (view.editable || []).length > 2 ? `Saved settings win over ${targetText()} until they are reset.` : 'A Go pipeline: its code fixes everything but when and where it runs.'),
           view.updated_at ? h('span', { title: fmtTime(view.updated_at, true) }, 'last saved ' + fmtAgo(view.updated_at)) : h('span', null, 'nothing saved'),
           view.settings_hash ? h('span', { class: 'mono', title: 'Content hash of the settings the next update records: ' + view.settings_hash }, 'settings ' + view.settings_hash.slice(0, 12)) : null)),
       h('div', { class: 'actions' },
         readOnly ? null : h('button', { class: 'btn', type: 'button', onclick: () => runWithDialog(name, view, () => load()) }, 'Run with…'),
-        readOnly || !(view.updated_at || view.pending) ? null : h('button', { class: 'btn danger', type: 'button', onclick: resetAll }, 'Reset all')));
+        readOnly || !(view.updated_at || view.pending || view.ignored) ? null : h('button', { class: 'btn danger', type: 'button', onclick: resetAll },
+          view.ignored ? 'Delete the saved file' : 'Reset all')));
     const banners = [];
+    if (refuses()) banners.push(h('div', { class: 'note-box info refuse-note', role: 'note' }, h('b', null, 'Settings come from stream.yaml only. '),
+      `${view.target ? 'Target ' + view.target : 'This project'} sets saved_settings: refuse, so the server does not save settings here. Change stream.yaml and restart the server. To try values once, use Run with…`));
     if (stale) banners.push(h('div', { class: 'error-box' }, h('b', null, 'The settings changed since this page read them. '),
       h('span', null, 'Someone else saved a change, so yours was not saved. Load the new settings (your changes on this page are lost), then make the change again. '),
       h('button', { class: 'btn sm', type: 'button', onclick: () => load().catch((error) => toast(error.message, true)) }, 'Load the new settings')));
@@ -402,13 +453,13 @@ export async function mount(ctx) {
       'A saved change needs a full refresh that has not completed yet. It runs at the next update, also after a restart.'));
     if (view.run_override) banners.push(h('div', { class: 'warn-box' }, h('b', null, 'A run with its own settings is installed. '),
       `Update #${view.run_override.update_id} runs with ${view.run_override.reason.replace(/^run with /, '')}. These settings come back when it ends.`));
-    const footer = readOnly ? null : h('div', { class: ['settings-footer', dirty && 'dirty'] },
+    const footer = readOnly || refuses() ? null : h('div', { class: ['settings-footer', dirty && 'dirty'] },
       h('span', { class: 'sub' }, dirty ? 'You have changes that are not saved.' : 'No changes.'),
       h('div', { class: 'row' },
         h('button', { class: 'btn', type: 'button', disabled: !dirty || null, onclick: () => { draft = tidy(base()); paint(); } }, 'Discard'),
         h('button', { class: 'btn primary', type: 'button', disabled: !dirty || stale || null, onclick: review }, 'Review and save')));
     fill(el, head, banners,
-      h('div', { class: 'stack' }, triggerCard(), computeCard(), parametersCard(), readingCard(), tablesCard(), history),
+      h('div', { class: 'stack' }, driftCard(), triggerCard(), computeCard(), parametersCard(), readingCard(), tablesCard(), history),
       footer);
   }
 

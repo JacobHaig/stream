@@ -39,3 +39,7 @@
 .settings-history .history-diff-head h3 { margin: 0; font-size: var(--text-sm); }
 .settings-page .field-error { color: var(--status-error-fg); }
 .settings-page .field-error:empty { display: none; }
+
+/* Drift from stream.yaml: the settings that differ, and the keys to commit. */
+.drift-card .patch-head { justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.drift-card .patch-yaml { white-space: pre; font-size: var(--text-xs); }

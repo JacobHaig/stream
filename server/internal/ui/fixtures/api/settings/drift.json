@@ -1,0 +1,51 @@
+{
+ "target": "prod",
+ "saved_settings": "allow",
+ "pipelines": [
+  {
+   "pipeline": "analytics",
+   "drift": true,
+   "applied": true,
+   "changed": [
+    {
+     "setting": "parameters.min_views",
+     "file": "1",
+     "saved": "5"
+    }
+   ],
+   "same": []
+  },
+  {
+   "pipeline": "customer_360",
+   "drift": true,
+   "applied": true,
+   "changed": [
+    {
+     "setting": "compute",
+     "file": "default",
+     "saved": "large"
+    }
+   ],
+   "same": []
+  },
+  {
+   "pipeline": "ingest",
+   "drift": true,
+   "applied": true,
+   "changed": [
+    {
+     "setting": "on_violation",
+     "file": "warn",
+     "saved": "drop"
+    },
+    {
+     "setting": "parameters.since_days",
+     "file": "7",
+     "saved": "30"
+    }
+   ],
+   "same": []
+  }
+ ],
+ "drifted": 3
+}

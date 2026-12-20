@@ -152,5 +152,14 @@
  "updated_at": "2026-12-07T15:41:55.000Z",
  "version": "a3917e0c52d84b6f",
  "settings_hash": "c95e2b7a1d4f6083e5a7c9b1d3f5e7092c4a6e8b0d2f4a6c8e1b3d5f7a9c0e2b",
- "refresh_pending": true
+ "refresh_pending": true,
+ "target": "prod",
+ "saved_settings": "allow",
+ "drift": [
+  {
+   "setting": "parameters.min_views",
+   "file": "1",
+   "saved": "5"
+  }
+ ]
 }

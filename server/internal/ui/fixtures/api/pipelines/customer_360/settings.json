@@ -106,5 +106,14 @@
  },
  "updated_at": "2026-12-06T09:30:00.000Z",
  "version": "91d0c4e7a25b38f6",
- "settings_hash": "0b3d5f7a9c1e2b4d6f8a0c2e4b6d8f1a3c5e7092b4d6f8a1c3e5079b2d4f6a8c"
+ "settings_hash": "0b3d5f7a9c1e2b4d6f8a0c2e4b6d8f1a3c5e7092b4d6f8a1c3e5079b2d4f6a8c",
+ "target": "prod",
+ "saved_settings": "allow",
+ "drift": [
+  {
+   "setting": "compute",
+   "file": "default",
+   "saved": "large"
+  }
+ ]
 }

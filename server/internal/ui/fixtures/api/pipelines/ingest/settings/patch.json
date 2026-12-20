@@ -1,0 +1,25 @@
+{
+ "pipeline": "ingest",
+ "target": "prod",
+ "path": [
+  "targets",
+  "prod",
+  "pipelines",
+  "ingest"
+ ],
+ "changed": [
+  {
+   "setting": "on_violation",
+   "file": "warn",
+   "saved": "drop"
+  },
+  {
+   "setting": "parameters.since_days",
+   "file": "7",
+   "saved": "30"
+  }
+ ],
+ "keys": "expectations:\n  on_violation: drop\nparameters:\n  since_days: { type: int, default: \"30\" }\n",
+ "yaml": "# The saved settings of pipeline ingest that differ from stream.yaml for target prod.\n# Merge them into stream.yaml: each key replaces the same key of the target,\n# and parameters merge name by name. Then reset the saved settings.\ntargets:\n  prod:\n    pipelines:\n      ingest:\n        expectations:\n          on_violation: drop\n        parameters:\n          since_days: { type: int, default: \"30\" }\n",
+ "applied": true
+}

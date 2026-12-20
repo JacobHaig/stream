@@ -122,5 +122,8 @@
   ]
  },
  "version": "44136fa355b3678a",
- "settings_hash": "e1a7c3f5092b4d6e8a0c2e4f6b8d1a3c5e7f9b0d2a4c6e8f1b3d5a7c9e0f2b4d"
+ "settings_hash": "e1a7c3f5092b4d6e8a0c2e4f6b8d1a3c5e7f9b0d2a4c6e8f1b3d5a7c9e0f2b4d",
+ "target": "prod",
+ "saved_settings": "allow",
+ "drift": []
 }

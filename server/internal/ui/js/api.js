@@ -429,6 +429,10 @@ export const resetSettings = (name, { version, reason } = {}) => send('DELETE', 
 // it, when and why; the field-level changes between two versions (0 is
 // stream.yaml alone); and a rollback, which saves an old version again
 // through the same checks as a save (dry run, full refresh, If-Match).
+// Drift: where the saved settings differ from stream.yaml for the server's
+// target, and the stream.yaml keys that promote them into the file.
+export const settingsPatch = (name) => get(`/api/pipelines/${enc(name)}/settings/patch`);
+export const settingsDrift = () => get('/api/settings/drift', { maxAge: 5000 });
 export const settingsHistory = (name) => get(`/api/pipelines/${enc(name)}/settings/history`);
 export const settingsDiff = (name, from, to) => get(`/api/pipelines/${enc(name)}/settings/diff?from=${enc(from)}&to=${enc(to)}`);
 export const rollbackSettings = (name, version, options = {}) => send('POST', `/api/pipelines/${enc(name)}/settings/rollback${settingsQuery({ dryRun: options.dryRun, fullRefresh: options.fullRefresh })}`,
