@@ -695,8 +695,15 @@ name, so a column named by its expression, such as `sum(amount)`, needs a
 name with `AS`; `stream validate` says so. The table page of the dashboard
 shows the copy and the table version it holds.
 
-A copy only grows its log: it writes no Delta checkpoints and keeps
-removed files. Removing the property leaves the copy as it was.
+Every 10 versions the copy writes a Delta checkpoint, so a reader opens
+it from there and not from the first entry of its log. That commit also
+deletes the data files that commits removed more than a week ago and the
+log entries more than 30 days old, so the copy's folder stays bounded.
+Delta's own names set them: `'delta.copy.checkpointInterval' = '10'`,
+`'delta.copy.deletedFileRetentionDuration' = 'interval 7 days'` and
+`'delta.copy.logRetentionDuration' = 'interval 30 days'` are the defaults,
+and a retention below one hour is refused (ADR-0050). Removing the
+property leaves the copy as it was.
 [examples/table-delta-copy](examples/table-delta-copy/README.md) has a
 pipeline with six copies, and `scripts/test-delta-readers.sh` checks them
 with DuckDB and delta-rs (ADR-0042).
