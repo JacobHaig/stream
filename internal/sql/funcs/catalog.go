@@ -16,6 +16,11 @@ var catalog = []*Func{
 		Doc: "abs(x): the absolute value of x.",
 	},
 	{
+		Name: "array", Class: Scalar, Params: []Param{p("value", AnyType)}, MinArgs: 0, Variadic: true,
+		Rule: Fixed, Returns: Array, Deterministic: true,
+		Doc: "array(value, ...): an array of values with a common type.",
+	},
+	{
 		Name: "avg", Aliases: []string{"mean"}, Class: Aggregate, Params: []Param{p("x", Numeric)}, MinArgs: 1,
 		Rule: AvgRule, Deterministic: true, Distinct: true,
 		Doc: "avg(x): the mean of the non-null values; NULL for an empty group. DOUBLE, or DECIMAL for a DECIMAL argument.",
@@ -149,6 +154,11 @@ var catalog = []*Func{
 		Doc: "ltrim(s [, chars]): s without leading spaces, or without leading characters from chars. trim(LEADING chars FROM s) is parsed as ltrim(s, chars).",
 	},
 	{
+		Name: "map", Class: Scalar, Params: []Param{p("argument", AnyType)}, MinArgs: 0, Variadic: true,
+		Rule: Fixed, Returns: Map, Deterministic: true,
+		Doc: "map(key, value, ...): a map with distinct, non-null STRING keys and values of a common type.",
+	},
+	{
 		Name: "max", Class: Aggregate, Params: []Param{p("x", AnyType)}, MinArgs: 1,
 		Rule: SameAsFirst, Deterministic: true, Distinct: true,
 		Doc: "max(x): the largest non-null value; NULL for an empty group.",
@@ -167,6 +177,11 @@ var catalog = []*Func{
 		Name: "month", Class: Scalar, Params: []Param{p("d", Temporal)}, MinArgs: 1,
 		Rule: Fixed, Returns: Int, Deterministic: true,
 		Doc: "month(d): the month, 1 to 12.",
+	},
+	{
+		Name: "named_struct", Class: Scalar, Params: []Param{p("argument", AnyType)}, MinArgs: 0, Variadic: true,
+		Rule: Fixed, Returns: Struct, Deterministic: true,
+		Doc: "named_struct(name, value, ...): a struct with constant string field names in argument order.",
 	},
 	{
 		Name: "nullif", Class: Scalar, Params: []Param{p("x", AnyType), p("y", AnyType)}, MinArgs: 2,
@@ -304,8 +319,8 @@ var unsupported = func() map[string]string {
 	add("only row_number() OVER (PARTITION BY ... ORDER BY ...) is supported, with a filter that keeps row 1",
 		"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile",
 		"lag", "lead", "first_value", "last_value", "nth_value")
-	add("arrays, maps and structs come only from from_json for now; read a part with x.field, x[0] or m['key']",
-		"array", "map", "struct", "named_struct", "array_contains",
+	add("use array, map or named_struct to build a nested value",
+		"struct", "array_contains",
 		"collect_list", "collect_set", "array_agg", "split", "sequence", "map_keys", "map_values")
 	add("only explode, explode_outer, posexplode and posexplode_outer are supported",
 		"inline", "inline_outer", "stack")

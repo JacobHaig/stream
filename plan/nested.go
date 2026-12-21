@@ -430,3 +430,110 @@ func readJSONArray(decoder *jsontext.Decoder, typ row.Type) (row.Value, error) {
 	}
 	return row.Array(elements...), nil
 }
+
+// Nested types have no NULL-only element type. Empty collections and
+// untyped NULL fields therefore use STRING unless a value supplies a type.
+func nestedPart(typ exprType) row.Type {
+	if typ.kind == row.KindNull {
+		return row.Type{Kind: row.KindString}
+	}
+	return typ.rowType()
+}
+
+// Validate the complete type before folding. A constructor can push a valid
+// element past the nesting limit, or repeat a field name.
+func constructor(call Call, typ row.Type, evaluate func(row.Row) row.Value) (bexpr, error) {
+	if _, err := row.ParseType(typ.String()); err != nil {
+		return bexpr{}, bindErr("%s: %v", call, err)
+	}
+	return bexpr{eval: evaluate}.typed(typeOf(typ)), nil
+}
+
+func bindArray(call Call, args []bexpr) (bexpr, error) {
+	return bindCollection(call, args, row.KindArray)
+}
+
+func bindMap(call Call, args []bexpr) (bexpr, error) {
+	return bindCollection(call, args, row.KindMap)
+}
+
+func bindCollection(call Call, args []bexpr, kind row.Kind) (bexpr, error) {
+	typ := row.Type{Kind: kind}
+	var keys []func(row.Row) row.Value
+	values := args
+	if kind == row.KindMap {
+		if len(args)%2 != 0 {
+			return bexpr{}, bindErr("%s: map needs key and value pairs", call)
+		}
+		typ.Key = &row.Type{Kind: row.KindString}
+		values = make([]bexpr, 0, len(args)/2)
+		for index := 0; index < len(args); index += 2 {
+			if err := need(call, args, index, "a STRING key", func(kind row.Kind) bool { return kind == row.KindString }); err != nil {
+				return bexpr{}, err
+			}
+			keys = append(keys, args[index].eval)
+			values = append(values, args[index+1])
+		}
+	}
+	common := exprType{kind: row.KindNull}
+	for _, value := range values {
+		next, ok := commonType(common, value.typ())
+		if !ok {
+			return bexpr{}, bindErr("%s: %s is %s, which does not fit %s", call, value.text, value.typ(), common)
+		}
+		common = next
+	}
+	elem := nestedPart(common)
+	typ.Elem = &elem
+	readers := make([]func(row.Row) row.Value, len(values))
+	for index, value := range values {
+		readers[index] = widenTo(value, common)
+	}
+	return constructor(call, typ, func(input row.Row) row.Value {
+		elements := make([]row.Value, len(readers))
+		for index, read := range readers {
+			elements[index] = read(input)
+		}
+		if kind == row.KindArray {
+			return row.Array(elements...)
+		}
+		names := make([]row.Value, len(keys))
+		seen := make(map[row.Value]bool, len(keys))
+		for index, read := range keys {
+			key := read(input)
+			if key.IsNull() {
+				dataflow.Raise(fmt.Errorf("%s: map key cannot be NULL", call))
+			}
+			if seen[key] {
+				dataflow.Raise(fmt.Errorf("%s: repeated map key %s", call, key))
+			}
+			seen[key] = true
+			names[index] = key
+		}
+		return row.Map(names, elements)
+	})
+}
+
+func bindNamedStruct(call Call, args []bexpr) (bexpr, error) {
+	if len(args)%2 != 0 {
+		return bexpr{}, bindErr("%s: named_struct needs name and value pairs", call)
+	}
+	typ := row.Type{Kind: row.KindStruct}
+	for index := 0; index < len(args); index += 2 {
+		name, err := needConst(call, args, index)
+		if err != nil {
+			return bexpr{}, err
+		}
+		if name.Kind() != row.KindString || name.Str() == "" {
+			return bexpr{}, bindErr("%s: a field name must be a non-empty constant string", call)
+		}
+		typ.Fields = append(typ.Fields, row.FieldType{Name: name.Str(), Type: nestedPart(args[index+1].typ())})
+	}
+	return constructor(call, typ, func(input row.Row) row.Value {
+		fields := make([]row.Field, len(typ.Fields))
+		for index, field := range typ.Fields {
+			fields[index] = row.Field{Name: field.Name, Value: args[index*2+1].eval(input)}
+		}
+		return row.Struct(fields...)
+	})
+}

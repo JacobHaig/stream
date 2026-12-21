@@ -52,3 +52,22 @@ func checkNestedError(t *testing.T, expr Expr) {
 		t.Errorf("%s did not raise an error", expr)
 	}
 }
+
+func TestNestedConstructors(t *testing.T) {
+	list := Fn("array", C("i"), null(), C("f"))
+	dict := Fn("map", C("s"), list, V("other"), null())
+	record := Fn("named_struct", V("x"), dict, V("empty"), null())
+	checkNestedValue(t, Fn("size", Fn("array")), row.Int(0))
+	checkNestedValue(t, Fn("size", Fn("map")), row.Int(0))
+	checkNestedValue(t, Fn("element_at", list, V(1)), row.Float(7))
+	checkNestedValue(t, Fn("element_at", Fn("element_at", Field{Struct: record, Name: "x"}, V("Hello")), V(-1)), row.Float(2.5))
+	checkNestedValue(t, Fn("to_json", record), row.String(`{"x":{"Hello":[7,null,2.5],"other":null},"empty":null}`))
+	checkNestedValue(t, Fn("size", Fn("coalesce", null(), list)), row.Int(3))
+	checkNestedError(t, Fn("map", null(), V(1)))
+	checkNestedError(t, Fn("map", C("s"), V(1), V("Hello"), V(2)))
+	for _, expr := range []Expr{Fn("array", V(1), V("x")), Fn("map", V(1), V(2)), Fn("map", V("x")), Fn("named_struct", C("s"), V(1)), Fn("named_struct", V("x"), V(1), V("x"), V(2)), Fn("named_struct", V("x"))} {
+		if _, err := bindExpr(expr, relOf(exprSchema, "e")); err == nil {
+			t.Errorf("accepted %s", expr)
+		}
+	}
+}
