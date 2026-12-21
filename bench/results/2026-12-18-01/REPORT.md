@@ -3,6 +3,13 @@
 December 18, 2026. First run. The results are exploratory. They are not a
 benchmark result, because each size ran once and the machine was loaded.
 
+Against AGENTS.md rule 12 (five or more alternating runs per side,
+medians with ranges, the limiting cost named), only candidate 1 is a
+measured claim: its A/B ran five alternating rounds per side. Candidates
+2, 3 and 4 ran once per size, and their before and after numbers come
+from runs made at different times under different load. Read them as
+leads to confirm with an A/B, not as speedups.
+
 ## Setup
 
 - Harness: `go run ./bench/cmd/watchers -layout shared` (see its package
