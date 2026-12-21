@@ -57,22 +57,37 @@ AS SELECT * FROM STREAM read_files('landing/', format => 'json');`
 	api := &client{t: t, base: test}
 	drop := func(round int) {
 		content := fmt.Sprintf(`{"user_id": %d, "page": "p%d"}`+"\n", round, round%2)
-		if err := os.WriteFile(filepath.Join("landing", fmt.Sprintf("part-%03d.json", round)), []byte(content), 0o644); err != nil {
+		// The service can discover a file as soon as it appears in landing.
+		name := fmt.Sprintf("part-%03d.json", round)
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Rename(name, filepath.Join("landing", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readViews := func() observe.Table {
+		t.Helper()
+		var detail observe.Table
+		api.get("/api/tables/ingest/views", &detail)
+		if detail.Error != "" {
+			t.Fatalf("GET /api/tables/ingest/views: %s", detail.Error)
+		}
+		return detail
 	}
 	var detail observe.Table
 	for round := 1; round <= 5; round++ {
 		drop(round)
 		waitFor(t, fmt.Sprintf("round %d", round), func() bool {
-			detail = observe.Table{}
-			api.get("/api/tables/ingest/views", &detail)
+			detail = readViews()
 			return detail.Stats.Rows != nil && *detail.Stats.Rows == int64(round)
 		})
 	}
 	waitFor(t, "the old history to go", func() bool {
-		detail = observe.Table{}
-		api.get("/api/tables/ingest/views", &detail)
+		detail = readViews()
+		if len(detail.Versions) == 0 {
+			t.Fatalf("GET /api/tables/ingest/views: no versions after five writes, stats %+v, maintenance %+v", detail.Stats, detail.Maintenance)
+		}
 		oldest := detail.Versions[len(detail.Versions)-1].Version
 		return oldest > 1 && lastOf(detail.Maintenance, table.TierLightCompaction) != nil
 	})

@@ -431,24 +431,52 @@ func Log(ctx context.Context, location string) ([]Commit, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := s.latest(ctx)
-	if err != nil {
-		return nil, err
-	}
 	first, err := s.logStart(ctx)
 	if err != nil {
 		return nil, err
 	}
-	first = max(first, 1)
-	out := make([]Commit, 0, max(v-first+1, 0))
-	for u := first; u <= v; u++ {
-		c, err := s.mustReadCommit(ctx, u)
+	// Read the upper bound last. CleanLog may already have advanced
+	// the start beyond what was the latest version before the listing.
+readLog:
+	for {
+		latest, err := s.latest(ctx)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, c)
+		if latest < first {
+			return nil, s.errorf("log ends at version %d before its start at %d", latest, first)
+		}
+		first = max(first, 1)
+		out := make([]Commit, 0, latest-first+1)
+		for version := first; version <= latest; version++ {
+			commit, err := s.mustReadCommit(ctx, version)
+			if errors.Is(err, storage.ErrNotExist) {
+				// Retry only if clean-up overtook us. A hole inside
+				// the surviving log is still an error.
+				start, listErr := s.logStart(ctx)
+				if listErr != nil {
+					return nil, listErr
+				}
+				if start > version {
+					first = start
+					continue readLog
+				}
+			}
+			if err != nil {
+				return nil, err
+			}
+			// Between deletes the prefix before the first surviving
+			// checkpoint lacks the files needed to rebuild the table.
+			if len(out) == 0 && version > 1 && !commit.Checkpoint {
+				continue
+			}
+			out = append(out, commit)
+		}
+		if latest > 0 && len(out) == 0 {
+			return nil, s.errorf("log starts at version %d with no surviving checkpoint", first)
+		}
+		return out, nil
 	}
-	return out, nil
 }
 
 // LatestVersion returns the latest version of the table at location, or 0

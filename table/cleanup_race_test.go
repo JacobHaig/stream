@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"strings"
 	"sync"
@@ -14,6 +15,82 @@ import (
 	"github.com/uhstray-io/stream/table"
 	"github.com/uhstray-io/stream/zset"
 )
+
+type cleanOnRead struct {
+	storage.Bucket
+	key   string
+	clean func()
+}
+
+func (bucket *cleanOnRead) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	if key == bucket.key {
+		bucket.clean()
+	}
+	return bucket.Bucket.Open(ctx, key)
+}
+
+// CleanLog can remove a listed version before the dashboard opens it.
+func TestLogDuringCleanUp(t *testing.T) {
+	eachLocation(t, func(t *testing.T, loc string) {
+		commitEach(t, loc, manyRows(0, 2), manyRows(2, 2))
+		if _, err := table.Checkpoint(t.Context(), loc); err != nil {
+			t.Fatal(err)
+		}
+		settle()
+		bucket, err := storage.Open(t.Context(), loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader := &cleanOnRead{Bucket: bucket, key: logKeys(t, loc)[0], clean: func() {
+			if _, err := table.CleanLog(t.Context(), loc, table.Retention(0), table.AllowShortRetention()); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		ctx := storage.WithOpener(t.Context(), func(context.Context, string) (storage.Bucket, error) {
+			return reader, nil
+		})
+		commits, err := table.Log(ctx, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(commits) != 1 || commits[0].Version != 3 || !commits[0].Checkpoint || *commits[0].Rows != 4 {
+			t.Fatalf("want the surviving checkpoint with four rows, got %+v", commits)
+		}
+	})
+}
+
+func TestLogBetweenDeletes(t *testing.T) {
+	eachLocation(t, func(t *testing.T, loc string) {
+		commitEach(t, loc, manyRows(0, 2), manyRows(2, 2), manyRows(4, 2))
+		if _, err := table.Checkpoint(t.Context(), loc); err != nil {
+			t.Fatal(err)
+		}
+		bucket, err := storage.Open(t.Context(), loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := logKeys(t, loc)
+		// A gap is corruption, even with a later checkpoint.
+		if err := bucket.Delete(t.Context(), keys[1]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := table.Log(t.Context(), loc); !errors.Is(err, storage.ErrNotExist) {
+			t.Fatalf("want a missing version error, got %v", err)
+		}
+		// With versions 1 and 2 gone the log looks as it does halfway
+		// through clean-up. Version 3 on its own lacks the earlier files.
+		if err := bucket.Delete(t.Context(), keys[0]); err != nil {
+			t.Fatal(err)
+		}
+		commits, err := table.Log(t.Context(), loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(commits) != 1 || commits[0].Version != 4 || !commits[0].Checkpoint {
+			t.Fatalf("want just the complete checkpoint, got %+v", commits)
+		}
+	})
+}
 
 // pausingBucket runs a hook once, just before the first delete of a key
 // under prefix, and then deletes as asked. It puts a tag write at the
