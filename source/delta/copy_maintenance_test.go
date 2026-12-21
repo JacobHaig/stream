@@ -33,26 +33,53 @@ import (
 // cannot read a copy whose first entries are gone; these tests read the
 // copy the way DuckDB and delta-rs do, from the newest checkpoint, with
 // parquet-go reading the checkpoint and the data files. With
-// STREAM_DELTA_CRASH_IMAGES set they also write each copy they check, for
+// STREAM_DELTA_CRASH_IMAGES or STREAM_DELTA_NESTED_IMAGES set they
+// also write the corresponding flat or nested copies for
 // the outside readers of scripts/test-delta-readers.sh.
 
-// maintenanceSchema is the table of these tests: ten rows, one updated
-// per epoch, so that each epoch removes a file and adds one.
-var maintenanceSchema = row.MustSchema(row.Column{Name: "id", Kind: row.KindInt}, row.Column{Name: "name", Kind: row.KindString})
-
-func maintenanceRow(key int64, epoch uint64) row.Row {
-	return row.Make(row.Int(key), row.String(fmt.Sprintf("name-%d", epoch)))
+// Run the same maintenance crash matrix with flat and nested data files.
+type maintenanceFixture struct {
+	schema *row.Schema
+	line   func(int64, string) row.Row
+	read   func(*testing.T, []byte) []row.Row
+	images string
 }
 
-// maintenanceChanges is the change of one epoch: the row epoch%10 gets a
-// new name.
-func maintenanceChanges(epoch uint64) zset.Batch[row.Row] {
+var maintenanceSchema = row.MustSchema(row.Column{Name: "id", Kind: row.KindInt}, row.Column{Name: "name", Kind: row.KindString})
+
+var flatFixture = maintenanceFixture{
+	schema: maintenanceSchema,
+	line:   func(key int64, name string) row.Row { return row.Make(row.Int(key), row.String(name)) },
+	read:   readFlatLines,
+	images: "STREAM_DELTA_CRASH_IMAGES",
+}
+
+func readFlatLines(t *testing.T, data []byte) []row.Row {
+	t.Helper()
+	type dataRow struct {
+		Key  *int64  `parquet:"id,optional"`
+		Name *string `parquet:"name,optional"`
+	}
+	lines, err := parquetgo.Read[dataRow](bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := make([]row.Row, len(lines))
+	for index, line := range lines {
+		rows[index] = row.Make(row.Int(*line.Key), row.String(*line.Name))
+	}
+	return rows
+}
+
+// Each epoch updates one of ten rows.
+func (fixture maintenanceFixture) changes(epoch uint64) zset.Batch[row.Row] {
 	key := int64(epoch % 10)
+	line := func(version uint64) row.Row { return fixture.line(key, fmt.Sprintf("name-%d", version)) }
 	var changes zset.Batch[row.Row]
 	if epoch > 10 {
-		changes = append(changes, zset.Change[row.Row]{Row: maintenanceRow(key, epoch-10), Weight: -1})
+		changes = append(changes, zset.Change[row.Row]{Row: line(epoch - 10), Weight: -1})
 	}
-	return append(changes, zset.Change[row.Row]{Row: maintenanceRow(key, epoch), Weight: 1})
+	return append(changes, zset.Change[row.Row]{Row: line(epoch), Weight: 1})
 }
 
 // movingClock is the copy's clock, moved by the test.
@@ -132,7 +159,7 @@ func readObjectBytes(t *testing.T, bucket storage.Bucket, key string) []byte {
 // both give the same table. With no checkpoint it starts at version 0.
 // It fails on a gap in the log after the checkpoint, a live file that is
 // missing, and a checkpoint without protocol or metaData.
-func openDelta(t *testing.T, location string) deltaView {
+func (fixture maintenanceFixture) openDelta(t *testing.T, location string) deltaView {
 	t.Helper()
 	bucket, err := storage.Open(t.Context(), location)
 	if err != nil {
@@ -253,16 +280,8 @@ func openDelta(t *testing.T, location string) deltaView {
 		view := deltaView{version: latest, files: slices.Sorted(maps.Keys(live)), rows: map[row.Row]int64{}, epoch: txn}
 		for _, path := range view.files {
 			data := readObjectBytes(t, bucket, path)
-			type dataRow struct {
-				Key  *int64  `parquet:"id,optional"`
-				Name *string `parquet:"name,optional"`
-			}
-			lines, err := parquetgo.Read[dataRow](bytes.NewReader(data), int64(len(data)))
-			if err != nil {
-				t.Fatalf("data file %s: %v", path, err)
-			}
-			for _, line := range lines {
-				view.rows[row.Make(row.Int(*line.Key), row.String(*line.Name))]++
+			for _, line := range fixture.read(t, data) {
+				view.rows[line]++
 			}
 		}
 		views = append(views, view)
@@ -304,11 +323,11 @@ func copyKeys(t *testing.T, location string) []string {
 
 // commitCopy runs the copy's commit of an epoch as the engine does: in a
 // sync group, whose writes are ordered, then flushed.
-func commitCopy(t *testing.T, config deltacopy.Config, sink *deltacopy.Sink, epoch uint64) error {
+func (fixture maintenanceFixture) commitCopy(t *testing.T, sink *deltacopy.Sink, epoch uint64) error {
 	t.Helper()
 	group := storage.NewSyncGroup()
 	ctx := group.Ordered(t.Context())
-	if err := sink.Commit(ctx, epoch, dataflow.RowBatch{Schema: maintenanceSchema, Rows: maintenanceChanges(epoch)}); err != nil {
+	if err := sink.Commit(ctx, epoch, dataflow.RowBatch{Schema: fixture.schema, Rows: fixture.changes(epoch)}); err != nil {
 		return err
 	}
 	return group.Flush(t.Context())
@@ -323,6 +342,11 @@ func commitCopy(t *testing.T, config deltacopy.Config, sink *deltacopy.Sink, epo
 // with exactly the objects of a copy that never crashed: the restart
 // leaves nothing behind that the maintenance does not delete.
 func TestTheDeltaCopyMaintenanceSurvivesACrashAtEveryStep(t *testing.T) {
+	t.Run("flat", flatFixture.crashMaintenance)
+	t.Run("nested", nestedFixture.crashMaintenance)
+}
+
+func (fixture maintenanceFixture) crashMaintenance(t *testing.T) {
 	writerID := table.WriterID{Pipeline: "shop", Table: "orders"}
 	location := filepath.Join(t.TempDir(), "table")
 	writer, err := table.OpenWriter(t.Context(), location, writerID)
@@ -331,7 +355,7 @@ func TestTheDeltaCopyMaintenanceSurvivesACrashAtEveryStep(t *testing.T) {
 	}
 	const tested, last = 10, 13
 	for epoch := uint64(1); epoch <= last; epoch++ {
-		if _, _, err := writer.CommitRows(t.Context(), epoch, maintenanceSchema, maintenanceChanges(epoch)); err != nil {
+		if _, _, err := writer.CommitRows(t.Context(), epoch, fixture.schema, fixture.changes(epoch)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -346,12 +370,12 @@ func TestTheDeltaCopyMaintenanceSurvivesACrashAtEveryStep(t *testing.T) {
 			// past its retention.
 			clock.advance(2 * time.Hour)
 		}
-		if err := commitCopy(t, config, sink, epoch); err != nil {
+		if err := fixture.commitCopy(t, sink, epoch); err != nil {
 			t.Fatal(err)
 		}
 	}
 	mark := store.Mark()
-	if err := commitCopy(t, config, sink, tested); err != nil {
+	if err := fixture.commitCopy(t, sink, tested); err != nil {
 		t.Fatal(err)
 	}
 	end := store.Len()
@@ -363,14 +387,14 @@ func TestTheDeltaCopyMaintenanceSurvivesACrashAtEveryStep(t *testing.T) {
 		}
 	}
 	for epoch := uint64(tested + 1); epoch <= last; epoch++ {
-		if err := commitCopy(t, config, sink, epoch); err != nil {
+		if err := fixture.commitCopy(t, sink, epoch); err != nil {
 			t.Fatal(err)
 		}
 	}
 	clean := copyKeys(t, config.Location)
 	before, after := tableAt(t, location, writerID, tested-1), tableAt(t, location, writerID, tested)
 	want := zset.ToMap(after)
-	images := os.Getenv("STREAM_DELTA_CRASH_IMAGES")
+	images := os.Getenv(fixture.images)
 
 	variants := []struct {
 		model crashfs.Model
@@ -385,30 +409,30 @@ func TestTheDeltaCopyMaintenanceSurvivesACrashAtEveryStep(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				crashed := store.Image(at, variant.model, variant.tear)
 				copied := crashed.URL("copy")
-				view := openDelta(t, copied)
+				view := fixture.openDelta(t, copied)
 				if got := view.rows; !maps.Equal(got, zset.ToMap(before)) && !maps.Equal(got, want) {
 					t.Fatalf("the copy after the crash holds %v", got)
 				}
 				if images != "" {
-					saveImage(t, filepath.Join(images, name+"_crashed"), copied, maintenanceSchema, before, after)
+					saveImage(t, filepath.Join(images, name+"_crashed"), copied, fixture.schema, before, after)
 				}
 				restarted := config
 				restarted.Location = copied
 				for range 2 { // the run after the restart, and one after that
-					if err := commitCopy(t, restarted, deltacopy.New(restarted), tested); err != nil {
+					if err := fixture.commitCopy(t, deltacopy.New(restarted), tested); err != nil {
 						t.Fatalf("the run after the restart: %v", err)
 					}
 				}
-				view = openDelta(t, copied)
+				view = fixture.openDelta(t, copied)
 				if !maps.Equal(view.rows, want) || view.version != 9 || view.epoch != tested {
 					t.Fatalf("the copy after the recovery: version %d, epoch %d, rows %v", view.version, view.epoch, view.rows)
 				}
 				if images != "" {
-					saveImage(t, filepath.Join(images, name+"_recovered"), copied, maintenanceSchema, after)
+					saveImage(t, filepath.Join(images, name+"_recovered"), copied, fixture.schema, after)
 				}
 				sink := deltacopy.New(restarted)
 				for epoch := uint64(tested + 1); epoch <= last; epoch++ {
-					if err := commitCopy(t, restarted, sink, epoch); err != nil {
+					if err := fixture.commitCopy(t, sink, epoch); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -416,7 +440,7 @@ func TestTheDeltaCopyMaintenanceSurvivesACrashAtEveryStep(t *testing.T) {
 					t.Fatalf("three commits after the recovery the copy holds\n%s\nand a copy that never crashed\n%s",
 						strings.Join(got, "\n"), strings.Join(clean, "\n"))
 				}
-				if view := openDelta(t, copied); !maps.Equal(view.rows, zset.ToMap(tableAt(t, location, writerID, last))) {
+				if view := fixture.openDelta(t, copied); !maps.Equal(view.rows, zset.ToMap(tableAt(t, location, writerID, last))) {
 					t.Fatalf("the copy at epoch %d holds %v", last, view.rows)
 				}
 			})
@@ -430,6 +454,7 @@ func TestTheDeltaCopyMaintenanceSurvivesACrashAtEveryStep(t *testing.T) {
 // more than those of the first. The clock moves 20 minutes a commit,
 // against a file retention of an hour and a log retention of two.
 func TestTheDeltaCopyStaysBoundedOverManyCommits(t *testing.T) {
+	fixture := flatFixture
 	writerID := table.WriterID{Pipeline: "shop", Table: "orders"}
 	location := filepath.Join(t.TempDir(), "table")
 	writer, err := table.OpenWriter(t.Context(), location, writerID)
@@ -441,12 +466,12 @@ func TestTheDeltaCopyStaysBoundedOverManyCommits(t *testing.T) {
 		Maintenance: deltacopy.Maintenance{FileRetention: time.Hour, LogRetention: 2 * time.Hour}}
 	sink := deltacopy.New(config)
 	const commits, refreshAt = 160, 70
-	images := os.Getenv("STREAM_DELTA_CRASH_IMAGES")
+	images := os.Getenv(fixture.images)
 	type footprint struct{ objects, bytes int64 }
 	var sizes []footprint
 	for epoch := uint64(1); epoch <= commits; epoch++ {
 		clock.advance(20 * time.Minute)
-		if _, _, err := writer.CommitRows(t.Context(), epoch, maintenanceSchema, maintenanceChanges(epoch)); err != nil {
+		if _, _, err := writer.CommitRows(t.Context(), epoch, fixture.schema, fixture.changes(epoch)); err != nil {
 			t.Fatal(err)
 		}
 		if epoch == refreshAt {
@@ -454,7 +479,7 @@ func TestTheDeltaCopyStaysBoundedOverManyCommits(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := commitCopy(t, config, sink, epoch); err != nil {
+		if err := fixture.commitCopy(t, sink, epoch); err != nil {
 			t.Fatal(err)
 		}
 		bucket, err := storage.Open(t.Context(), config.Location)
@@ -471,12 +496,12 @@ func TestTheDeltaCopyStaysBoundedOverManyCommits(t *testing.T) {
 		}
 		sizes = append(sizes, size)
 		if epoch%10 == 5 || epoch == commits {
-			view := openDelta(t, config.Location)
+			view := fixture.openDelta(t, config.Location)
 			if want := zset.ToMap(tableAt(t, location, writerID, epoch)); !maps.Equal(view.rows, want) {
 				t.Fatalf("after epoch %d the copy holds %v, want %v", epoch, view.rows, want)
 			}
 			if images != "" && (epoch == 55 || epoch == 105 || epoch == commits) {
-				saveImage(t, filepath.Join(images, fmt.Sprintf("long_run_epoch_%d", epoch)), config.Location, maintenanceSchema,
+				saveImage(t, filepath.Join(images, fmt.Sprintf("long_run_epoch_%d", epoch)), config.Location, fixture.schema,
 					tableAt(t, location, writerID, epoch))
 			}
 		}

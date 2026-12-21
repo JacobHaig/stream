@@ -93,22 +93,13 @@ func TestDeltaCopySinkAndColumnNames(t *testing.T) {
 		t.Fatalf("an unnamed sum: %s", message)
 	}
 
-	// A nested column has no Delta type in the copy yet: refused when the
-	// plan is compiled, never written as text. Its JSON text is fine.
+	// The copy accepts the struct returned by from_json.
 	docs := &memSource{name: "docs", schema: schema("k int, raw string"), retracting: true}
 	nested := mv("parsed", Project{Input: Scan{Source: docs}, Items: []Item{{Expr: C("k")}, {Expr: Fn("from_json", C("raw"), V(docSchema)), Name: "body"}}})
 	nested.Properties = copied
 	pipeline = pipe(nested)
 	pipeline.Storage = "/lake"
-	_, err = Compile(context.Background(), pipeline)
-	if message := fmt.Sprint(err); !strings.Contains(message, `delta.copy: column "body" is a STRUCT, and a Delta copy cannot hold arrays, structs or maps yet: write it as JSON text with to_json(body)`) {
-		t.Fatalf("a struct column: %s", message)
-	}
-	text := mv("parsed", Project{Input: Scan{Source: docs}, Items: []Item{{Expr: C("k")}, {Expr: Fn("to_json", Fn("from_json", C("raw"), V(docSchema))), Name: "body"}}})
-	text.Properties = copied
-	pipeline = pipe(text)
-	pipeline.Storage = "/lake"
 	if _, err := Compile(context.Background(), pipeline); err != nil {
-		t.Fatalf("the struct as JSON text: %v", err)
+		t.Fatalf("a struct column: %v", err)
 	}
 }

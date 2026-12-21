@@ -165,8 +165,8 @@ func TestNoColumns(t *testing.T) {
 // written, never written as text.
 func TestAnUnknownKindIsRefused(t *testing.T) {
 	var buf bytes.Buffer
-	cols := append(sampleColumns(), Column{Name: "tags", Kind: row.KindArray})
-	if _, err := Write(&buf, cols, sampleRows(2), None); err == nil || !strings.Contains(err.Error(), `column "tags": cannot write kind array`) {
+	cols := append(sampleColumns(), Column{Name: "unknown", Kind: row.Kind(99)})
+	if _, err := Write(&buf, cols, sampleRows(2), None); err == nil || !strings.Contains(err.Error(), `column "unknown": cannot write kind kind(99)`) {
 		t.Fatalf("got %v", err)
 	}
 	if buf.Len() != 0 {
@@ -328,6 +328,21 @@ func TestDecimalBytesMatchSpark(t *testing.T) {
 	for precision, want := range map[int]int{1: 1, 2: 1, 3: 2, 9: 4, 10: 5, 18: 8, 19: 9, 28: 12, 38: 16} {
 		if got := decimalBytes(precision); got != want {
 			t.Errorf("precision %d: %d bytes, want %d", precision, got, want)
+		}
+	}
+}
+
+func TestNestedRowsCheckTheDeclaredType(t *testing.T) {
+	cols := []Column{{Name: "entries", Kind: row.KindArray, Nested: "array<struct<id:int>>"}}
+	for _, value := range []row.Value{
+		row.String("wrong container"),
+		row.Array(row.Int(2)),
+		row.Array(row.Struct(row.Field{Name: "other", Value: row.Int(2)})),
+		row.Array(row.Struct(row.Field{Name: "id", Value: row.String("2")})),
+	} {
+		var buf bytes.Buffer
+		if _, err := Write(&buf, cols, []row.Row{row.Make(value)}, None); err == nil || buf.Len() != 0 {
+			t.Errorf("wrote %d bytes for %s, error %v", buf.Len(), value, err)
 		}
 	}
 }

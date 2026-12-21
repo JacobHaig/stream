@@ -16,8 +16,9 @@ import (
 
 // entry is one record as a row, with the payload bytes it counts for.
 type entry struct {
-	value row.Row
-	size  int64
+	value  row.Row
+	size   int64
+	offset int64
 }
 
 func (item entry) change() zset.Change[row.Row] {
@@ -26,7 +27,7 @@ func (item entry) change() zset.Change[row.Row] {
 
 // readAhead holds the records Latest read to measure an epoch, so the Read
 // of that epoch does not fetch them again. Each partition has one run of
-// records from a first offset on, with no gap. The records belong to the
+// records over a possibly sparse offset range. The records belong to the
 // topic with the identity they were read under.
 type readAhead struct {
 	identity string
@@ -34,12 +35,12 @@ type readAhead struct {
 }
 
 type readRun struct {
-	first   int64
-	entries []entry
+	first, until int64
+	entries      []entry
 }
 
 // keep stores the run of a partition, in place of the one before.
-func (src *source) keep(identity string, partition int32, first int64, entries []entry) {
+func (src *source) keep(identity string, partition int32, first, until int64, entries []entry) {
 	src.lock.Lock()
 	defer src.lock.Unlock()
 	if src.ahead.identity != identity {
@@ -48,31 +49,26 @@ func (src *source) keep(identity string, partition int32, first int64, entries [
 	if src.ahead.runs == nil {
 		src.ahead.runs = map[int32]readRun{}
 	}
-	if len(entries) == 0 {
+	if first == until {
 		delete(src.ahead.runs, partition)
 		return
 	}
-	src.ahead.runs[partition] = readRun{first, entries}
+	src.ahead.runs[partition] = readRun{first, until, entries}
 }
 
-// held returns the records read ahead for a partition from next on, below
-// until. The slice is never changed after keep, so it is safe to use
-// without the lock.
-func (src *source) held(identity string, partition int32, next, until int64) []entry {
+// held returns a complete range, including one with no visible records.
+func (src *source) held(identity string, partition int32, next, until int64) ([]entry, bool) {
 	src.lock.Lock()
 	defer src.lock.Unlock()
 	run, found := src.ahead.runs[partition]
-	if src.ahead.identity != identity || !found || next < run.first || next >= run.first+int64(len(run.entries)) {
-		return nil
-	}
-	return run.entries[next-run.first : min(until, run.first+int64(len(run.entries)))-run.first]
+	return run.entries, found && src.ahead.identity == identity && next == run.first && until == run.until
 }
 
-// shares splits limit records between the partitions with records
+// shares splits limit offsets between the partitions with offsets
 // available: the partition with the fewest takes all it has or an equal
 // share of what is left, then the next, so nothing is left over that
 // another partition could use. With limit at least the partition count,
-// each partition with records gets one or more.
+// each partition with available offsets gets one or more.
 func shares(available []int64, limit int64) []int64 {
 	var order []int
 	for index, count := range available {
@@ -100,7 +96,7 @@ func startOf(start checkpoint, index int, part position) int64 {
 // measure cuts each partition's planned records where their bytes reach
 // its share of MaxBytes, and keeps the records it read for Read. A
 // partition takes an equal share of the bytes the partitions before it
-// left, and always at least one record, so every epoch moves on.
+// left, and keeps at least one record if any are visible.
 func (src *source) measure(ctx context.Context, client *kgo.Client, info metadata, start checkpoint, end *checkpoint) error {
 	busy := 0
 	for index, part := range end.Partitions {
@@ -113,7 +109,7 @@ func (src *source) measure(ctx context.Context, client *kgo.Client, info metadat
 		part := &end.Partitions[index]
 		first := startOf(start, index, *part)
 		if part.Next == first {
-			src.keep(info.identity(), int32(index), first, nil)
+			src.keep(info.identity(), int32(index), first, first, nil)
 			continue
 		}
 		share := left / int64(busy)
@@ -122,6 +118,7 @@ func (src *source) measure(ctx context.Context, client *kgo.Client, info metadat
 		var kept []entry
 		err := src.partition(ctx, client, info, int32(index), first, part.Next, -1, func(item entry) bool {
 			if len(kept) > 0 && used+item.size > share {
+				part.Next = item.offset
 				return false
 			}
 			used += item.size
@@ -131,9 +128,9 @@ func (src *source) measure(ctx context.Context, client *kgo.Client, info metadat
 		if err != nil {
 			return err
 		}
-		part.Next = first + int64(len(kept))
+		end.Rows += int64(len(kept))
 		left -= used
-		src.keep(info.identity(), int32(index), first, kept)
+		src.keep(info.identity(), int32(index), first, part.Next, kept)
 	}
 	return nil
 }
@@ -153,9 +150,11 @@ func (src *source) scan(ctx context.Context, span checkpoint, visit func(entry) 
 	if info.identity() != span.Identity || len(info.leaders) < len(span.Partitions) {
 		return lostRange
 	}
+	var seen int64
 	for index, part := range span.Partitions {
 		var visitErr error
 		err := src.partition(ctx, client, info, int32(index), part.First, part.Next, -1, func(item entry) bool {
+			seen++
 			visitErr = visit(item)
 			return visitErr == nil
 		})
@@ -165,6 +164,9 @@ func (src *source) scan(ctx context.Context, span checkpoint, visit func(entry) 
 		if visitErr != nil {
 			return visitErr
 		}
+	}
+	if seen != span.Rows {
+		return lostRange
 	}
 	return nil
 }
@@ -179,36 +181,44 @@ func (src *source) partition(ctx context.Context, client *kgo.Client, info metad
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if held := src.held(identity, index, next, until); len(held) > 0 {
+		if held, found := src.held(identity, index, next, until); found {
 			for _, item := range held {
 				if !visit(item) {
 					return nil
 				}
 			}
-			next += int64(len(held))
-			continue
+			return nil
 		}
-		records, err := info.fetch(ctx, client, index, next, until, budget)
+		batches, err := info.fetch(ctx, client, index, next, until, budget)
 		if err != nil {
 			return err
 		}
-		for record, decodeErr := range records {
+		for batch, decodeErr := range batches {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if decodeErr != nil {
 				return decodeErr
 			}
-			item, err := src.entry(index, next, record)
-			if err != nil {
-				return err
+			for _, record := range batch.records {
+				if record.Offset >= until {
+					return nil
+				}
+				if record.Offset < next {
+					return fmt.Errorf("kafka: offset went backwards in partition %d", index)
+				}
+				item, err := src.entry(index, record)
+				if err != nil {
+					return err
+				}
+				if !visit(item) {
+					return nil
+				}
+				next = record.Offset + 1
 			}
-			if !visit(item) {
+			next = batch.next
+			if next >= until {
 				return nil
-			}
-			next++
-			if next == until {
-				break
 			}
 		}
 	}
@@ -216,10 +226,8 @@ func (src *source) partition(ctx context.Context, client *kgo.Client, info metad
 }
 
 // entry checks one record and makes its row.
-func (src *source) entry(index int32, next int64, record *kgo.Record) (entry, error) {
-	if record.Offset != next || record.Attrs.IsTransactional() || record.Attrs.IsControl() {
-		return entry{}, fmt.Errorf("kafka: expected contiguous non-transactional data at partition %d offset %d", index, next)
-	}
+func (src *source) entry(index int32, record *kgo.Record) (entry, error) {
+	offset := record.Offset
 	size := int64(len(record.Key) + len(record.Value))
 	valid := utf8.Valid(record.Key) && utf8.Valid(record.Value)
 	if src.settings.Headers {
@@ -229,13 +237,13 @@ func (src *source) entry(index int32, next int64, record *kgo.Record) (entry, er
 		}
 	}
 	if size > recordBytes || !valid {
-		return entry{}, fmt.Errorf("kafka: partition %d offset %d requires UTF-8 keys, values and headers totaling at most %d bytes", index, next, recordBytes)
+		return entry{}, fmt.Errorf("kafka: partition %d offset %d requires UTF-8 keys, values and headers totaling at most %d bytes", index, offset, recordBytes)
 	}
-	values := []row.Value{row.String(src.topic), row.Int(int64(index)), row.Int(next), textValue(record.Key), textValue(record.Value), row.Timestamp(record.Timestamp)}
+	values := []row.Value{row.String(src.topic), row.Int(int64(index)), row.Int(offset), textValue(record.Key), textValue(record.Value), row.Timestamp(record.Timestamp)}
 	if src.settings.Headers {
 		values = append(values, row.String(headersText(record.Headers)))
 	}
-	return entry{row.Make(values...), size}, nil
+	return entry{row.Make(values...), size, offset}, nil
 }
 
 func textValue(value []byte) row.Value {

@@ -39,6 +39,10 @@ func TestTheDeltaCopySurvivesACrashAtEveryWrite(t *testing.T) {
 		}
 		return row.Make(row.Int(key), row.String(name), amount, row.Timestamp(time.Date(2026, 12, 20, 9, int(key), 0, 1000, time.UTC)))
 	}
+	crashCopy(t, schema, line, "STREAM_DELTA_CRASH_IMAGES", copyContents)
+}
+
+func crashCopy(t *testing.T, schema *row.Schema, line func(int64, string) row.Row, imageVariable string, read func(*testing.T, string) map[row.Row]int64) {
 	writerID := table.WriterID{Pipeline: "shop", Table: "orders"}
 	location := filepath.Join(t.TempDir(), "table")
 	writer, err := table.OpenWriter(t.Context(), location, writerID)
@@ -77,7 +81,7 @@ func TestTheDeltaCopySurvivesACrashAtEveryWrite(t *testing.T) {
 	// With STREAM_DELTA_CRASH_IMAGES set, each copy is also written to
 	// disk with the rows it must hold, for the outside readers of
 	// scripts/test-delta-readers.sh.
-	images := os.Getenv("STREAM_DELTA_CRASH_IMAGES")
+	images := os.Getenv(imageVariable)
 
 	mark := store.Mark()
 	if err := deltacopy.New(config).Commit(t.Context(), 2, dataflow.RowBatch{Schema: schema, Rows: second}); err != nil {
@@ -101,11 +105,14 @@ func TestTheDeltaCopySurvivesACrashAtEveryWrite(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				crashed := store.Image(at, variant.model, variant.tear)
+				if got := read(t, crashed.URL("copy")); !maps.Equal(got, want) && !maps.Equal(got, zset.ToMap(older.Rows)) {
+					t.Fatalf("the copy after the crash holds %v", got)
+				}
 				if images != "" {
 					saveImage(t, filepath.Join(images, name+"_crashed"), crashed.URL("copy"), schema, older.Rows, snapshot.Rows)
 				}
 				image := recoverCopy(t, crashed, config, schema, second)
-				if got := copyContents(t, image); !maps.Equal(got, want) {
+				if got := read(t, image); !maps.Equal(got, want) {
 					t.Fatalf("the copy after the restart:\n got %v\nwant %v", got, want)
 				}
 				if images != "" {
