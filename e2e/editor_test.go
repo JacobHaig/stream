@@ -18,6 +18,7 @@ import (
 	"github.com/uhstray-io/stream/inspect"
 	"github.com/uhstray-io/stream/internal/editor"
 	"github.com/uhstray-io/stream/observe"
+	"github.com/uhstray-io/stream/schedule"
 )
 
 const editorSQL = "CREATE MATERIALIZED VIEW orders AS SELECT * FROM read_files('landing', format => 'json') WHERE amount > 0;\n"
@@ -66,17 +67,29 @@ func submitEditor(t *testing.T, server *serveProc, action string, body any, stat
 	t.Helper()
 	data, err := json.Marshal(body)
 	must(t, err)
-	response, err := httpClient.Post(server.base+"/api/editor/"+action, "application/json", bytes.NewReader(data))
-	must(t, err)
-	defer response.Body.Close()
-	data, err = io.ReadAll(response.Body)
-	must(t, err)
-	if response.StatusCode != status {
-		t.Fatalf("%s: got %d, want %d: %s", action, response.StatusCode, status, data)
-	}
-	if result != nil {
-		must(t, json.Unmarshal(data, result))
-	}
+	server.waitFor(t, 15*time.Second, "editor "+action, func() (bool, string) {
+		response, err := httpClient.Post(server.base+"/api/editor/"+action, "application/json", bytes.NewReader(data))
+		must(t, err)
+		defer response.Body.Close()
+		reply, err := io.ReadAll(response.Body)
+		must(t, err)
+		// The recorder can show completion while the scheduler is still
+		// refreshing sources. Only this rejection is safe to retry.
+		if action == "deploy" && response.StatusCode == http.StatusConflict {
+			var refused editorResult
+			must(t, json.Unmarshal(reply, &refused))
+			if refused.Error == schedule.ErrBusy.Error() {
+				return false, fmt.Sprintf("%s %s", response.Status, reply)
+			}
+		}
+		if response.StatusCode != status {
+			t.Fatalf("%s: got %d, want %d: %s", action, response.StatusCode, status, reply)
+		}
+		if result != nil {
+			must(t, json.Unmarshal(reply, result))
+		}
+		return true, ""
+	})
 }
 
 func committedUpdate(t *testing.T, server *serveProc, updateID int64) observe.Update {
