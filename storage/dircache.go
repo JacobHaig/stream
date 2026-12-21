@@ -43,8 +43,9 @@ var dirCache struct {
 // rest, sorted by sortKey, when the cache holds dir and dir has not changed
 // since. A file system updates a directory's modification time when an
 // entry is added or removed, which is the rule Local.Revision relies on
-// too, and the cache only keeps entries read when that time was at least
-// revisionGuard old, so no later change can carry the same time.
+// too, and the cache only keeps entries whose read began at least
+// revisionGuard after that time, so no later change can carry the same
+// time.
 func cachedEntries(dir, rest string) ([]walkEntry, bool) {
 	dirCache.lock.Lock()
 	cached, found := dirCache.dirs[dir]
@@ -87,17 +88,25 @@ func matchingEntries(sorted []walkEntry, rest string) []walkEntry {
 	return matched
 }
 
-// rememberEntries keeps the sorted entries of dir if it is large, holds no
-// symbolic link (whose target can change without the directory changing),
-// changed long enough ago for its time to be trusted, and is not on a
-// network drive, whose times come through a cache that may not show
-// another machine's change.
-func rememberEntries(dir string, entries []walkEntry, hasLinks bool) {
+// rememberEntries keeps the sorted entries of dir, read starting at
+// readStart, if dir is large, holds no symbolic link (whose target can
+// change without the directory changing), last changed at least
+// revisionGuard before the read began, and is not on a network drive,
+// whose times come through a cache that may not show another machine's
+// change.
+//
+// The time is checked against the start of the read, not against now: a
+// change made after the read began stamps the directory at or after that
+// start, less one tick of the file system's clock. A process that stalls
+// between the read and this stat for longer than revisionGuard would
+// otherwise take that change's time as settled and keep entries that do
+// not hold it.
+func rememberEntries(dir string, entries []walkEntry, hasLinks bool, readStart time.Time) {
 	if len(entries) < largeDir || hasLinks {
 		return
 	}
 	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() || info.ModTime().After(time.Now().Add(-revisionGuard)) {
+	if err != nil || !info.IsDir() || !info.ModTime().Before(readStart.Add(-revisionGuard)) {
 		return
 	}
 	if _, kind, _ := drive.KindAt(dir); kind == drive.Network {
@@ -117,6 +126,10 @@ func rememberEntries(dir string, entries []walkEntry, hasLinks bool) {
 	dirCache.dirs[dir] = cachedDir{mod: info.ModTime().UnixNano(), entries: entries}
 }
 
+// readDir reads a directory's entries; a test replaces it to change the
+// directory between the read and what follows.
+var readDir = os.ReadDir
+
 // readEntries reads the entries of dir that can hold keys starting with
 // rest, sorted by sortKey. It reads a large directory once and then from
 // the cache until the directory changes.
@@ -124,7 +137,8 @@ func readEntries(dir, rest string) ([]walkEntry, error) {
 	if entries, found := cachedEntries(dir, rest); found {
 		return entries, nil
 	}
-	des, err := retryTransient(func() ([]fs.DirEntry, error) { return os.ReadDir(dir) })
+	readStart := time.Now()
+	des, err := retryTransient(func() ([]fs.DirEntry, error) { return readDir(dir) })
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +163,6 @@ func readEntries(dir, rest string) ([]walkEntry, error) {
 		all = append(all, entry)
 	}
 	slices.SortFunc(all, func(left, right walkEntry) int { return strings.Compare(left.sortKey, right.sortKey) })
-	rememberEntries(dir, all, hasLinks)
+	rememberEntries(dir, all, hasLinks, readStart)
 	return matchingEntries(all, rest), nil
 }

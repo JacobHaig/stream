@@ -158,3 +158,37 @@ func TestMatchingEntriesAgreesWithTheFilter(t *testing.T) {
 		}
 	}
 }
+
+// A folder added just after the directory was read, by a process that then
+// stalls past revisionGuard before it looks at the directory's time, is
+// not hidden by the cache. The time the stalled process reads is the
+// added folder's, now old enough to trust, but the entries it holds were
+// read before that folder came.
+func TestFolderAddedDuringTheReadIsNotHidden(t *testing.T) {
+	forgetCachedDirs(t)
+	was := revisionGuard
+	revisionGuard = 20 * time.Millisecond
+	t.Cleanup(func() { revisionGuard = was })
+	bucket := manyFolders(t)
+	stalled := false
+	read := readDir
+	readDir = func(dir string) ([]os.DirEntry, error) {
+		entries, err := read(dir)
+		if dir == bucket.Root() && !stalled {
+			stalled = true
+			if err := os.Mkdir(filepath.Join(dir, "late"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(5 * revisionGuard)
+		}
+		return entries, err
+	}
+	t.Cleanup(func() { readDir = read })
+	listedKeys(t, bucket, "p000001/")
+	if err := os.WriteFile(filepath.Join(bucket.Root(), "late", "0001.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := listedKeys(t, bucket, "late/"); !slices.Equal(got, []string{"late/0001.json"}) {
+		t.Errorf("a folder added during the read is hidden: List(late/) = %v", got)
+	}
+}
