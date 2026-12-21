@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -81,5 +82,52 @@ func TestWindowKeepsTheWatermark(t *testing.T) {
 	}
 	if monotonic(Fn("window_start", Fn("lower", C("ts")), V("10 minutes"))) {
 		t.Error("window_start(lower(ts)) is monotonic")
+	}
+}
+
+// At each exact slide boundary two windows are open. The oldest is still
+// accepting events and the one ending here must already be gone.
+func TestSlidingWindowWatermark(t *testing.T) {
+	const minute = 60_000_000
+	source := &memSource{name: "events", schema: schema("ts timestamp")}
+	events := &Table{Name: "accepted", Kind: StreamingTable, Query: Scan{Source: source}, Watermark: &Watermark{Column: "ts"}}
+	input, start, end := SlidingWindow(Scan{Table: "accepted"}, Pos{}, C("ts"), V("10 minutes"), V("5 minutes"), V("1 minute"))
+	counts := mv("counts", Aggregate{Input: input, Keys: []Item{{Expr: start, Name: "start"}, {Expr: end, Name: "end"}}, Aggs: []Agg{{Func: AggCount, Name: "n"}}})
+	program := compileT(t, pipe(events, counts))
+	run := newRunner(t, program)
+	var saver snapshotter
+	stamp := func(minutes int64) row.Value { return row.TimestampMicros(minutes * minute) }
+	want := bag{}
+	for epoch := range 60 {
+		now := int64(epoch)*5 - 49
+		rows := []row.Row{R(stamp(now))}
+		if epoch > 0 {
+			rows = append(rows, R(stamp(now-6)))
+		}
+		run.mustStep(map[string]Batch{"events": ins(source.schema, rows...)})
+		if epoch > 0 {
+			delete(want, R(stamp(now-5), stamp(now+5), 1))
+		}
+		want[R(stamp(now-5), stamp(now+5), min(2, epoch+1))] = 1
+		want[R(stamp(now), stamp(now+10), 1)] = 1
+		if got := run.rows("counts"); !slices.Equal(got, bagText(want)) {
+			t.Fatalf("epoch %d got %v want %v", epoch, got, bagText(want))
+		}
+		if got := stateOf(run.g, "group"); got != 2 {
+			t.Fatalf("epoch %d holds %d groups, want 2", epoch, got)
+		}
+		saver.save(t, run.g)
+		if epoch%15 == 7 {
+			run.g = program.NewGraph()
+			saver.restore(t, run.g)
+		}
+	}
+}
+
+func TestSlidingWindowFanout(t *testing.T) {
+	source := &memSource{name: "events", schema: schema("ts timestamp")}
+	input, _, _ := SlidingWindow(Scan{Source: source}, Pos{}, C("ts"), V("1 day"), V("1 microsecond"))
+	if _, err := Compile(t.Context(), pipe(mv("many", input))); err == nil || !strings.Contains(err.Error(), "increase the slide") {
+		t.Fatalf("unexpected error %v", err)
 	}
 }

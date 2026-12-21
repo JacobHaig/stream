@@ -14,7 +14,7 @@ import (
 func TestUnsupportedSQL(t *testing.T) {
 	tests := []struct{ src, msg, hint string }{
 		// Clauses.
-		{"SELECT a FROM t QUALIFY rank() OVER (ORDER BY a) = 1", "window function rank() OVER (...) is not supported", "only row_number() OVER (PARTITION BY ... ORDER BY ...) is supported, with a filter such as rn <= 3"},
+		{"SELECT a FROM t QUALIFY lag(a, 2) OVER (ORDER BY a) = 1", "window function lag() OVER (...) is not supported", "use row_number(), rank() or dense_rank() with ORDER BY and a filter such as rn <= 3"},
 		{"SELECT a FROM t GROUP BY a QUALIFY a = 1", "QUALIFY needs a window function, such as QUALIFY row_number() OVER (PARTITION BY k ORDER BY t DESC) = 1", "filter groups with HAVING"},
 		{"SELECT a, row_number() OVER (PARTITION BY a ORDER BY b) AS rn FROM t", "row_number() needs a positive constant upper bound on each partition, such as WHERE rn <= 3", "number the rows in a subquery and filter them in the query around it, or write QUALIFY row_number() OVER (...) <= 3"},
 		{"SELECT a FROM t WINDOW w AS (ORDER BY a)", "WINDOW clauses are not supported", "write the window in the OVER clause: row_number() OVER (PARTITION BY k ORDER BY t DESC)"},
@@ -32,7 +32,7 @@ func TestUnsupportedSQL(t *testing.T) {
 		// Functions.
 		{"SELECT window(ts, '5 minutes'), count(*) FROM t GROUP BY 1", "function window is not supported", "group by a time window: GROUP BY window(ts, '10 minutes'), and select window.start and window.end"},
 		{"SELECT window, count(*) FROM t GROUP BY window(ts, '5 minutes')", "a window is two columns", "select window.start and window.end"},
-		{"SELECT count(*) FROM t GROUP BY window(ts, '10 minutes', '5 minutes')", "sliding windows are not supported: the slide of a window must be its length", "use window(ts, length) for windows that follow each other"},
+		{"SELECT count(*) FROM t GROUP BY window(ts, '10 minutes', '15 minutes')", "window() needs a positive slide no longer than the window", "use window(ts, '10 minutes', '5 minutes')"},
 		{"SELECT inline(xs) FROM t", "function inline is not supported", "only explode, explode_outer, posexplode and posexplode_outer are supported"},
 		{"SELECT explode(xs) + 1 FROM t", "explode is a generator: it makes rows, so it can only be a whole item of a select list", "write SELECT ..., explode(...) AS name FROM ..., and use name in an outer query"},
 		{"SELECT a FROM t WHERE explode(xs) = 1", "explode is a generator: it makes rows, so it can only be a whole item of a select list", "write SELECT ..., explode(...) AS name FROM ..., and use name in an outer query"},

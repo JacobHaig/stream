@@ -9,7 +9,7 @@ import (
 // to the next, and what that state grows with.
 type State struct {
 	// Operator is "join", "lookup join", "distinct", "aggregate", "row
-	// number" or "auto cdc".
+	// number", "rank", "dense rank" or "auto cdc".
 	Operator string `json:"operator"`
 	// Detail names the operator's inputs or keys, such as
 	// "orders INNER JOIN customers" or "GROUP BY region".
@@ -156,8 +156,8 @@ func walkState(node Node, out *[]State) {
 		*out = append(*out, aggregateState(node))
 		walkState(node.Input, out)
 	case RowNumber:
-		*out = append(*out, State{Operator: "row number", Detail: node.text() + " = 1 over " + inputName(node.Input),
-			Keeps: "every row of each partition, or only its first row when the input only inserts", GrowsWithInput: true})
+		*out = append(*out, State{Operator: node.label(), Detail: node.text() + node.predicate() + " over " + inputName(node.Input),
+			Keeps: "every row of each partition, or only the qualifying rows when the input only inserts", GrowsWithInput: true})
 		walkState(node.Input, out)
 	case Join:
 		detail := inputName(node.Left) + " " + node.Kind.String() + " JOIN " + inputName(node.Right)

@@ -11,11 +11,13 @@ import (
 
 // TopNNode uses DISTINCT's keyed bags, expiry and full and delta snapshots.
 // The bag is sorted at every epoch boundary, including after restore. There
-// is no representative or saved ranking. Each copy occupies its own rank.
+// is no representative or saved ranking.
 type TopNNode struct {
 	*DistinctNode[row.Row, row.Row]
 	limit int
 	width int
+	peers func(row.Row, row.Row) bool
+	dense bool
 }
 
 // NewTopN appends a one-based number after width columns. order must break
@@ -30,16 +32,90 @@ func NewTopN(input NodeID, key func(row.Row) row.Row, order func(row.Row, row.Ro
 // A better row retracts earlier ranks even when the input only inserts.
 func (node *TopNNode) split([]splitInput) (splitMode, bool) { return splitWaits, false }
 
-// prefix expands only the first limit copies, including duplicates.
-func (node *TopNNode) prefix(rows []zset.Change[row.Row]) []row.Row {
-	var out []row.Row
+// WithTies gives peers the same rank. Dense ranks count distinct order
+// keys. Ordinary ranks count all preceding copies, including duplicates.
+func (node *TopNNode) WithTies(peers func(row.Row, row.Row) bool, dense bool) *TopNNode {
+	node.peers, node.dense = peers, dense
+	return node
+}
+
+type rankedRow struct {
+	value        row.Row
+	rank, weight int64
+}
+
+// prefix expands copies only for row_number. For rank and dense_rank
+// each distinct row remains a single weighted entry, even at the cutoff.
+func (node *TopNNode) prefix(rows []zset.Change[row.Row]) []rankedRow {
+	var out []rankedRow
+	var rank, preceding int64
 	for _, change := range rows {
-		for range min(change.Weight, int64(node.limit-len(out))) {
-			out = append(out, change.Row)
+		if change.Weight <= 0 {
+			continue
 		}
-		if len(out) == node.limit {
-			break
+		if node.peers == nil {
+			for range min(change.Weight, int64(node.limit-len(out))) {
+				out = append(out, rankedRow{change.Row, int64(len(out) + 1), 1})
+			}
+			if len(out) == node.limit {
+				break
+			}
+			continue
 		}
+		if len(out) == 0 || !node.peers(out[len(out)-1].value, change.Row) {
+			if node.dense {
+				rank++
+			} else {
+				rank = preceding + 1
+			}
+			if rank > int64(node.limit) {
+				break
+			}
+		}
+		out = append(out, rankedRow{change.Row, rank, change.Weight})
+		preceding += change.Weight
+	}
+	return out
+}
+
+// changes matches row_number entries by position and peers by row.
+// A tied row can gain or lose copies while keeping its rank.
+func (node *TopNNode) changes(out zset.Batch[row.Row], old, next []rankedRow) zset.Batch[row.Row] {
+	emit := func(entry rankedRow, weight int64) {
+		if weight != 0 {
+			value := row.Concat(entry.value, node.width, row.Make(row.Int(entry.rank)))
+			out = append(out, zset.Change[row.Row]{Row: value, Weight: weight})
+		}
+	}
+	for len(old) > 0 && len(next) > 0 {
+		before, after := old[0], next[0]
+		order := 0
+		if node.peers != nil {
+			order = node.order(before.value, after.value)
+		}
+		switch {
+		case order < 0:
+			emit(before, -before.weight)
+		case order > 0:
+			emit(after, after.weight)
+		case before.value == after.value && before.rank == after.rank:
+			emit(after, after.weight-before.weight)
+		default:
+			emit(before, -before.weight)
+			emit(after, after.weight)
+		}
+		if order <= 0 {
+			old = old[1:]
+		}
+		if order >= 0 {
+			next = next[1:]
+		}
+	}
+	for _, entry := range old {
+		emit(entry, -entry.weight)
+	}
+	for _, entry := range next {
+		emit(entry, entry.weight)
 	}
 	return out
 }
@@ -84,7 +160,7 @@ func (node *TopNNode) Step(_ context.Context, inputs []any) (any, error) {
 	if node.dirty == nil {
 		node.dirty = map[row.Row]struct{}{}
 	}
-	previous := map[row.Row][]row.Row{}
+	previous := map[row.Row][]rankedRow{}
 	var keys []row.Row
 	for _, change := range batch {
 		if change.Weight == 0 {
@@ -104,7 +180,7 @@ func (node *TopNNode) Step(_ context.Context, inputs []any) (any, error) {
 			keys = append(keys, key)
 			node.dirty[key] = struct{}{}
 		}
-		if node.onlyInserts {
+		if node.onlyInserts && node.peers == nil {
 			node.insert(&group.rows, change)
 		} else {
 			group.rows.add(change.Row, change.Weight)
@@ -114,22 +190,18 @@ func (node *TopNNode) Step(_ context.Context, inputs []any) (any, error) {
 	for _, key := range keys {
 		group := node.state[key]
 		old := previous[key]
-		if !node.onlyInserts {
+		if !node.onlyInserts || node.peers != nil {
 			slices.SortFunc(group.rows.rows, func(left, right zset.Change[row.Row]) int { return node.order(left.Row, right.Row) })
 			group.rows.pos = nil // sorting invalidates the lookup index
 		}
 		next := node.prefix(group.rows.rows)
-		for index := range max(len(old), len(next)) {
-			if index < len(old) && index < len(next) && old[index] == next[index] {
-				continue
+		out = node.changes(out, old, next)
+		if node.onlyInserts && node.peers != nil && len(next) < len(group.rows.rows) {
+			// A discarded order group can never move up on an insert-only input.
+			for _, change := range group.rows.rows[len(next):] {
+				group.rows.total -= change.Weight
 			}
-			rank := row.Make(row.Int(int64(index + 1)))
-			if index < len(old) {
-				out = append(out, zset.Change[row.Row]{Row: row.Concat(old[index], node.width, rank), Weight: -1})
-			}
-			if index < len(next) {
-				out = append(out, zset.Change[row.Row]{Row: row.Concat(next[index], node.width, rank), Weight: 1})
-			}
+			group.rows.rows = slices.Clone(group.rows.rows[:len(next)])
 		}
 		if len(next) == 0 {
 			delete(node.state, key)

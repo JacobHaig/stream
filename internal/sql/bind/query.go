@@ -231,9 +231,7 @@ func (b *binder) aggregate(s *ast.Select, n plan.Node, scopes *scope) plan.Node 
 	}
 	for _, k := range keyExprs {
 		if call, isWindow := isTimeWindow(k); isWindow {
-			if moment := b.addTimeWindow(call, plain, sc); moment != nil {
-				n = plan.Filter{Input: n, Cond: plan.IsNotNull(moment)}
-			}
+			n = b.addTimeWindow(n, call, plain, sc)
 			continue
 		}
 		ke, alias := b.groupKey(k, s.Items)
