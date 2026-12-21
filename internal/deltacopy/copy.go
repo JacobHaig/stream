@@ -57,6 +57,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/parquet"
@@ -116,6 +117,11 @@ type Config struct {
 	// FileRows is the average rows per data file before the copy doubles
 	// its buckets; 0 means DefaultFileRows.
 	FileRows int
+	// Maintenance sets the checkpoints and the clean-up (maintenance.go).
+	Maintenance Maintenance
+	// Clock is the time the copy writes in its commits and measures the
+	// retention against; nil means time.Now. Tests move it.
+	Clock func() time.Time
 }
 
 // Beside returns the default location of the copy of the table at
@@ -141,6 +147,10 @@ type Sink struct {
 	// on (a Reset through another Sink of the same table); a commit that
 	// finds its entry taken reads the log again.
 	known *copyState
+	// checkpointed is the version of the copy's newest checkpoint as
+	// _last_checkpoint names it, -1 for none; read once, then kept.
+	checkpointed    int64
+	checkpointKnown bool
 }
 
 // New returns the sink that writes the copy config describes.
@@ -148,6 +158,7 @@ func New(config Config) *Sink {
 	if config.FileRows <= 0 {
 		config.FileRows = DefaultFileRows
 	}
+	config.Maintenance = config.Maintenance.withDefaults()
 	return &Sink{config: config}
 }
 
@@ -304,14 +315,17 @@ func (sink *Sink) copyEpoch(ctx context.Context, epoch uint64, changed bool, sch
 			return err
 		}
 		if current.found && current.epoch >= epoch {
-			return nil // a replay of an epoch the copy holds
+			return sink.maintainIfDue(ctx, bucket) // a replay of an epoch the copy holds
 		}
 		if current.found && !changed && current.weights == sink.config.Weights && sink.sameSchema(current, schema) {
-			return nil // the epoch did not change the table
+			return sink.maintainIfDue(ctx, bucket) // the epoch did not change the table
 		}
 		next, done, err := sink.write(ctx, bucket, epoch, current)
-		if err != nil || done {
+		if err != nil {
 			return err
+		}
+		if done {
+			return sink.maintainIfDue(ctx, bucket)
 		}
 		sink.known = nil
 		if attempt >= maxAttempts {
