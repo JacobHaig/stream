@@ -1,0 +1,78 @@
+{
+ "writer": "deltalake 1.7.0",
+ "readers": "deltalake 1.7.0, duckdb 2.0.1",
+ "rows": [
+  {
+   "id": 2,
+   "name": "name-2",
+   "amount": 0.5,
+   "region": null
+  },
+  {
+   "id": 3,
+   "name": "renamed",
+   "amount": 0.75,
+   "region": "north"
+  },
+  {
+   "id": 4,
+   "name": null,
+   "amount": 1.0,
+   "region": "south"
+  },
+  {
+   "id": 6,
+   "name": "name-6",
+   "amount": 1.5,
+   "region": "north"
+  },
+  {
+   "id": 7,
+   "name": "name-7",
+   "amount": 1.75,
+   "region": "south"
+  },
+  {
+   "id": 8,
+   "name": null,
+   "amount": 2.0,
+   "region": null
+  },
+  {
+   "id": 9,
+   "name": "name-9",
+   "amount": 2.25,
+   "region": "north"
+  },
+  {
+   "id": 11,
+   "name": "name-11",
+   "amount": 2.75,
+   "region": null
+  },
+  {
+   "id": 12,
+   "name": null,
+   "amount": 3.0,
+   "region": "north"
+  },
+  {
+   "id": 13,
+   "name": "name-13",
+   "amount": 3.25,
+   "region": "south"
+  },
+  {
+   "id": 14,
+   "name": "name-14",
+   "amount": 3.5,
+   "region": null
+  },
+  {
+   "id": 15,
+   "name": "name-15",
+   "amount": 3.75,
+   "region": "north"
+  }
+ ]
+}

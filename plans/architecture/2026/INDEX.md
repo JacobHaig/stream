@@ -57,7 +57,8 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0049 | 2026-12-21 | Identify a macOS checkpoint holder by its boot session UUID | Runtime model | Proposed | Low | [2026-12.md](2026-12.md) |
 | ADR-0050 | 2026-12-21 | Checkpoint the Delta copy every N versions from a JSON replay beside its log, and clean it up inside the commit | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0051 | 2026-12-21 | Bound the events of an AUTO CDC table with merge rules by a watermark on its sequence | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0052 | 2026-12-21 | Read Delta checkpoints in source/delta with parquet-go, classic ones only, and refuse V2 checkpoints by name | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0046, ADR-0048 to ADR-0051
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0046, ADR-0048 to ADR-0052

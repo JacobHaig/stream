@@ -130,10 +130,13 @@ update a supported pipeline already loaded by the service.
 | Delta Lake | `read_delta('lake/orders')` | Select the folder containing `_delta_log`. A Stream catalog table uses its own storage format. |
 
 Delta reads start with a snapshot and track added and removed files.
-Use a materialized view for this input. Keep all JSON commits from version
-zero and any files needed by pending updates. This reader cannot start
-from a Delta checkpoint, and it refuses nested types, deletion vectors and
-column mapping. A Delta `decimal(p,s)` column reads as an exact
+Use a materialized view for this input. The reader starts from the newest
+classic Delta checkpoint (one file or multi-part) and replays the JSON
+commits after it, so a table whose old log entries have expired reads
+fine; a pipeline must still run more often than the table's log
+retention (30 days by default), or it needs a full refresh. Keep any files
+needed by pending updates. The reader refuses V2 checkpoints, nested types,
+deletion vectors and column mapping. A Delta `decimal(p,s)` column reads as an exact
 `DECIMAL(p, s)`. A large overwrite with retractions
 must fit in memory. See [the reader limitations](source/delta/delta.go).
 

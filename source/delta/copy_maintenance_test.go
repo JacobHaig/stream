@@ -21,7 +21,9 @@ import (
 	"github.com/uhstray-io/stream/internal/crashfs"
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/deltacopy"
+	"github.com/uhstray-io/stream/plan"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/source/delta"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/table"
 	"github.com/uhstray-io/stream/zset"
@@ -29,10 +31,10 @@ import (
 
 // The maintenance of the Delta copy: checkpoints, the expiry of the log
 // and the clean-up of data files (internal/deltacopy, maintenance.go).
-// This package's own Delta reader replays the log from version 0, so it
-// cannot read a copy whose first entries are gone; these tests read the
-// copy the way DuckDB and delta-rs do, from the newest checkpoint, with
-// parquet-go reading the checkpoint and the data files. With
+// These tests read the copy the way DuckDB and delta-rs do, from the
+// newest checkpoint and from the one _last_checkpoint names, with
+// parquet-go reading the checkpoint and the data files, and check that
+// this package's own Delta reader reads the same rows. With
 // STREAM_DELTA_CRASH_IMAGES set they also write each copy they check, for
 // the outside readers of scripts/test-delta-readers.sh.
 
@@ -272,6 +274,9 @@ func openDelta(t *testing.T, location string) deltaView {
 			t.Fatalf("from _last_checkpoint the copy has files\n%v\nand from the newest checkpoint\n%v", view.files, views[0].files)
 		}
 	}
+	if got := copyContents(t, location); !maps.Equal(got, views[0].rows) {
+		t.Fatalf("this package's Delta reader reads the copy as\n%v\nand a reader from the checkpoint as\n%v", got, views[0].rows)
+	}
 	return views[0]
 }
 
@@ -444,6 +449,10 @@ func TestTheDeltaCopyStaysBoundedOverManyCommits(t *testing.T) {
 	images := os.Getenv("STREAM_DELTA_CRASH_IMAGES")
 	type footprint struct{ objects, bytes int64 }
 	var sizes []footprint
+	// A pipeline that follows the copy with this package's Delta reader:
+	// it reads what each few commits changed, and starts again now and
+	// then, from its offset, as a pipeline does after a restart.
+	follower := newCopyFollower(t, config.Location)
 	for epoch := uint64(1); epoch <= commits; epoch++ {
 		clock.advance(20 * time.Minute)
 		if _, _, err := writer.CommitRows(t.Context(), epoch, maintenanceSchema, maintenanceChanges(epoch)); err != nil {
@@ -470,6 +479,14 @@ func TestTheDeltaCopyStaysBoundedOverManyCommits(t *testing.T) {
 			size.bytes += info.Size
 		}
 		sizes = append(sizes, size)
+		if epoch%3 == 0 {
+			if epoch%9 == 0 {
+				follower.restart()
+			}
+			if got, want := follower.follow(), zset.ToMap(tableAt(t, location, writerID, epoch)); !maps.Equal(got, want) {
+				t.Fatalf("after epoch %d a pipeline that follows the copy holds %v, want %v", epoch, got, want)
+			}
+		}
 		if epoch%10 == 5 || epoch == commits {
 			view := openDelta(t, config.Location)
 			if want := zset.ToMap(tableAt(t, location, writerID, epoch)); !maps.Equal(view.rows, want) {
@@ -500,4 +517,48 @@ func TestTheDeltaCopyStaysBoundedOverManyCommits(t *testing.T) {
 	if _, err := bucket.Stat(t.Context(), "_delta_log/00000000000000000000.json"); !errors.Is(err, storage.ErrNotExist) {
 		t.Fatalf("version 0 is still in the log: %v", err)
 	}
+}
+
+// copyFollower reads a copy as a pipeline does: from its last offset to
+// the newest, adding up the changes.
+type copyFollower struct {
+	test     *testing.T
+	location string
+	source   plan.Source
+	offset   []byte
+	rows     map[row.Row]int64
+}
+
+func newCopyFollower(t *testing.T, location string) *copyFollower {
+	follower := &copyFollower{test: t, location: location, rows: map[row.Row]int64{}}
+	follower.restart()
+	return follower
+}
+
+// restart forgets everything but the offset.
+func (follower *copyFollower) restart() {
+	src, err := delta.New("copy", follower.location, nil)
+	if err != nil {
+		follower.test.Fatal(err)
+	}
+	follower.source = src
+}
+
+func (follower *copyFollower) follow() map[row.Row]int64 {
+	test := follower.test
+	test.Helper()
+	latest, err := follower.source.Latest(test.Context(), follower.offset)
+	if err != nil {
+		test.Fatal(err)
+	}
+	batch, err := follower.source.Read(test.Context(), follower.offset, latest)
+	if err != nil {
+		test.Fatal(err)
+	}
+	for _, change := range batch.Rows {
+		follower.rows[change.Row] += change.Weight
+	}
+	maps.DeleteFunc(follower.rows, func(_ row.Row, weight int64) bool { return weight == 0 })
+	follower.offset = latest
+	return follower.rows
 }

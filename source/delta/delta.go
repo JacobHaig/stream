@@ -23,13 +23,30 @@
 // log and the data files do not change once written, so a range of versions
 // always reads the same.
 //
+// # Checkpoints
+//
+// A version is read from the newest classic checkpoint at or before it
+// (<v>.checkpoint.parquet, or every part of a multi-part one), found from
+// the version _last_checkpoint names and by a listing when that hint is
+// missing, stale or past the version, and then the JSON log entries after
+// it. With no checkpoint the log is read from version 0. Delta deletes log
+// entries (after 30 days by default) once a checkpoint covers them, so an
+// offset older than the oldest checkpoint left cannot be read again: the
+// error asks for a full refresh.
+//
+// A checkpoint does not say which versions before it changed the rows, so
+// Latest replays the log from the offset when it can, to report no change
+// when there is none. A column added before the checkpoint takes the place
+// the checkpoint's schema gives it; only columns added after it are moved to
+// the end.
+//
 // # What it refuses
 //
-// The source reads the JSON log from version 0 and no checkpoints. Delta
-// deletes log entries (after 30 days by default) once a checkpoint covers
-// them, and such a table is refused. It also refuses, with an error that
-// names the cause:
+// It refuses, with an error that names the cause:
 //
+//   - V2 checkpoints (<v>.checkpoint.<uuid>.json or .parquet, and a
+//     classic one that names sidecar files) when the table cannot be read
+//     without one;
 //   - reader features it does not know, among them deletionVectors,
 //     timestampNtz, typeWidening and variantType, and column mapping when it
 //     is switched on;
@@ -237,14 +254,30 @@ func (src *source) Latest(ctx context.Context, from []byte) ([]byte, error) {
 	if version < start.Version {
 		return nil, src.recreated(start)
 	}
-	if _, err := src.resolve(ctx, start, started); err != nil {
+	before, err := src.resolve(ctx, start, started)
+	if err != nil {
 		return nil, err
 	}
 	snap, err := src.log.at(ctx, version)
 	if err != nil {
 		return nil, src.errorf("%w", err)
 	}
-	if snap.changed <= start.Version {
+	changed := snap.changed
+	if changed == snap.floor && start.Version < snap.floor {
+		// The snapshot starts at a checkpoint past the offset, which does
+		// not say whether the versions between changed the rows.
+		switch {
+		case before != nil:
+			exact, err := src.log.advance(ctx, before, version, nil)
+			if err != nil {
+				return nil, src.errorf("%w", err)
+			}
+			changed = exact.changed
+		case len(snap.files) == 0:
+			changed = -1 // from the beginning, an empty table has nothing to read
+		}
+	}
+	if changed <= start.Version {
 		return from, nil
 	}
 	return snap.offset(), nil
@@ -459,8 +492,8 @@ func (src *source) readFile(ctx context.Context, snap *snapshot, file fileChange
 
 // SampleRead implements plan.SampleSource: the first rows of the newest
 // version, its files in order of their path. maxBytes bounds what is read of
-// the data files. The log has to be read whole to know which files those
-// are, so only ctx bounds that.
+// the data files. The log has to be read from the newest checkpoint to
+// know which files those are, so only ctx bounds that.
 func (src *source) SampleRead(ctx context.Context, maxRows int, maxBytes int64) (plan.SampleResult, error) {
 	var result plan.SampleResult
 	if maxRows <= 0 {

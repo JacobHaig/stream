@@ -33,6 +33,11 @@ type snapshot struct {
 	// changed is the last version, up to this one, that changed the rows.
 	// A commit that only rewrites files, such as OPTIMIZE, does not.
 	changed int64
+	// floor is the version of the checkpoint the snapshot was built from,
+	// -1 when it was replayed from version 0. A checkpoint does not say
+	// which versions before it changed the rows, so changed is exact only
+	// above floor; at floor it means "at floor or before".
+	floor   int64
 	tableID string
 	schema  *row.Schema
 	// partitions are the columns whose values are in the log and not in the
@@ -153,17 +158,35 @@ func (log *tableLog) newest(ctx context.Context) (int64, error) {
 			return 0, err
 		}
 	}
-	for info, err := range storage.ListFrom(ctx, bucket, logPrefix, after) {
+	hinted := false
+	if after == "" {
+		// The log before the newest checkpoint is not needed to find the
+		// newest commit, and a table that is never cleaned up has a long one.
+		hint, found, err := readHint(ctx, bucket)
 		if err != nil {
 			return 0, err
 		}
-		version, isCommit, err := parseCommitKey(info.Key)
-		if err != nil {
-			return 0, err
+		if found {
+			after, hinted = hintKey(hint), true
 		}
-		if isCommit {
-			newest = max(newest, version)
+	}
+	for {
+		for info, err := range storage.ListFrom(ctx, bucket, logPrefix, after) {
+			if err != nil {
+				return 0, err
+			}
+			version, isCommit, err := parseCommitKey(info.Key)
+			if err != nil {
+				return 0, err
+			}
+			if isCommit {
+				newest = max(newest, version)
+			}
 		}
+		if newest >= 0 || !hinted {
+			break
+		}
+		after, hinted = "", false // a stale hint: it names a version past every commit
 	}
 	if newest < 0 {
 		log.forget() // the folder may appear later
@@ -172,13 +195,62 @@ func (log *tableLog) newest(ctx context.Context) (int64, error) {
 	return newest, nil
 }
 
-// at returns the table at version.
+// at returns the table at version. It starts from the newest snapshot it
+// remembers at or before version, else from the newest checkpoint at or
+// before it, else from version 0.
 func (log *tableLog) at(ctx context.Context, version int64) (*snapshot, error) {
 	base := log.base(version)
 	if base != nil && base.version == version {
 		return base, nil
 	}
-	return log.advance(ctx, base, version, nil)
+	if base != nil {
+		snap, err := log.advance(ctx, base, version, nil)
+		if !errors.Is(err, errExpired) {
+			return snap, err
+		}
+		// The log entries after the remembered snapshot have expired since.
+	}
+	return log.fromCheckpoint(ctx, version)
+}
+
+// fromCheckpoint builds the table at version from the newest checkpoint at
+// or before it, and the log entries after the checkpoint.
+func (log *tableLog) fromCheckpoint(ctx context.Context, version int64) (*snapshot, error) {
+	bucket, err := log.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// A clean-up may delete the checkpoint between the listing and the
+	// read, once a newer one covers it; then the listing is done again.
+	for attempt := 0; ; attempt++ {
+		search, err := latestCheckpoint(ctx, bucket, version)
+		if err != nil {
+			return nil, err
+		}
+		var base *snapshot
+		if search.found {
+			base, err = loadCheckpoint(ctx, bucket, search.best)
+			if errors.Is(err, storage.ErrNotExist) && attempt == 0 {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		snap, err := log.advance(ctx, base, version, nil)
+		if errors.Is(err, errExpired) && attempt == 0 {
+			continue
+		}
+		covered := int64(-1)
+		if search.found {
+			covered = search.best.version
+		}
+		if errors.Is(err, errExpired) && search.newestV2 > covered {
+			return nil, fmt.Errorf("%w; the log has a V2 checkpoint of version %d, and V2 checkpoints are not supported",
+				err, search.newestV2)
+		}
+		return snap, err
+	}
 }
 
 // advance replays the log from base (nil = before version 0) to version,
@@ -189,7 +261,7 @@ func (log *tableLog) advance(ctx context.Context, base *snapshot, version int64,
 	if err != nil {
 		return nil, err
 	}
-	next := &snapshot{version: -1, changed: -1, files: map[string]dataFile{}}
+	next := &snapshot{version: -1, changed: -1, floor: -1, files: map[string]dataFile{}}
 	if base != nil {
 		*next = *base
 		next.files = maps.Clone(base.files)
@@ -244,8 +316,7 @@ func readCommit(ctx context.Context, bucket storage.Bucket, version int64) (comm
 	key := commitKey(version)
 	object, err := bucket.Open(ctx, key)
 	if errors.Is(err, storage.ErrNotExist) {
-		return out, fmt.Errorf("version %d is missing from the log: its history has expired or the log is damaged. "+
-			"This reader replays the log from version 0 and does not read checkpoints", version)
+		return out, fmt.Errorf("%w: version %d is missing from the log", errExpired, version)
 	}
 	if err != nil {
 		return out, err
@@ -390,6 +461,12 @@ func (protocol *protocolAction) check() error {
 }
 
 const maxVersion = int64(^uint64(0) >> 1)
+
+// errExpired is a log entry that is needed and gone. Delta deletes entries
+// older than the log retention once a checkpoint covers them, so a source
+// whose offset is older than that cannot go on.
+var errExpired = errors.New("the history of the table has expired or its log is damaged; " +
+	"a full refresh of the pipeline reads the table anew")
 
 func commitKey(version int64) string { return fmt.Sprintf("%s%020d.json", logPrefix, version) }
 
