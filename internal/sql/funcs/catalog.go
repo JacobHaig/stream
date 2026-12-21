@@ -84,6 +84,11 @@ var catalog = []*Func{
 		Doc: "day(d): the day of the month, 1 to 31.",
 	},
 	{
+		Name: "element_at", Class: Scalar, Params: []Param{p("collection", Of(Array, Map)), p("key", Of(Int, String))}, MinArgs: 2,
+		Rule: Fixed, Returns: Null, Deterministic: true,
+		Doc: "element_at(collection, key): array indices start at 1, negatives count from the end and 0 is an error. Missing indices and map keys give NULL.",
+	},
+	{
 		Name: "explode", Class: Generator, Params: []Param{p("collection", Of(Array, Map))}, MinArgs: 1,
 		Rule: Fixed, Returns: Null, Deterministic: true,
 		Doc: "explode(collection): one row for each element of an array (column col) or each entry of a map (columns key and value). Write it as a whole select item; no row for a NULL or empty input.",
@@ -204,6 +209,11 @@ var catalog = []*Func{
 		Doc: "second(ts): the second, 0 to 59.",
 	},
 	{
+		Name: "size", Class: Scalar, Params: []Param{p("collection", Of(Array, Map))}, MinArgs: 1,
+		Rule: Fixed, Returns: Int, Deterministic: true,
+		Doc: "size(collection): number of elements or entries, including NULL values. NULL for a NULL collection.",
+	},
+	{
 		Name: "stddev_pop", Class: Aggregate, Params: []Param{p("x", Numeric)}, MinArgs: 1,
 		Rule: Fixed, Returns: Float, Deterministic: true, Distinct: true,
 		Doc: "stddev_pop(x): the population standard deviation of the non-null values; NULL for an empty group. DOUBLE, worked out from exact sums and rounded once.",
@@ -295,7 +305,7 @@ var unsupported = func() map[string]string {
 		"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile",
 		"lag", "lead", "first_value", "last_value", "nth_value")
 	add("arrays, maps and structs come only from from_json for now; read a part with x.field, x[0] or m['key']",
-		"array", "map", "struct", "named_struct", "element_at", "size", "array_contains",
+		"array", "map", "struct", "named_struct", "array_contains",
 		"collect_list", "collect_set", "array_agg", "split", "sequence", "map_keys", "map_values")
 	add("only explode, explode_outer, posexplode and posexplode_outer are supported",
 		"inline", "inline_outer", "stack")

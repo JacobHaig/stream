@@ -3,11 +3,13 @@ package plan
 import (
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -117,7 +119,33 @@ func (binder exprBinder) subscript(expression Subscript) (bexpr, error) {
 	if err != nil {
 		return bexpr{}, err
 	}
-	text := expression.String()
+	return collectionAccess(inner, key, expression.String(), false)
+}
+
+func bindSize(call Call, args []bexpr) (bexpr, error) {
+	if err := need(call, args, 0, "an ARRAY or a MAP", collectionKind); err != nil {
+		return bexpr{}, err
+	}
+	evaluate := args[0].eval
+	return bexpr{kind: row.KindInt, eval: func(input row.Row) row.Value {
+		value := evaluate(input)
+		if value.IsNull() {
+			return vNull
+		}
+		return row.Int(int64(value.Len()))
+	}}, nil
+}
+
+func collectionKind(kind row.Kind) bool { return kind == row.KindArray || kind == row.KindMap }
+
+func bindElementAt(call Call, args []bexpr) (bexpr, error) {
+	if !collectionKind(args[0].kind) {
+		return bexpr{}, bindErr("%s: element_at needs an ARRAY or a MAP", call)
+	}
+	return collectionAccess(args[0], args[1], call.String(), true)
+}
+
+func collectionAccess(inner, key bexpr, text string, oneBased bool) (bexpr, error) {
 	evaluate, keyOf := inner.eval, key.eval
 	out := bexpr{col: -1, text: text, volatile: inner.volatile || key.volatile}
 	switch inner.kind {
@@ -130,7 +158,18 @@ func (binder exprBinder) subscript(expression Subscript) (bexpr, error) {
 			if value.Kind() != row.KindArray || index.Kind() != row.KindInt {
 				return vNull
 			}
-			if position := index.Int(); position >= 0 && position < int64(value.Len()) {
+			position := index.Int()
+			if oneBased {
+				switch {
+				case position == 0:
+					dataflow.Raise(fmt.Errorf("%s: array indices start at 1", text))
+				case position < 0:
+					position += int64(value.Len())
+				default:
+					position--
+				}
+			}
+			if position >= 0 && position < int64(value.Len()) {
 				return value.Element(int(position))
 			}
 			return vNull

@@ -44,6 +44,8 @@ func init() {
 		"second":            {1, 1, bindPart("SECOND"), false},
 		"year":              {1, 1, bindPart("YEAR"), false},
 		"get_json_object":   {2, 2, bindJSONObject, false},
+		"element_at":        {2, 2, bindElementAt, false},
+		"size":              {1, 1, bindSize, false},
 		"from_json":         {2, 2, bindFromJSON, false},
 		"to_json":           {1, 1, bindToJSON, false},
 		"greatest":          {2, -1, bindExtreme(1), false},
