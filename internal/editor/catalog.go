@@ -2,9 +2,11 @@ package editor
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/sql/ast"
+	"github.com/uhstray-io/stream/source/kafka"
 )
 
 // Group is where a kind sits in the palette.
@@ -72,6 +74,7 @@ const (
 
 // Field is one entry of a node's form.
 type Field struct {
+	kafkaOption string    // SQL name of a named read_kafka argument
 	Name        string    `json:"name"`
 	Label       string    `json:"label"`
 	Type        FieldType `json:"type"`
@@ -251,11 +254,32 @@ func init() {
 		Outputs: rowsOut,
 		Fields: []Field{
 			{Name: "connection", Label: "Connection", Type: FieldKafkaConnection, Required: true},
-			{Name: "topic", Label: "Topic", Type: FieldText, Required: true},
+			{Name: "topic", Label: "Topic", Type: FieldText, Required: true,
+				Help: "Each row includes timestamp, the record time supplied by Kafka."},
+			{Name: "max_records", Label: "Records per epoch", Type: FieldNumber, kafkaOption: "maxRecordsPerEpoch",
+				Placeholder: strconv.Itoa(kafka.DefaultMaxRecords), Help: "At least 1,024. Leave blank for the default."},
+			{Name: "max_bytes", Label: "Bytes per epoch", Type: FieldText, kafkaOption: "maxBytesPerEpoch",
+				Placeholder: strconv.Itoa(kafka.DefaultMaxBytes>>20) + " MiB",
+				Help:        "Enter bytes or a size such as 8 MiB. An epoch takes at least one record per active partition, even over this limit."},
+			{Name: "include_headers", Label: "Include headers", Type: FieldChoice, kafkaOption: "includeHeaders",
+				Choices: []string{"false", "true"}, Placeholder: "Default (false)", Help: "Adds a headers column with JSON text."},
 		},
 		Summary: "{connection} / {topic}",
 		Build: func(node *Node, _ []relation) relation {
-			return relation{from: joinText(plain("read_kafka("), quoted(node, "connection"), plain(", "), quoted(node, "topic"), plain(")"))}
+			call := joinText(plain("read_kafka("), quoted(node, "connection"), plain(", "), quoted(node, "topic"))
+			for _, field := range Kinds[node.Kind].Fields {
+				if field.kafkaOption == "" || node.Field(field.Name) == "" {
+					continue
+				}
+				value := typed(node, field.Name)
+				// Kafka accepts a leading plus, which SQL would parse as
+				// an expression instead of a literal.
+				if field.Type == FieldText || strings.HasPrefix(node.Field(field.Name), "+") {
+					value = quoted(node, field.Name)
+				}
+				call = joinText(call, plain(", "+field.kafkaOption+" => "), value)
+			}
+			return relation{from: joinText(call, plain(")"))}
 		},
 	})
 	register(&Kind{

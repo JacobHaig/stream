@@ -211,8 +211,9 @@ export function createPanel(host, handlers) {
       row.append(h('button', { class: 'btn', onclick: () => handlers.onSource(node) }, choose));
     } else if (spec.type === 'choice') {
       input = h('select', { class: 'select' },
+        spec.placeholder ? h('option', { value: '' }, spec.placeholder) : null,
         spec.choices.map((choice) => h('option', { value: choice }, choice)));
-      input.value = node.fields[spec.name] || spec.default || spec.choices[0];
+      input.value = node.fields[spec.name] || spec.default || (spec.placeholder ? '' : spec.choices[0]);
       row = fieldRowOf(label, input, { help: spec.help, error: problem && problem.message });
       if (node.kind === 'join' && spec.name === 'kind') {
         const note = h('span', { class: 'help' }, joinHelp[input.value]);

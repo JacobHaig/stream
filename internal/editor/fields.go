@@ -13,11 +13,16 @@ import (
 	"github.com/uhstray-io/stream/internal/sql/lexer"
 	"github.com/uhstray-io/stream/internal/sql/parser"
 	"github.com/uhstray-io/stream/internal/sql/token"
+	"github.com/uhstray-io/stream/source/kafka"
 )
 
 // Check each SQL fragment on its own. A complete SELECT can be legal even
 // when a field supplied an extra clause or swallowed the following step.
 func (field Field) validate(value string) error {
+	if field.kafkaOption != "" {
+		_, err := kafka.ParseOptions(map[string]string{strings.ToLower(field.kafkaOption): value})
+		return err
+	}
 	switch field.Type {
 	case FieldCatalogTable:
 		// A name is a table of another pipeline, or of a SQL statement

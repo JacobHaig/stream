@@ -337,6 +337,69 @@ func (reader *sqlReader) project(current *Node, selection *ast.Select) *Node {
 	return picked
 }
 
+// Connector calls start with positional strings. Kafka also accepts
+// named literals in any order. Keep a range for each so changing one
+// option preserves the spelling and comments of the others.
+func (reader *sqlReader) connector(source *ast.TableFunc, kind *Kind) (*Node, error) {
+	fields := map[string]string{}
+	positions := map[string]ast.Pos{}
+	options := map[string]Field{}
+	var last ast.Pos
+	positional := 0
+	for _, field := range kind.Fields {
+		if field.kafkaOption != "" {
+			options[strings.ToLower(field.kafkaOption)] = field
+			fields[field.Name] = ""
+			continue
+		}
+		if positional >= len(source.Args) {
+			return nil, errUnsupportedShape
+		}
+		literal, ok := source.Args[positional].(*ast.Literal)
+		if !ok || literal.Kind != ast.LitString {
+			return nil, errUnsupportedShape
+		}
+		last = literal.Pos()
+		fields[field.Name], positions[field.Name] = literal.Value, last
+		positional++
+	}
+	for _, arg := range source.Args[positional:] {
+		named, ok := arg.(*ast.NamedArg)
+		if !ok {
+			return nil, errUnsupportedShape
+		}
+		field, ok := options[strings.ToLower(named.Name.Name)]
+		if !ok || positions[field.Name].IsValid() {
+			return nil, errUnsupportedShape
+		}
+		literal, ok := named.Value.(*ast.Literal)
+		if !ok || (literal.Kind != ast.LitString && literal.Kind != ast.LitInt && literal.Kind != ast.LitBool) {
+			return nil, errUnsupportedShape
+		}
+		value := strings.TrimSpace(literal.Value)
+		if value == "" {
+			return nil, errUnsupportedShape
+		}
+		if field.Type == FieldChoice {
+			value = strings.ToLower(value)
+		}
+		last = literal.Pos()
+		fields[field.Name], positions[field.Name] = value, last
+	}
+	node := reader.add(source.Name, fields)
+	for _, field := range kind.Fields {
+		pos := positions[field.Name]
+		if field.kafkaOption == "" {
+			reader.single(field.Name, pos)
+		} else if pos.IsValid() {
+			reader.optional(field.Name, pos, 3)
+		} else {
+			reader.insertAfter(field.Name, last)
+		}
+	}
+	return node, nil
+}
+
 func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 	matches := func(name *ast.Ident) bool {
 		return name == nil && alias == "" || name != nil && name.Name == alias && alias != ""
@@ -348,23 +411,10 @@ func (reader *sqlReader) from(ref ast.TableRef, alias string) (*Node, error) {
 		}
 		if source.Name != "read_files" {
 			kind := Kinds[source.Name]
-			if kind == nil || kind.Group != GroupSource || source.Name == "read_table" || len(source.Args) != len(kind.Fields) {
+			if kind == nil || kind.Group != GroupSource || source.Name == "read_table" {
 				break
 			}
-			// Each connector argument is a positional string in palette order.
-			fields := map[string]string{}
-			for index, arg := range source.Args {
-				literal, ok := arg.(*ast.Literal)
-				if !ok || literal.Kind != ast.LitString {
-					return nil, fmt.Errorf("%s argument: %w", source.Name, errUnsupportedShape)
-				}
-				fields[kind.Fields[index].Name] = literal.Value
-			}
-			node := reader.add(source.Name, fields)
-			for index, arg := range source.Args {
-				reader.single(kind.Fields[index].Name, arg.Pos())
-			}
-			return node, nil
+			return reader.connector(source, kind)
 		}
 		fields := map[string]string{"max_files": "", "options": ""}
 		positions := map[string]ast.Pos{}
