@@ -139,11 +139,14 @@ type Filter struct {
 // the columns named in Except. A star is live: columns the input gains at
 // run time are appended to the output.
 type Item struct {
-	Expr   Expr
-	Name   string
-	Star   bool
-	Table  string
-	Except []string
+	Expr  Expr
+	Name  string
+	Star  bool
+	Table string
+	// Generated names the columns of a LATERAL VIEW generator. Table
+	// qualifies just these columns, leaving input qualifiers intact.
+	Generated []string
+	Except    []string
 	// Replace (star only) holds named expression items. Each replaces the
 	// star's column of the same name in place; when the star has no such
 	// column it is appended after the star's columns. This is

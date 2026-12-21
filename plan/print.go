@@ -253,6 +253,16 @@ func (it Item) String() string {
 		return s
 	}
 	s := str(it.Expr)
+	if it.Table != "" {
+		s += " " + quoteIdent(it.Table)
+	}
+	if len(it.Generated) > 0 {
+		names := make([]string, len(it.Generated))
+		for index, name := range it.Generated {
+			names[index] = quoteIdent(name)
+		}
+		s += " AS (" + strings.Join(names, ", ") + ")"
+	}
 	if it.Name != "" {
 		s += " AS " + quoteIdent(it.Name)
 	}

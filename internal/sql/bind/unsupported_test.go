@@ -18,7 +18,7 @@ func TestUnsupportedSQL(t *testing.T) {
 		{"SELECT a FROM t GROUP BY a QUALIFY a = 1", "QUALIFY needs a window function, such as QUALIFY row_number() OVER (PARTITION BY k ORDER BY t DESC) = 1", "filter groups with HAVING"},
 		{"SELECT a, row_number() OVER (PARTITION BY a ORDER BY b) AS rn FROM t", "row_number() is supported only with a filter that keeps the first row of each partition, such as WHERE rn = 1", "number the rows in a subquery and filter them in the query around it, or write QUALIFY row_number() OVER (...) = 1"},
 		{"SELECT a FROM t WINDOW w AS (ORDER BY a)", "WINDOW clauses are not supported", "write the window in the OVER clause: row_number() OVER (PARTITION BY k ORDER BY t DESC)"},
-		{"SELECT a FROM t LATERAL VIEW explode(xs) e AS x", "LATERAL VIEW is not supported", "write the generator as a select item instead: SELECT a, explode(xs) AS x FROM t"},
+		{"SELECT a FROM t LATERAL VIEW size(xs) e AS x", "LATERAL VIEW needs a generator", "use explode or posexplode"},
 		{"SELECT * FROM t PIVOT (sum(v) FOR k IN ('a', 'b'))", "PIVOT is not supported", "write one aggregate per value: sum(CASE WHEN k = 'a' THEN v END) AS a"},
 		{"SELECT * FROM t UNPIVOT (v FOR k IN (a, b))", "UNPIVOT is not supported", "UNION ALL one SELECT per column"},
 		{"SELECT * FROM t TABLESAMPLE (10 PERCENT)", "TABLESAMPLE is not supported", "a pipeline table keeps every row; filter with WHERE"},

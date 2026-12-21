@@ -477,8 +477,8 @@ func bindCollection(call Call, args []bexpr, kind row.Kind) (bexpr, error) {
 	}
 	common := exprType{kind: row.KindNull}
 	for _, value := range values {
-		next, ok := commonType(common, value.typ())
-		if !ok {
+		next, compatible := commonType(common, value.typ())
+		if !compatible {
 			return bexpr{}, bindErr("%s: %s is %s, which does not fit %s", call, value.text, value.typ(), common)
 		}
 		common = next

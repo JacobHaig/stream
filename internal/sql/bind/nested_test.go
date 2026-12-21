@@ -3,6 +3,8 @@ package bind_test
 import (
 	"context"
 	"errors"
+	"maps"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -150,5 +152,85 @@ func TestNestedContractChecksElementType(t *testing.T) {
  AS SELECT array(id) AS items FROM STREAM read_files('mem://x/',format => 'json');`)
 	if err == nil || !strings.Contains(err.Error(), "does not fit the promise") {
 		t.Fatalf("wrong element type: %v", err)
+	}
+}
+
+func TestLateralView(t *testing.T) {
+	for _, test := range []struct{ query, want string }{
+		{"SELECT orders.id, e.item.sku AS sku FROM orders LATERAL VIEW explode(body.items) e AS item WHERE e.item.qty>0", "id int, sku string"},
+		{"SELECT tags.* FROM orders LATERAL VIEW OUTER explode(body.tags) tags AS k, v", "k string, v string"},
+		{"SELECT item.sku AS sku, count(*) AS n FROM orders LATERAL VIEW explode(body.items) AS item GROUP BY item.sku", "sku string, n int"},
+		{"SELECT name FROM orders LATERAL VIEW explode(body.items) AS item LATERAL VIEW OUTER explode(array(item.sku)) AS name", "name string"},
+		{"SELECT idx, item.qty AS qty FROM orders LATERAL VIEW OUTER posexplode(body.items) e AS idx, item", "idx int, qty int"},
+	} {
+		prog, err := compileNested(t, nestedHeader+"CREATE OR REFRESH MATERIALIZED VIEW expanded AS "+test.query+";")
+		if err != nil {
+			t.Errorf("%s: %v", test.query, err)
+			continue
+		}
+		if got := strings.ReplaceAll(prog.Table("expanded").Schema.String(), " NOT NULL", ""); got != test.want {
+			t.Errorf("%s: got %s, want %s", test.query, got, test.want)
+		}
+	}
+	_, err := compileNested(t, nestedHeader+"CREATE OR REFRESH MATERIALIZED VIEW expanded AS SELECT * FROM orders LATERAL VIEW explode(body.tags) e AS item;")
+	if err == nil || !strings.Contains(err.Error(), "gives 2 columns") {
+		t.Errorf("wrong alias count: %v", err)
+	}
+}
+
+// Run the SQL through the parser and binder and compare the integrated
+// output with a fresh expansion of every surviving row after each change.
+func TestLateralMatchesRecompute(t *testing.T) {
+	schema := row.MustSchema(row.Column{ID: 1, Name: "id", Kind: row.KindInt}, row.Column{ID: 2, Name: "raw", Kind: row.KindString, Nullable: true})
+	file, err := parser.ParseFile("nested.sql", `
+ CREATE MATERIALIZED VIEW direct AS
+ SELECT id, explode(CAST(raw AS ARRAY<INT>)) AS item FROM docs;
+ CREATE MATERIALIZED VIEW expanded AS
+ SELECT docs.id, e.item FROM docs LATERAL VIEW explode(CAST(raw AS ARRAY<INT>)) e AS item;
+ CREATE MATERIALIZED VIEW preserved AS
+ SELECT id, item FROM docs LATERAL VIEW OUTER explode(CAST(raw AS ARRAY<INT>)) AS item;
+ CREATE MATERIALIZED VIEW pairs AS
+ SELECT id, e.label, e.quantity FROM docs LATERAL VIEW explode(map('n', size(CAST(raw AS ARRAY<INT>)))) e AS label, quantity;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := bind.Files(&bind.Config{Views: map[string]plan.Node{"docs": plan.Scan{Source: portSource{"docs", schema, true}}}}, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := plan.Compile(t.Context(), &plan.Pipeline{Name: "lateral", Tables: tables})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := []row.Value{row.Null(), row.String("[]"), row.String("[1,1,null]"), row.String("[2]")}
+	elements := map[row.Value][]row.Value{inputs[2]: {row.Int(1), row.Int(1), row.Null()}, inputs[3]: {row.Int(2)}}
+	random := rand.New(rand.NewPCG(27, 44))
+	live := newPortRun(t, program)
+	current := bag{}
+	for step := range 60 {
+		delta := randomChange(random, current, true, func() row.Row { return row.Make(row.Int(random.Int64N(4)), inputs[random.IntN(len(inputs))]) })
+		live.step(map[string]plan.Batch{"docs": delta.batch(schema)})
+		expanded, preserved, pairs := bag{}, bag{}, bag{}
+		for record, weight := range current {
+			key, raw := record.Get(0), record.Get(1)
+			items := elements[raw]
+			for _, item := range items {
+				expanded.add(row.Make(key, item), weight)
+				preserved.add(row.Make(key, item), weight)
+			}
+			if len(items) == 0 {
+				preserved.add(row.Make(key, row.Null()), weight)
+			}
+			count := row.Int(int64(len(items)))
+			if raw.IsNull() {
+				count = row.Null()
+			}
+			pairs.add(row.Make(key, row.String("n"), count), weight)
+		}
+		for name, want := range map[string]bag{"direct": expanded, "expanded": expanded, "preserved": preserved, "pairs": pairs} {
+			if got := live.tables[name]; !maps.Equal(got, want) {
+				t.Fatalf("step %d %s: got %v, want %v", step, name, got.text(), want.text())
+			}
+		}
 	}
 }

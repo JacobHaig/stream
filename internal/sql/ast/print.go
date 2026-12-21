@@ -608,6 +608,25 @@ func (p *printer) selectBlock(s *Select) {
 		p.s(" FROM ")
 		p.tableRef(s.From, false)
 	}
+	for _, view := range s.Lateral {
+		p.s(" LATERAL VIEW ")
+		if view.Outer {
+			p.s("OUTER ")
+		}
+		p.expr(view.Call, 0)
+		if view.Table != nil {
+			p.s(" ")
+			p.ident(view.Table.Name)
+		}
+		for index, column := range view.Columns {
+			if index == 0 {
+				p.s(" AS ")
+			} else {
+				p.s(", ")
+			}
+			p.ident(column.Name)
+		}
+	}
 	if s.Where != nil {
 		p.s(" WHERE ")
 		p.expr(s.Where, 0)

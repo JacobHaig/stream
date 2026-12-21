@@ -386,6 +386,29 @@ func (c *exprCtx) call(e *ast.FuncCall) plan.Expr {
 	return plan.Call{Name: f.Name, Args: c.exprs(e.Args), Pos: c.b.pos(e.Pos())}
 }
 
+// lateralView projects all input columns alongside one generator. Its
+// output is the input to the next view, WHERE and GROUP BY.
+func (binder *binder) lateralView(input plan.Node, view ast.LateralView) plan.Node {
+	call := *view.Call
+	function, found := funcs.Lookup(call.Name)
+	if !found || function.Class != funcs.Generator {
+		binder.fail(call.Pos(), "LATERAL VIEW needs a generator", "use explode or posexplode")
+		return input
+	}
+	if view.Outer && !strings.HasSuffix(call.Name, "_outer") {
+		call.Name += "_outer"
+	}
+	scope := exprCtx{b: binder, clause: "LATERAL VIEW", top: &call}
+	item := plan.Item{Expr: scope.expr(&call)}
+	if view.Table != nil {
+		item.Table = view.Table.Name
+	}
+	for _, column := range view.Columns {
+		item.Generated = append(item.Generated, column.Name)
+	}
+	return plan.Project{Input: input, Items: []plan.Item{{Star: true}, item}}
+}
+
 // gateArgs binds the arguments of a gate rule. Besides expressions they
 // may be a named argument (tolerance => 0.01) and a total of a table
 // (sum(amount), count(*)), which reconcile compares; plan reads both.

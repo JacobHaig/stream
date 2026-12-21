@@ -117,6 +117,9 @@ func (b *binder) selectBlock(s *ast.Select, sc *scope) plan.Node {
 		return plan.Union{}
 	}
 	n := b.from(s.From, sc)
+	for _, view := range s.Lateral {
+		n = b.lateralView(n, view)
+	}
 	if s.Where != nil {
 		n = b.where(n, s, sc)
 	}

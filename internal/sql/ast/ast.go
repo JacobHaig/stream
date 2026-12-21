@@ -471,12 +471,22 @@ type Select struct {
 	Select     Pos // position of SELECT
 	Distinct   bool
 	Items      []*SelectItem
-	From       TableRef // nil if there is no FROM
-	Where      Expr     // nil if absent
-	GroupBy    []Expr   // expressions; an integer literal is a 1-based ordinal of the select list
-	GroupByAll bool     // GROUP BY ALL
-	Having     Expr     // nil if absent
-	Qualify    Expr     // nil if absent: a filter on window functions
+	From       TableRef      // nil if there is no FROM
+	Lateral    []LateralView // generators applied in order before WHERE
+	Where      Expr          // nil if absent
+	GroupBy    []Expr        // expressions; an integer literal is a 1-based ordinal of the select list
+	GroupByAll bool          // GROUP BY ALL
+	Having     Expr          // nil if absent
+	Qualify    Expr          // nil if absent: a filter on window functions
+}
+
+// LateralView expands a collection for each input row. Table qualifies
+// only the generated columns. Columns names them in generator order.
+type LateralView struct {
+	Outer   bool
+	Call    *FuncCall
+	Table   *Ident
+	Columns []*Ident
 }
 
 // SelectItem is one item of a select list: an expression with an optional
