@@ -3,6 +3,7 @@ package plan
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,10 +16,16 @@ import (
 // table has accepted, less Delay. A row below it, or with a NULL Column,
 // is late, and the table drops it. Operators downstream use it to drop
 // state that no later row can change. See ADR-0029.
+//
+// An AUTO CDC table may declare one on its SEQUENCE BY column, which may
+// be an integer: WATERMARK FOR Column AS Column - Lag, where Lag is a
+// number in the column's own units (ADR-0056). Such a watermark is not a
+// time, and bounds only the table's own state.
 type Watermark struct {
 	Column string
-	Delay  time.Duration
-	Pos    Pos // where the declaration is written (zero when unknown)
+	Delay  time.Duration // the delay of a TIMESTAMP or DATE column
+	Lag    int64         // the delay of an integer column, in its units
+	Pos    Pos           // where the declaration is written (zero when unknown)
 }
 
 // String returns the declaration as SQL.
@@ -26,6 +33,9 @@ func (mark *Watermark) String() string {
 	text := "WATERMARK FOR " + quoteIdent(mark.Column) + " AS " + quoteIdent(mark.Column)
 	if mark.Delay > 0 {
 		text += " - " + Interval{Length: mark.Delay}.String()
+	}
+	if mark.Lag > 0 {
+		text += " - " + strconv.FormatInt(mark.Lag, 10)
 	}
 	return text
 }
@@ -56,7 +66,8 @@ func QuarantineLate(properties map[string]string) (bool, error) {
 }
 
 // watermarkTime returns the time of a row's watermark column, at position,
-// in microseconds, and false when it is NULL.
+// in microseconds, and false when it is NULL. An integer column (the
+// sequence of an AUTO CDC table) gives its value as it is.
 func watermarkTime(position int) func(row.Row) (int64, bool) {
 	return func(input row.Row) (int64, bool) {
 		value := input.Get(position)
@@ -65,6 +76,8 @@ func watermarkTime(position int) func(row.Row) (int64, bool) {
 			return value.Micros(), true
 		case row.KindDate:
 			return value.Time().UnixMicro(), true
+		case row.KindInt:
+			return value.Int(), true
 		}
 		return 0, false
 	}
@@ -117,6 +130,24 @@ func (floor *timeFloor) through(apply func(row.Value) row.Value) *timeFloor {
 		lowest := part.lowest
 		out.parts = append(out.parts, floorPart{table: part.table, column: part.column, origin: part.origin,
 			lowest: func(watermark int64) row.Value { return apply(lowest(watermark)) }})
+	}
+	return out
+}
+
+// without returns the floor without the part of a table's watermark, nil
+// when nothing is left.
+func (floor *timeFloor) without(table string) *timeFloor {
+	if floor == nil {
+		return nil
+	}
+	out := &timeFloor{}
+	for _, part := range floor.parts {
+		if part.table != table {
+			out.parts = append(out.parts, part)
+		}
+	}
+	if len(out.parts) == 0 {
+		return nil
 	}
 	return out
 }
@@ -321,17 +352,18 @@ func boundTest(build *gctx, bounds []entryBound) func() (func(row.Row) bool, boo
 }
 
 // sequenceWatermark checks the watermark of an AUTO CDC table. It must be
-// on the column the table is sequenced by, and the table must be of SCD
-// type 1 with merge rules: those keep the events of each key, and the
-// watermark lets the stage fold the events below it into the key's row
-// (dataflow.BoundedSCD1MergeStage). Late events are handled as the late
-// rows of a streaming table: dropped and counted, or held back for the
-// quarantine table (LateRowsProperty).
+// on the column the table is sequenced by. The stage then lets go of the
+// state that only events below the watermark could need (cdcOp): it
+// folds the events of an SCD type 1 table with merge rules into the key's
+// row, drops the tombstones of a plain SCD type 1 table, and keeps of an
+// SCD type 2 table only each key's open version below the watermark and
+// its events since. Late events are handled as the late rows of a
+// streaming table: dropped and counted, or held back for the quarantine
+// table (LateRowsProperty).
 func sequenceWatermark(table *Table) error {
 	mark := table.Watermark
-	if table.Kind != AutoCDC || table.CDC == nil || !hasMergeRules(table.CDC) {
-		return at(bindErr("WATERMARK on AUTO CDC table %s needs SCD type 1 with merge rules (ON UPDATE SET or IGNORE NULL UPDATES): a watermark bounds the events those keep",
-			quoteIdent(table.Name)), mark.Pos)
+	if table.CDC == nil {
+		return at(bindErr("WATERMARK on AUTO CDC table %s needs its CDC (KEYS and SEQUENCE BY)", quoteIdent(table.Name)), mark.Pos)
 	}
 	sequence, isColumn := table.CDC.Sequence.(Col)
 	if !isColumn || sequence.Table != "" || !strings.EqualFold(sequence.Name, mark.Column) {
@@ -344,9 +376,10 @@ func sequenceWatermark(table *Table) error {
 // sequenceFloor returns the floor of an AUTO CDC table's sequence that its
 // watermark gives: the smallest sequence, as the stage orders events (see
 // seqInt), that an event can still have, and false while there is no
-// watermark yet. A DATE sequence counts days and the watermark
-// microseconds; a division that rounds toward zero never gives more than
-// the first day the watermark lets in.
+// watermark yet. A TIMESTAMP sequence counts microseconds and an integer
+// one its own units, as the watermark does. A DATE sequence counts days
+// and the watermark microseconds; a division that rounds toward zero
+// never gives more than the first day the watermark lets in.
 func sequenceFloor(mark *dataflow.Watermark, kind row.Kind) func() (int64, bool) {
 	if kind != row.KindDate {
 		return mark.Load
@@ -373,19 +406,44 @@ func (comp *compiler) watermarkOp(table *Table, input *op) (*op, error) {
 	default:
 		return nil, bindErr("WATERMARK needs a streaming table, and %s is a %s: a watermark bounds an append-only input", quoteIdent(table.Name), table.Kind)
 	}
-	if mark.Delay < 0 {
+	if mark.Delay < 0 || mark.Lag < 0 {
 		return nil, bindErr("%s: the delay is negative", mark)
 	}
 	position, err := input.rel.lookup(Col{Name: mark.Column})
 	if err != nil {
 		return nil, at(prefixed("WATERMARK", err), mark.Pos)
 	}
-	if kind := input.rel.cols[position].kind; kind != row.KindTimestamp && kind != row.KindDate {
+	kind := input.rel.cols[position].kind
+	switch {
+	case kind == row.KindInt && table.CDC != nil:
+		if mark.Delay != 0 {
+			return nil, at(bindErr("WATERMARK FOR %s: the column is BIGINT, so its delay is a number in its units, such as %s - 1000, not an interval",
+				quoteIdent(mark.Column), quoteIdent(mark.Column)), mark.Pos)
+		}
+	case kind == row.KindTimestamp || kind == row.KindDate:
+		if mark.Lag != 0 {
+			return nil, at(bindErr("WATERMARK FOR %s: the column is %s, so its delay is an interval, such as %s - INTERVAL '5' MINUTE, not a number",
+				quoteIdent(mark.Column), sqlType(kind), quoteIdent(mark.Column)), mark.Pos)
+		}
+	case kind == row.KindInt:
+		return nil, at(bindErr("WATERMARK FOR %s: the column is BIGINT, want TIMESTAMP or DATE (only the SEQUENCE BY column of an AUTO CDC table may be an integer)",
+			quoteIdent(mark.Column)), mark.Pos)
+	default:
 		return nil, at(bindErr("WATERMARK FOR %s: the column is %s, want TIMESTAMP or DATE", quoteIdent(mark.Column), sqlType(kind)), mark.Pos)
 	}
 	out := &op{rel: input.rel, schema: input.schema, inputs: []*op{input}}
 	out.rel.cols = slices.Clone(input.rel.cols)
-	out.rel.cols[position].floor = &timeFloor{parts: []floorPart{watermarkPart(table.Name, mark.Column)}}
+	part := watermarkPart(table.Name, mark.Column)
+	if kind == row.KindInt {
+		// The watermark counts the sequence, not time: it is no clock for
+		// a time to live here or downstream, and bounds the column in its
+		// own units.
+		part.lowest = func(watermark int64) row.Value { return row.Int(watermark) }
+		if comp.cur != nil {
+			comp.cur.clock = comp.cur.clock.without(table.Name)
+		}
+	}
+	out.rel.cols[position].floor = &timeFloor{parts: []floorPart{part}}
 	detail := mark.String()
 	out.explain = newExplain("watermark", detail, input.schema, input)
 	out.needIn = func(need []bool) [][]bool { return [][]bool{needWith(need, []int{position})} }
@@ -396,7 +454,7 @@ func (comp *compiler) watermarkOp(table *Table, input *op) (*op, error) {
 	if quarantine {
 		out.explain.Detail += " (late rows to the quarantine table)"
 	}
-	name, delay := table.Name, int64(mark.Delay/time.Microsecond)
+	name, delay := table.Name, int64(mark.Delay/time.Microsecond)+mark.Lag
 	out.add = func(build *gctx, ids []dataflow.NodeID) dataflow.NodeID {
 		node := dataflow.NewWatermark(ids[0], build.watermark(name), watermarkTime(position), delay)
 		if quarantine {

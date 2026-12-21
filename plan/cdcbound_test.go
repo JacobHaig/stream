@@ -3,6 +3,7 @@ package plan
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -13,17 +14,21 @@ import (
 	"github.com/uhstray-io/stream/row"
 )
 
-// A watermark on the sequence of an AUTO CDC table with merge rules and a
-// delete rule (ADR-0051).
+// A watermark on the sequence of an AUTO CDC table: with merge rules and
+// a delete rule (ADR-0051), plain, or with history, on a TIMESTAMP, DATE
+// or integer sequence (ADR-0056).
 
-// sequenced is the kind of a sequence column: its type, the step of time
-// the tests move it by, and the value at a number of steps.
+// sequenced is the kind of a sequence column: its type, the step the
+// tests move it by, and the value at a number of steps.
 type sequenced struct {
 	name  string
 	kind  string
-	unit  time.Duration
+	unit  time.Duration // a step of a TIMESTAMP or DATE sequence; 0 for an integer
 	value func(steps int64) row.Value
 }
+
+// integerStep is a step of an integer sequence.
+const integerStep = 10
 
 var sequenceKinds = []sequenced{
 	{"timestamp", "timestamp", time.Minute, func(steps int64) row.Value {
@@ -32,12 +37,34 @@ var sequenceKinds = []sequenced{
 	{"date", "date", 24 * time.Hour, func(steps int64) row.Value {
 		return row.Date(watermarkStart.Unix()/86400 + steps)
 	}},
+	{"int", "int", 0, func(steps int64) row.Value { return row.Int(1_000_000 + integerStep*steps) }},
 }
 
-// micros is the time of a sequence value in microseconds, as the
-// watermark reads it.
+// mark returns the watermark on ts with a delay of steps.
+func (kind sequenced) mark(steps int64) *Watermark {
+	if kind.unit == 0 {
+		return &Watermark{Column: "ts", Lag: integerStep * steps}
+	}
+	return &Watermark{Column: "ts", Delay: time.Duration(steps) * kind.unit}
+}
+
+// position is a sequence value as the watermark reads it: microseconds,
+// or the integer itself.
+func (kind sequenced) position(value row.Value) int64 {
+	if value.Kind() == row.KindInt {
+		return value.Int()
+	}
+	return value.Time().UnixMicro()
+}
+
+// micros is the position of the sequence value at steps.
 func (kind sequenced) micros(steps int64) int64 {
-	return kind.value(steps).Time().UnixMicro()
+	return kind.position(kind.value(steps))
+}
+
+// delay is a delay of steps as the watermark counts it.
+func (kind sequenced) delay(steps int64) int64 {
+	return kind.micros(steps) - kind.micros(0)
 }
 
 func (kind sequenced) source() *memSource {
@@ -47,6 +74,7 @@ func (kind sequenced) source() *memSource {
 // mergeRuleSets are an order-free set (keep and GREATEST) and one that
 // depends on the order (IGNORE NULL UPDATES), both with a delete rule.
 var mergeRuleSets = map[string]func(cdc *CDC){
+	"plain": func(*CDC) {},
 	"order-free": func(cdc *CDC) {
 		cdc.OnUpdate = []MergeRule{
 			{Column: "first", Value: target("first")},
@@ -97,17 +125,18 @@ func randomChanges(random *rand.Rand, kind sequenced, changes *memSource) [][]ro
 }
 
 // admitted returns the changes the watermark rules admit, worked out apart
-// from the graph: a change is late when its time is below the watermark
-// its epoch began with, and the watermark moves at the end of an epoch to
-// the newest time admitted less the delay, when that is higher.
-func admitted(epochs [][]row.Row, delay time.Duration) []row.Row {
+// from the graph: a change is late when its sequence is below the
+// watermark its epoch began with, and the watermark moves at the end of
+// an epoch to the newest sequence admitted less the delay, when that is
+// higher.
+func admitted(epochs [][]row.Row, kind sequenced, delay int64) []row.Row {
 	var mark int64
 	known := false
 	var out []row.Row
 	for _, epoch := range epochs {
 		newest, seen := int64(0), false
 		for _, change := range epoch {
-			micros := change.Get(1).Time().UnixMicro()
+			micros := kind.position(change.Get(1))
 			if known && micros < mark {
 				continue
 			}
@@ -116,49 +145,61 @@ func admitted(epochs [][]row.Row, delay time.Duration) []row.Row {
 				newest, seen = micros, true
 			}
 		}
-		if next := newest - delay.Microseconds(); seen && (!known || next > mark) {
+		if next := newest - delay; seen && (!known || next > mark) {
 			mark, known = next, true
 		}
 	}
 	return out
 }
 
+// tableKinds are the kinds of AUTO CDC table a watermark bounds.
+var tableKinds = []TableKind{AutoCDC, AutoCDCHistory}
+
 // TestSequenceWatermarkMatchesRecompute is the brute-force test through a
-// compiled pipeline: for both rule sets and both kinds of sequence, over
-// random epochs of changes with late ones, saved after every epoch and
-// restored into a new graph now and then as after a crash, the table
-// equals a full recompute over the changes the watermark rules admit:
-// the same table with no watermark, run once over them.
+// compiled pipeline: for SCD types 1 and 2, plain or with each rule set,
+// and each kind of sequence, over random epochs of changes with late
+// ones, saved after every epoch and restored into a new graph now and
+// then as after a crash, the table equals a full recompute over the
+// changes the watermark rules admit: the same table with no watermark,
+// run once over them.
 func TestSequenceWatermarkMatchesRecompute(t *testing.T) {
 	for _, kind := range sequenceKinds {
-		for name, rules := range mergeRuleSets {
-			t.Run(kind.name+"/"+name, func(t *testing.T) {
-				changes := kind.source()
-				delay := 2 * kind.unit
-				prog := compileT(t, pipe(usersTable(changes, rules, &Watermark{Column: "ts", Delay: delay})))
-				reference := compileT(t, pipe(usersTable(changes, rules, nil)))
-				random := rand.New(rand.NewPCG(47, uint64(len(name)+len(kind.name))))
-				for round := range 150 {
-					epochs := randomChanges(random, kind, changes)
-					run := newRunner(t, prog)
-					var saver snapshotter
-					for _, epoch := range epochs {
-						run.mustStep(map[string]Batch{"changes": ins(changes.schema, epoch...)})
-						saver.save(t, run.g)
-						if random.IntN(3) == 0 {
-							restarted := newRunner(t, prog)
-							saver.restore(t, restarted.g)
-							restarted.state = run.state
-							run = restarted
-						}
-					}
-					whole := newRunner(t, reference)
-					whole.mustStep(map[string]Batch{"changes": ins(changes.schema, admitted(epochs, delay)...)})
-					if got, want := run.rows("users"), whole.rows("users"); !slices.Equal(got, want) {
-						t.Fatalf("round %d:\n got %v\nwant %v\nepochs %v", round, got, want, epochs)
-					}
-				}
-			})
+		for _, tableKind := range tableKinds {
+			for _, name := range slices.Sorted(maps.Keys(mergeRuleSets)) {
+				rules := mergeRuleSets[name]
+				t.Run(kind.name+"/"+tableKind.String()+"/"+name, func(t *testing.T) {
+					testSequenceWatermark(t, kind, tableKind, name, rules)
+				})
+			}
+		}
+	}
+}
+
+func testSequenceWatermark(t *testing.T, kind sequenced, tableKind TableKind, name string, rules func(*CDC)) {
+	changes := kind.source()
+	bounded, unbounded := usersTable(changes, rules, kind.mark(2)), usersTable(changes, rules, nil)
+	bounded.Kind, unbounded.Kind = tableKind, tableKind
+	prog := compileT(t, pipe(bounded))
+	reference := compileT(t, pipe(unbounded))
+	random := rand.New(rand.NewPCG(47, uint64(len(name)+len(kind.name))+uint64(tableKind)))
+	for round := range 100 {
+		epochs := randomChanges(random, kind, changes)
+		run := newRunner(t, prog)
+		var saver snapshotter
+		for _, epoch := range epochs {
+			run.mustStep(map[string]Batch{"changes": ins(changes.schema, epoch...)})
+			saver.save(t, run.g)
+			if random.IntN(3) == 0 {
+				restarted := newRunner(t, prog)
+				saver.restore(t, restarted.g)
+				restarted.state = run.state
+				run = restarted
+			}
+		}
+		whole := newRunner(t, reference)
+		whole.mustStep(map[string]Batch{"changes": ins(changes.schema, admitted(epochs, kind, kind.delay(2))...)})
+		if got, want := run.rows("users"), whole.rows("users"); !slices.Equal(got, want) {
+			t.Fatalf("round %d:\n got %v\nwant %v\nepochs %v", round, got, want, epochs)
 		}
 	}
 }
@@ -258,28 +299,84 @@ func TestSequenceWatermarkLateEvents(t *testing.T) {
 }
 
 // TestSequenceWatermarkErrors checks where a watermark on an AUTO CDC
-// table is refused.
+// table is refused, and how its delay must be written.
 func TestSequenceWatermarkErrors(t *testing.T) {
 	changes := sequenceKinds[0].source()
 	other := &memSource{name: "changes", schema: schema("id int, ts timestamp, at timestamp, n int, best int, first string, op string")}
 	orderFree := mergeRuleSets["order-free"]
-	history := usersTable(changes, orderFree, &Watermark{Column: "ts"})
-	history.Kind = AutoCDCHistory
-	intSequence := usersTable(other, orderFree, &Watermark{Column: "n"})
-	intSequence.CDC.Sequence = C("n")
+	plain := mergeRuleSets["plain"]
+	sequencedBy := func(column string, mark *Watermark) *Table {
+		table := usersTable(other, orderFree, mark)
+		table.CDC.Sequence = C(column)
+		return table
+	}
+	withTTL := usersTable(changes, plain, &Watermark{Column: "ts"})
+	withTTL.Properties = map[string]string{StateTTLProperty: "1 hour"}
+	counted := &memSource{name: "changes", schema: schema("id int, n int")}
+	streaming := &Table{Name: "counted", Kind: StreamingTable, Query: Scan{Source: counted}, Watermark: &Watermark{Column: "n", Lag: 5}}
 	cases := []struct {
 		table *Table
 		want  string
 	}{
-		{usersTable(changes, func(*CDC) {}, &Watermark{Column: "ts"}), "needs SCD type 1 with merge rules"},
-		{history, "needs SCD type 1 with merge rules"},
 		{usersTable(other, orderFree, &Watermark{Column: "at"}), "must be on its SEQUENCE BY column"},
-		{intSequence, "the column is BIGINT, want TIMESTAMP or DATE"},
+		{sequencedBy("n", &Watermark{Column: "n", Delay: time.Minute}), "the column is BIGINT, so its delay is a number in its units"},
+		{usersTable(changes, orderFree, &Watermark{Column: "ts", Lag: 5}), "the column is TIMESTAMP, so its delay is an interval"},
+		{sequencedBy("n", &Watermark{Column: "n", Lag: -1}), "the delay is negative"},
+		{streaming, "only the SEQUENCE BY column of an AUTO CDC table may be an integer"},
+		{withTTL, "remove pipelines.state.ttl"},
 	}
 	for _, testCase := range cases {
 		_, err := Compile(context.Background(), pipe(testCase.table))
 		if err == nil || !strings.Contains(err.Error(), testCase.want) {
 			t.Errorf("got %v, want an error with %q", err, testCase.want)
+		}
+	}
+}
+
+// TestSequenceWatermarkBoundsEveryKind checks the bound of each table
+// kind on an integer sequence in a compiled pipeline. Over a long run in
+// which stable keys are updated and new keys are written and deleted,
+// the table with a watermark equals the one without, its saved state
+// stays small while the other grows with the run, and the state lint
+// names the watermark as the bound.
+func TestSequenceWatermarkBoundsEveryKind(t *testing.T) {
+	kind := sequenceKinds[2]
+	for _, tableKind := range tableKinds {
+		for _, name := range []string{"plain", "ignore nulls"} {
+			t.Run(tableKind.String()+"/"+name, func(t *testing.T) {
+				changes := kind.source()
+				withMark, without := usersTable(changes, mergeRuleSets[name], kind.mark(3)), usersTable(changes, mergeRuleSets[name], nil)
+				withMark.Kind, without.Kind = tableKind, tableKind
+				bounded, unbounded := newRunner(t, compileT(t, pipe(withMark))), newRunner(t, compileT(t, pipe(without)))
+				const keys, epochs = 20, 200
+				for epoch := range int64(epochs) {
+					var batch []row.Row
+					for key := range int64(keys) {
+						batch = append(batch, row.Make(row.Int(key), kind.value(epoch), row.Int(epoch%13), row.String("x"), row.String("U")))
+					}
+					for added := range int64(3) {
+						key := keys + 3*epoch + added
+						batch = append(batch,
+							row.Make(row.Int(key), kind.value(epoch), row.Int(1), row.String("y"), row.String("U")),
+							row.Make(row.Int(key), kind.value(epoch+1), row.Null(), row.Null(), row.String("D")))
+					}
+					bounded.mustStep(map[string]Batch{"changes": ins(changes.schema, batch...)})
+					unbounded.mustStep(map[string]Batch{"changes": ins(changes.schema, batch...)})
+				}
+				if got, want := bounded.rows("users"), unbounded.rows("users"); !slices.Equal(got, want) {
+					t.Fatalf("users = %v, want %v", got, want)
+				}
+				if got, limit := savedSize(t, bounded.g), (keys+10)*6*60; got > limit {
+					t.Errorf("the bounded state takes %d bytes, want at most %d", got, limit)
+				}
+				if got, least := savedSize(t, unbounded.g), 3*epochs*20; got < least {
+					t.Errorf("the state without a watermark takes %d bytes, want at least %d (the test does not show the bound)", got, least)
+				}
+				states := compileT(t, pipe(withMark)).Tables()[0].State
+				if len(states) != 1 || states[0].GrowsWithInput || states[0].BoundBy != "users.ts" {
+					t.Errorf("the state lint says %+v, want a state bounded by users.ts", states)
+				}
+			})
 		}
 	}
 }

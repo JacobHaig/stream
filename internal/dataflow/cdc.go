@@ -39,6 +39,10 @@ func SCD1Stage[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(
 // to it are fixed with -old +new changes. A delete closes the current
 // version and creates no version of its own.
 func SCD2Stage[T, K, O comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, version func(row T, validFrom, validTo int64, current bool) O) Stage[T, O] {
+	return newSCD2(key, seq, isDelete, version)
+}
+
+func newSCD2[T, K, O comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, version func(row T, validFrom, validTo int64, current bool) O) *scd2[T, K, O] {
 	return &scd2[T, K, O]{key: key, seq: seq, isDelete: isDelete, version: version, hash: hasher[K]()}
 }
 
@@ -133,10 +137,14 @@ type scd2[T, K, O comparable] struct {
 	isDelete func(T) bool
 	version  func(T, int64, int64, bool) O
 	hash     func(K) uint64
-	state    keyTable[K, []scd2Event[T]] // per key, sorted by Seq, unique Seq
-	store    keyStore[K]                 // the keys the state took from a batch
-	dirty    dirtyKeys[K]                // keys changed since the last snapshot
-	counts   stateCount                  // what the last step did to the keys
+	// state holds the events of each key, sorted by Seq with no Seq
+	// twice; nil marks a key a watermark took out (cdcbound.go), whose
+	// place waits for the keyTable to be built again.
+	state  keyTable[K, []scd2Event[T]]
+	store  keyStore[K]  // the keys the state took from a batch
+	dirty  dirtyKeys[K] // keys changed since the last snapshot
+	counts stateCount   // what the last step did to the keys
+	bound  stageBound   // the watermark on the sequence, if the table has one
 }
 
 func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
@@ -158,12 +166,15 @@ func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 		out = s.versionDelta(out, old, merged, fresh)
 		if place < 0 {
 			place = s.state.add(hash, s.store.add(k), nil)
+		} else if old == nil {
+			s.bound.gone-- // taken out by the watermark, and back
 		}
 		entry := s.state.at(place)
 		entry.value = merged
 		s.counts.changed()
 		s.dirty.add(entry.key, s.state.size())
 	}
+	s.sweep()
 	return zset.Consolidate(out), nil
 }
 
@@ -282,21 +293,29 @@ func (s *scd2[T, K, O]) versionDelta(out zset.Batch[O], old, merged, fresh []scd
 }
 
 func (s *scd2[T, K, O]) stateful() bool { return true }
-func (s *scd2[T, K, O]) stateSize() int { return s.state.size() }
+func (s *scd2[T, K, O]) stateSize() int { return s.state.size() - s.bound.gone }
 
 // stateChanges returns the keys whose history the last step added events
-// to, new keys included. A key's history is never taken out of the state,
-// a delete only closes the current version, so removed is always 0.
+// to, new keys included. A delete only closes the current version, so
+// removed is always 0: only a watermark takes a key out (stateExpired).
 func (scd *scd2[T, K, O]) stateChanges() (updated, removed int64) { return scd.counts.changes() }
 
 // all returns the state as one map (for the gob format).
 func (scd *scd2[T, K, O]) all() map[K][]scd2Event[T] {
-	histories := make(map[K][]scd2Event[T], scd.state.size())
+	histories := make(map[K][]scd2Event[T], scd.stateSize())
 	for entry := range scd.state.entries() {
-		histories[entry.key] = entry.value
+		if entry.value != nil {
+			histories[entry.key] = entry.value
+		}
 	}
 	return histories
 }
+
+// scd2StateVersion is the first state version whose layout this stage
+// reads: a delta says whether it holds the whole state, and lists the
+// keys a watermark took out. A state of an earlier version has neither,
+// and is refused, never read as if it were whole or took nothing out.
+const scd2StateVersion = 6
 
 func (s *scd2[T, K, O]) snapshot(w io.Writer) error {
 	kc, ok1 := codecOf[K]()
@@ -305,10 +324,14 @@ func (s *scd2[T, K, O]) snapshot(w io.Writer) error {
 		return encodeState(w, s.all())
 	}
 	sw := newStateWriter(w)
-	sw.count(s.state.size())
+	sw.bool(true) // the whole state
+	sw.count(s.stateSize())
 	for entry := range s.state.entries() {
-		putSCD2(sw, &entry.key, entry.value, kc, tc)
+		if entry.value != nil {
+			putSCD2(sw, &entry.key, entry.value, kc, tc)
+		}
 	}
+	sw.count(0) // no keys taken out
 	return sw.close()
 }
 
@@ -337,7 +360,9 @@ func (s *scd2[T, K, O]) restore(r io.Reader) error {
 		if err = decodeState(bytes.NewReader(b), &histories); err == nil {
 			s.reset(len(histories))
 			for key, events := range histories {
-				s.state.put(s.hash(key), key, events)
+				if len(events) > 0 {
+					s.put(key, events)
+				}
 			}
 		}
 	}
@@ -351,6 +376,7 @@ func (s *scd2[T, K, O]) restore(r io.Reader) error {
 // reset empties the state, with room for about count keys.
 func (scd *scd2[T, K, O]) reset(count int) {
 	scd.state, scd.store = keyTable[K, []scd2Event[T]]{}, keyStore[K]{}
+	scd.bound.restart()
 	if count > 0 {
 		scd.state.reserve(count)
 	}
@@ -366,6 +392,13 @@ func (s *scd2[T, K, O]) read(b []byte) error {
 	sr, err := newStateReader(b)
 	if err != nil {
 		return err
+	}
+	if sr.version < scd2StateVersion {
+		return fmt.Errorf("%w: version %d of the SCD type 2 state does not say which keys a delta took out (version %d); a full refresh rebuilds it",
+			ErrStateFormat, sr.version, scd2StateVersion)
+	}
+	if whole := sr.bool(); whole {
+		s.reset(0)
 	}
 	n := sr.count()
 	if s.state.size() == 0 {
@@ -383,10 +416,30 @@ func (s *scd2[T, K, O]) read(b []byte) error {
 			break
 		}
 		if len(evs) > 0 {
-			s.state.put(s.hash(k), k, evs)
+			s.put(k, evs)
 		}
 	}
+	for range sr.count() {
+		key := kc.get(sr)
+		if sr.err != nil {
+			break
+		}
+		s.drop(key)
+	}
 	return sr.done()
+}
+
+// put sets the events of a key.
+func (scd *scd2[T, K, O]) put(key K, events []scd2Event[T]) {
+	hash := scd.hash(key)
+	if place := scd.state.find(hash, key); place >= 0 {
+		if scd.state.at(place).value == nil {
+			scd.bound.gone--
+		}
+		scd.state.at(place).value = events
+		return
+	}
+	scd.state.add(hash, key, events)
 }
 
 // deltas implements deltaStage: AUTO CDC saves deltas when its types have
@@ -399,19 +452,34 @@ func (s *scd2[T, K, O]) deltas() deltaNode {
 }
 
 // snapshotDelta writes the keys changed since the last snapshot, with all
-// their events, in the form of a full snapshot: restoreDelta sets them.
+// their events, and the keys taken out: restoreDelta sets the first and
+// takes out the others.
 func (s *scd2[T, K, O]) snapshotDelta(w io.Writer) error {
 	if s.dirty.all {
 		return s.snapshot(w)
 	}
 	kc, _ := codecOf[K]()
 	tc, _ := codecOf[T]()
-	keys := s.dirty.unique()
+	var kept []int
+	var dropped []K
+	for _, key := range s.dirty.unique() {
+		place := s.state.find(s.hash(key), key)
+		if place < 0 || s.state.at(place).value == nil {
+			dropped = append(dropped, key)
+			continue
+		}
+		kept = append(kept, place)
+	}
 	sw := newStateWriter(w)
-	sw.count(len(keys))
-	for i := range keys {
-		place := s.state.find(s.hash(keys[i]), keys[i])
-		putSCD2(sw, &keys[i], s.state.at(place).value, kc, tc)
+	sw.bool(false) // only the keys that changed
+	sw.count(len(kept))
+	for _, place := range kept {
+		entry := s.state.at(place)
+		putSCD2(sw, &entry.key, entry.value, kc, tc)
+	}
+	sw.count(len(dropped))
+	for index := range dropped {
+		kc.put(sw, &dropped[index])
 	}
 	return sw.close()
 }

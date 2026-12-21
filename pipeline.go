@@ -570,14 +570,28 @@ func Retries(count int) GateOption {
 //
 // On a streaming table, aggregates, inner joins and DISTINCT downstream
 // drop the state that only late rows could change. On an AUTO CDC table
-// of SCD type 1 with merge rules (OnUpdate), the column must be the
-// SequenceBy column: the table folds each key's events below the
-// watermark into one row, so its state does not grow with every event
-// (ADR-0051). Other tables refuse it.
+// the column must be the SequenceBy column, and the table lets go of the
+// state only events below the watermark could need (ADR-0051, ADR-0056):
+// with merge rules (OnUpdate) it folds each key's events below it into one
+// row, a plain SCD type 1 table drops the deleted keys below it, and an
+// SCD type 2 table keeps only each key's version open at the watermark
+// and its events since. Other tables refuse it. For an integer sequence,
+// use IntWatermark.
 //
 //	stream.Watermark("event_time", 10*time.Minute)
 func Watermark(column string, delay time.Duration) TableOption {
 	return func(c *tableConfig) { c.watermark = &plan.Watermark{Column: column, Delay: delay} }
+}
+
+// IntWatermark declares the watermark of an AUTO CDC table on an integer
+// SequenceBy column: the largest sequence the table has accepted, less
+// lag, in the sequence's own units. An event below it is late, as for
+// Watermark, and the table bounds its state in the same way. It is SQL's
+// WATERMARK FOR column AS column - lag.
+//
+//	stream.IntWatermark("version", 1000)
+func IntWatermark(column string, lag int64) TableOption {
+	return func(c *tableConfig) { c.watermark = &plan.Watermark{Column: column, Lag: lag} }
 }
 
 // Comment sets the table's description.

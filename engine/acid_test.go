@@ -148,6 +148,21 @@ func cdcMergePipeline(lake *lake) *dyn.Pipeline {
 	return pipeline
 }
 
+// cdcWatermarkPipeline is plain SCD1, plain SCD2 and SCD2 with merge
+// rules, each with a watermark one behind the newest integer sequence
+// (ADR-0056). The recorded epoch moves the watermark past a delete, so
+// the stages let a key go and their deltas list it as taken out.
+func cdcWatermarkPipeline(lake *lake) *dyn.Pipeline {
+	pipeline := dyn.NewPipeline("cdc_watermark", dyn.Storage(lake.storage))
+	events := pipeline.ReadFiles("user_files", lake.landing, dyn.JSON)
+	rules := []dyn.TableOption{dyn.Keys("id"), dyn.SequenceBy("seq"), dyn.DeleteWhen(dyn.Col("op").Eq("D")),
+		dyn.Except("op"), dyn.IntWatermark("seq", 1)}
+	pipeline.AutoCDC("users", events, rules...)
+	pipeline.AutoCDC("user_history", events, append(rules, dyn.SCD2())...)
+	pipeline.AutoCDC("user_visits", events, append(rules, dyn.SCD2(), dyn.OnUpdate("visits", "target.visits + source.visits"))...)
+	return pipeline
+}
+
 var medallionDays = [][]string{
 	{`{"id":1,"user":"a","amount":10}`, `{"id":2,"user":"b","amount":3}`, `{"id":3,"user":"a","amount":4}`},
 	{`{"id":4,"user":"a","amount":5}`, `{"id":5,"user":"c","amount":8}`},
@@ -218,6 +233,23 @@ func acidCases() []acidCase {
 			{`{"id":1,"name":null,"city":"rome","visits":2,"seq":3}`, `{"id":1,"name":"ann0","city":"bergen","visits":5,"seq":1}`,
 				`{"id":3,"name":"cy","city":"oslo","visits":1,"seq":1}`},
 			{`{"id":2,"name":"bo2","city":"oslo","visits":1,"seq":2}`, `{"id":4,"name":"di","city":"rome","visits":1,"seq":1}`},
+		},
+	}, {
+		// The recorded epoch moves the watermark past the delete of user 2,
+		// so that each stage takes the key out, and lets go of the events
+		// below it; a crash anywhere must leave the same rows, and user 2
+		// must come back as new in the run after. It has no late event:
+		// the reference runs the first two days as one epoch, in which no
+		// event is late (ADR-0029).
+		name:   "auto_cdc_watermark",
+		def:    func(lake *lake, _ int) *dyn.Pipeline { return cdcWatermarkPipeline(lake) },
+		tables: []string{"users", "user_history", "user_visits"},
+		days: [][]string{
+			{`{"id":1,"name":"ann","visits":1,"seq":1,"op":"U"}`, `{"id":2,"name":"bo","visits":1,"seq":1,"op":"U"}`,
+				`{"id":2,"name":null,"visits":null,"seq":2,"op":"D"}`},
+			{`{"id":1,"name":"ann2","visits":2,"seq":5,"op":"U"}`, `{"id":3,"name":"cy","visits":1,"seq":4,"op":"U"}`,
+				`{"id":1,"name":"ann3","visits":3,"seq":3,"op":"U"}`},
+			{`{"id":2,"name":"bo2","visits":4,"seq":6,"op":"U"}`, `{"id":4,"name":"di","visits":1,"seq":6,"op":"U"}`},
 		},
 	}, {
 		// Every table is managed, so the recorded epoch also holds the

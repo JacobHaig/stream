@@ -63,7 +63,11 @@ type scd1[T, K comparable] struct {
 	touches [scd1Shards]map[K]lastTouch
 	gone    [scd1Shards]int
 	sweep   ttlSweep
-	expired int64
+	expired int64 // the tombstones the last step dropped, by either bound
+
+	// With a watermark on the sequence (BoundedSCD1Stage): the floor, and
+	// what the last sweep below it saw.
+	bound seqBound
 }
 
 func newSCD1[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, ttl *StateTTL) *scd1[T, K] {
@@ -110,6 +114,7 @@ func (s *scd1[T, K]) reset(n int) {
 		}
 	}
 	s.resetTouches()
+	s.bound.known = false
 }
 
 // shardOf returns the shard of a key with that hash. The low bits pick the
@@ -240,6 +245,7 @@ func (s *scd1[T, K]) step(in zset.Batch[T]) (zset.Batch[T], error) {
 		return nil, err
 	}
 	s.dropTombstones()
+	s.dropPassed()
 	return out, nil
 }
 

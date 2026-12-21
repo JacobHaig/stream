@@ -170,12 +170,19 @@ CREATE STREAMING TABLE clicks (
 ) AS SELECT * FROM STREAM read_files('mem://clicks/', format => 'json');
 
 CREATE STREAMING TABLE exact (WATERMARK FOR ts AS ts) AS SELECT * FROM STREAM(clicks);
+
+CREATE STREAMING TABLE counted (WATERMARK FOR seq AS seq - 1000);
+CREATE FLOW counted_cdc AS AUTO CDC INTO counted FROM STREAM(clicks) KEYS (page) SEQUENCE BY seq;
 `)
 	want := lines(
 		"table clicks STREAMING TABLE",
 		"  expect has_page (page IS NOT NULL) on violation WARN",
 		"  watermark for event_time delay 10m0s",
 		"  scan source clicks_files = files(mem://clicks/, json)",
+		"table counted AUTO CDC SCD1",
+		"  watermark for seq delay 1000",
+		"  keys (page) sequence by seq",
+		"  scan clicks",
 		"table exact STREAMING TABLE",
 		"  watermark for ts delay 0s",
 		"  scan clicks",
@@ -324,6 +331,8 @@ func TestFileErrors(t *testing.T) {
 		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS ts + INTERVAL '1' MINUTE) AS SELECT * FROM a2;", "must be the column minus an interval"},
 		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS other) AS SELECT * FROM a2;", "must be computed from ts"},
 		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS ts - INTERVAL '-1' MINUTE) AS SELECT * FROM a2;", "cannot be negative"},
+		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS ts - -5) AS SELECT * FROM a2;", "cannot be negative"},
+		{"CREATE STREAMING TABLE s (WATERMARK FOR ts AS ts - 1.5) AS SELECT * FROM a2;", "minus an interval or a whole number"},
 		{"CREATE STREAMING TABLE s AS SELECT * FROM `/lake/t` AT (VERSION => 2);", "streaming table s cannot read /lake/t AT (...)"},
 		{"CREATE STREAMING TABLE s AS SELECT * FROM table_changes('/lake/t', 1, 2);", "streaming table s cannot read table_changes(...)"},
 		{"CREATE STREAMING TABLE s; CREATE FLOW f AS INSERT INTO s BY NAME SELECT * FROM `/lake/t` AT (VERSION => 2);", "streaming table s cannot read"},

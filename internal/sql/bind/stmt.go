@@ -258,7 +258,7 @@ func (binder *binder) watermark(create *ast.CreateTable, table *plan.Table) *pla
 		return nil
 	}
 	column := mark.Column.Name
-	hint := "write the column, or the column minus an interval, such as " + column + " - INTERVAL '5' MINUTE"
+	hint := "write the column, or the column minus an interval, such as " + column + " - INTERVAL '5' MINUTE, or for the integer SEQUENCE BY column of an AUTO CDC table minus a number, such as " + column + " - 1000"
 	bound := &plan.Watermark{Column: column, Pos: binder.pos(mark.Pos())}
 	ctx := &exprCtx{b: binder, clause: "a watermark"}
 	switch delay := ctx.expr(mark.Delay).(type) {
@@ -269,16 +269,27 @@ func (binder *binder) watermark(create *ast.CreateTable, table *plan.Table) *pla
 		}
 	case plan.Binary:
 		left, isColumn := delay.L.(plan.Col)
-		length, isInterval := delay.R.(plan.Interval)
-		if delay.Op != plan.OpSub || !isColumn || !isInterval || !strings.EqualFold(left.Name, column) || left.Table != "" {
-			binder.fail(mark.Delay.Pos(), "WATERMARK FOR "+column+" must be the column minus an interval", hint)
+		if delay.Op != plan.OpSub || !isColumn || !strings.EqualFold(left.Name, column) || left.Table != "" {
+			binder.fail(mark.Delay.Pos(), "WATERMARK FOR "+column+" must be the column minus an interval or a number", hint)
 			return nil
 		}
-		if length.Length < 0 {
+		switch length := delay.R.(type) {
+		case plan.Interval:
+			bound.Delay = length.Length
+		case plan.Lit:
+			if length.Value.Kind() != row.KindInt {
+				binder.fail(mark.Delay.Pos(), "WATERMARK FOR "+column+" must be the column minus an interval or a whole number", hint)
+				return nil
+			}
+			bound.Lag = length.Value.Int()
+		default:
+			binder.fail(mark.Delay.Pos(), "WATERMARK FOR "+column+" must be the column minus an interval or a number", hint)
+			return nil
+		}
+		if bound.Delay < 0 || bound.Lag < 0 {
 			binder.fail(mark.Delay.Pos(), "the delay of a watermark cannot be negative", hint)
 			return nil
 		}
-		bound.Delay = length.Length
 	default:
 		binder.fail(mark.Delay.Pos(), "WATERMARK FOR "+column+" must be the column minus an interval", hint)
 		return nil

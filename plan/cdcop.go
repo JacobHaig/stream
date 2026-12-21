@@ -84,6 +84,10 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 	if rules != nil && ttl != nil {
 		return nil, bindErr("%s is not supported with merge rules (ON UPDATE SET, IGNORE NULL UPDATES) yet", StateTTLProperty)
 	}
+	if t.Watermark != nil && ttl != nil {
+		return nil, bindErr("%s and a WATERMARK on the sequence both bound the deleted keys of AUTO CDC table %s; the watermark drops a tombstone exactly when no older event can come, so remove %s",
+			StateTTLProperty, quoteIdent(t.Name), StateTTLProperty)
+	}
 	cols := make([]relCol, len(pos))
 	identity := len(pos) == wIn
 	for i, p := range pos {
@@ -114,10 +118,12 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 	if ttl != nil {
 		o.keeps.ttl = ttl.text()
 	}
-	// A watermark on the sequence bounds the events that merge rules
-	// keep (sequenceWatermark). The rules that keep one row per key are
-	// bounded already, and the watermark only drops late events.
-	bounded := t.Watermark != nil && rules != nil && !history && !orderFreeRules(d)
+	// A watermark on the sequence bounds what the stage keeps
+	// (sequenceWatermark): the events of a table with merge rules or
+	// history, the tombstones of a plain table. The order-free rules keep
+	// one row per key and no tombstone, so they are bounded already, and
+	// the watermark only drops late events.
+	bounded := t.Watermark != nil && !(rules != nil && !history && orderFreeRules(d))
 	if bounded {
 		o.keeps.bound = t.Name + "." + t.Watermark.Column
 	}
@@ -181,6 +187,10 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 			return out
 		}
 		var n *dataflow.TableNode[row.Row, row.Row]
+		var floor func() (int64, bool)
+		if bounded {
+			floor = sequenceFloor(g.watermark(t.Name), seqKind)
+		}
 		if history {
 			version := func(r row.Row, from, to int64, current bool) row.Row {
 				end := row.Null()
@@ -189,20 +199,29 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 				}
 				return row.Concat(project(r), nStored, row.Make(seqValue(seqKind, from), end))
 			}
-			stage := dataflow.SCD2Stage(key, seq, isDelete, version)
-			if rules != nil {
+			var stage dataflow.Stage[row.Row, row.Row]
+			switch {
+			case rules != nil && bounded:
+				stage = dataflow.BoundedSCD2MergeStage(key, seq, isDelete, rules.merge, version, floor)
+			case rules != nil:
 				stage = dataflow.SCD2MergeStage(key, seq, isDelete, rules.merge, version)
+			case bounded:
+				stage = dataflow.BoundedSCD2Stage(key, seq, isDelete, version, floor)
+			default:
+				stage = dataflow.SCD2Stage(key, seq, isDelete, version)
 			}
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, stage)
 		} else if rules != nil && orderFreeRules(d) {
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD1FoldStage(key, seq, dataflow.CompareRows, rules.merge, project))
-		} else if bounded {
-			floor := sequenceFloor(g.watermark(t.Name), seqKind)
+		} else if rules != nil && bounded {
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.BoundedSCD1MergeStage(key, seq, isDelete, rules.merge, project, floor))
 		} else if rules != nil {
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD1MergeStage(key, seq, isDelete, rules.merge, project))
 		} else {
 			st := dataflow.SCD1Stage(key, seq, isDelete, ttl.tombstones(g))
+			if bounded {
+				st = dataflow.BoundedSCD1Stage(key, seq, isDelete, floor)
+			}
 			if !identity || !live {
 				st = dataflow.Project(st, project)
 			}
