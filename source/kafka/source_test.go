@@ -223,3 +223,93 @@ func TestFetchBoundaries(t *testing.T) {
 		t.Fatalf("failed to retry partial batch: %v, %v", batch, err)
 	}
 }
+
+func TestSparseEpochs(t *testing.T) {
+	fake := fixture()
+	fake.parts = []position{{0, 2050}}
+	// First a completely compacted batch, then a gap across the epoch
+	// boundary, then two surviving records split by the byte limit.
+	empty := makeBatch(0)
+	empty.LastOffsetDelta = 1023
+	tail := makeBatch(2049, kmsg.Record{Key: []byte("second")})
+	fake.fetch = func(_ int32, next int64) []byte {
+		switch {
+		case next < 1024:
+			return encodeBatch(empty)
+		case next <= 2048:
+			return append(records(2048, kmsg.Record{Key: []byte("first"), Value: []byte{}}), encodeBatch(tail)...)
+		default:
+			return encodeBatch(tail)
+		}
+	}
+	settings := Settings{MaxRecords: 1024, MaxBytes: 1}
+	src := fake.sourceWith(t, settings)
+	var from []byte
+	for index, expected := range []struct {
+		next int64
+		rows int
+	}{{1024, 0}, {2048, 0}, {2049, 1}, {2050, 1}} {
+		end := latest(t, src, from)
+		saved, err := src.decode(end)
+		if err != nil || saved.Partitions[0].Next != expected.next {
+			t.Fatalf("epoch %d: %s, %v", index, end, err)
+		}
+		batch, err := fake.source(t).Read(t.Context(), from, end)
+		if err != nil || len(batch.Rows) != expected.rows {
+			t.Fatalf("epoch %d: %v, %v", index, batch, err)
+		}
+		from = end
+	}
+	sample, err := plan.ReadSample(t.Context(), fake.source(t), 10, 100)
+	if err != nil || sample.Truncated || len(sample.Batch.Rows) != 2 {
+		t.Fatalf("sparse preview: %+v, %v", sample, err)
+	}
+	first, second := sample.Batch.Rows[0].Row, sample.Batch.Rows[1].Row
+	if first.Get(2) != row.Int(2048) || first.Get(4) != row.String("") || second.Get(2) != row.Int(2049) || second.Get(4) != row.Null() {
+		t.Fatalf("sparse rows: %v, %v", first, second)
+	}
+	// Compaction after planning must not silently change the replay.
+	fake.fetch = func(int32, int64) []byte { return encodeBatch(tail) }
+	if _, err := fake.source(t).Read(t.Context(), nil, from); !errors.Is(err, lostRange) {
+		t.Fatalf("missing planned row: %v", err)
+	}
+	if _, err := src.decode(bytes.Replace(from, []byte(`"Version":2`), []byte(`"Version":1`), 1)); !errors.Is(err, invalidOffset) {
+		t.Fatalf("old offset: %v", err)
+	}
+}
+
+// The broker can list several aborts by one producer out of order.
+// Each abort marker ends just its own transaction.
+func TestAbortMarkers(t *testing.T) {
+	data := kmsg.FetchResponseTopicPartition{AbortedTransactions: []kmsg.FetchResponseTopicPartitionAbortedTransaction{
+		{ProducerID: 7, FirstOffset: 4}, {ProducerID: 7, FirstOffset: 0},
+	}}
+	for offset := range int64(6) {
+		batch := makeBatch(offset, kmsg.Record{Value: []byte("data")})
+		if offset%2 == 1 {
+			key := []byte{0, 0, 0, 0}
+			if offset == 3 {
+				key[3] = 1
+			}
+			batch = makeBatch(offset, kmsg.Record{Key: key})
+			batch.Attributes = 0x20 // control
+		}
+		batch.ProducerID = 7
+		batch.Attributes |= 0x10 // transactional
+		data.RecordBatches = append(data.RecordBatches, encodeBatch(batch)...)
+	}
+	var visible []int64
+	var next int64
+	for batch, err := range decodeBatches(data, 0, nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range batch.records {
+			visible = append(visible, record.Offset)
+		}
+		next = batch.next
+	}
+	if next != 6 || !slices.Equal(visible, []int64{2}) {
+		t.Fatalf("visible %v, next %d", visible, next)
+	}
+}

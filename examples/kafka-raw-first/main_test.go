@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/uhstray-io/stream"
+	"github.com/uhstray-io/stream/engine"
 )
 
 // TestPipelineCompiles builds the pipeline before and after the edit of
@@ -67,5 +71,39 @@ revenue:
 		if !strings.Contains(runs[3], line) {
 			t.Errorf("run 3: want %q in\n%s", line, runs[3])
 		}
+	}
+}
+
+func TestCompactedPipeline(t *testing.T) {
+	t.Setenv("STREAM_KAFKA_DEMO_BROKERS", "kafka.invalid:9092")
+	t.Setenv("STREAM_KAFKA_DEMO_TLS", "false")
+	sql, err := os.ReadFile("compacted.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newPipeline(t.TempDir(), "customers", string(sql)).Compile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run the same flow offline. The empty CSV field is SQL NULL.
+	lake := t.TempDir()
+	offline := strings.Replace(string(sql), "read_kafka('demo', 'customers')", `read_manual('key,value,offset
+alice,old,0
+bob,kept,7
+alice,,9')`, 1)
+	pipeline := newPipeline(lake, "customers", offline)
+	runner := engine.New(engine.Checkpoints(filepath.Join(lake, "_checkpoints")))
+	if err := runner.Add(pipeline, engine.Triggered()); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := stream.ReadSnapshot(t.Context(), pipeline.TableLocation("customers"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := linesOf(snapshot, []string{"key", "value"}); len(got) != 1 || got[0] != "key=bob value=kept" {
+		t.Fatalf("after tombstone: %v", got)
 	}
 }
