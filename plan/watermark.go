@@ -320,12 +320,57 @@ func boundTest(build *gctx, bounds []entryBound) func() (func(row.Row) bool, boo
 	}
 }
 
-// watermarkOp is the node of a streaming table's watermark, between its
-// query and the table: it drops late rows and keeps the watermark. The
-// watermark column of its output gets the table's floor.
+// sequenceWatermark checks the watermark of an AUTO CDC table. It must be
+// on the column the table is sequenced by, and the table must be of SCD
+// type 1 with merge rules: those keep the events of each key, and the
+// watermark lets the stage fold the events below it into the key's row
+// (dataflow.BoundedSCD1MergeStage). Late events are handled as the late
+// rows of a streaming table: dropped and counted, or held back for the
+// quarantine table (LateRowsProperty).
+func sequenceWatermark(table *Table) error {
+	mark := table.Watermark
+	if table.Kind != AutoCDC || table.CDC == nil || !hasMergeRules(table.CDC) {
+		return at(bindErr("WATERMARK on AUTO CDC table %s needs SCD type 1 with merge rules (ON UPDATE SET or IGNORE NULL UPDATES): a watermark bounds the events those keep",
+			quoteIdent(table.Name)), mark.Pos)
+	}
+	sequence, isColumn := table.CDC.Sequence.(Col)
+	if !isColumn || sequence.Table != "" || !strings.EqualFold(sequence.Name, mark.Column) {
+		return at(bindErr("WATERMARK FOR %s on AUTO CDC table %s must be on its SEQUENCE BY column, %s",
+			quoteIdent(mark.Column), quoteIdent(table.Name), str(table.CDC.Sequence)), mark.Pos)
+	}
+	return nil
+}
+
+// sequenceFloor returns the floor of an AUTO CDC table's sequence that its
+// watermark gives: the smallest sequence, as the stage orders events (see
+// seqInt), that an event can still have, and false while there is no
+// watermark yet. A DATE sequence counts days and the watermark
+// microseconds; a division that rounds toward zero never gives more than
+// the first day the watermark lets in.
+func sequenceFloor(mark *dataflow.Watermark, kind row.Kind) func() (int64, bool) {
+	if kind != row.KindDate {
+		return mark.Load
+	}
+	const microsPerDay = int64(24 * time.Hour / time.Microsecond)
+	return func() (int64, bool) {
+		micros, known := mark.Load()
+		return micros / microsPerDay, known
+	}
+}
+
+// watermarkOp is the node of the watermark of a streaming table, or of the
+// sequence of an AUTO CDC table (sequenceWatermark), between its query and
+// the table: it drops late rows and keeps the watermark. The watermark
+// column of its output gets the table's floor.
 func (comp *compiler) watermarkOp(table *Table, input *op) (*op, error) {
 	mark := table.Watermark
-	if table.Kind != StreamingTable {
+	switch table.Kind {
+	case StreamingTable:
+	case AutoCDC, AutoCDCHistory:
+		if err := sequenceWatermark(table); err != nil {
+			return nil, err
+		}
+	default:
 		return nil, bindErr("WATERMARK needs a streaming table, and %s is a %s: a watermark bounds an append-only input", quoteIdent(table.Name), table.Kind)
 	}
 	if mark.Delay < 0 {

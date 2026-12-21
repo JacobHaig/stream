@@ -20,7 +20,9 @@ import (
 // The row is a function of the set of events, not of the order in which
 // they arrive: a late event is put at its place by sequence, and the rows
 // after it are folded again. So the stage keeps the events of each key,
-// as the SCD type 2 stage does, and not only its row.
+// as the SCD type 2 stage does, and not only its row. With a watermark on
+// the sequence, an SCD type 1 table keeps only the events above it
+// (cdcbound.go).
 
 // SCD1MergeStage returns the stage of an SCD type 1 table with merge rules:
 // one row per key, the fold of its events since its last delete. current
@@ -28,7 +30,12 @@ import (
 //
 // The stage keeps the events of each key from its last delete on. That
 // delete is the key's tombstone: an event older than it changes nothing.
+// BoundedSCD1MergeStage keeps only the events above a watermark.
 func SCD1MergeStage[T, K, O comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, merge func(target, source T) T, current func(T) O) Stage[T, O] {
+	return newSCD1Merge(key, seq, isDelete, merge, current)
+}
+
+func newSCD1Merge[T, K, O comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, merge func(target, source T) T, current func(T) O) *cdcMerge[T, K, O] {
 	version := func(folded T, _, _ int64, _ bool) O { return current(folded) }
 	return &cdcMerge[T, K, O]{key: key, seq: seq, isDelete: isDelete, merge: merge, version: version, hash: hasher[K]()}
 }
@@ -45,10 +52,20 @@ func SCD2MergeStage[T, K, O comparable](key func(T) K, seq func(T) int64, isDele
 // no sequence twice, and the folded row after the last of them when that
 // one is not a delete. The folded row is not saved: a restore folds the
 // events again.
+//
+// An SCD type 1 table with a watermark on its sequence keeps only the
+// events at or above it (see cdcbound.go). base is the folded row of the
+// events it let go, and hasBase says whether there is one: false when
+// there were none, or the last of them was a delete. The kept events fold
+// onto it. gone marks a key taken out of the state: the keyTable keeps its
+// place until it is built again.
 type mergeKey[T any] struct {
-	events []scd2Event[T]
-	last   T
-	live   bool
+	events  []scd2Event[T]
+	last    T
+	live    bool
+	base    T
+	hasBase bool
+	gone    bool
 }
 
 type cdcMerge[T, K, O comparable] struct {
@@ -63,6 +80,7 @@ type cdcMerge[T, K, O comparable] struct {
 	store    keyStore[K]  // the keys the state took from a batch
 	dirty    dirtyKeys[K] // keys changed since the last snapshot
 	counts   stateCount   // what the last step did to the keys
+	bound    mergeBound   // the watermark of an SCD type 1 table, if it has one
 }
 
 // fold walks events from index from on, starting from the folded row
@@ -133,8 +151,12 @@ func (stage *cdcMerge[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 		hash := stage.hash(key)
 		place := stage.state.find(hash, key)
 		var old mergeKey[T]
+		revived := false
 		if place >= 0 {
 			old = stage.state.at(place).value
+			if revived = old.gone; revived {
+				old = mergeKey[T]{}
+			}
 		}
 		fresh := newEvents(old.events, events[key], stage.seq, stage.isDelete)
 		if len(fresh) == 0 {
@@ -162,11 +184,15 @@ func (stage *cdcMerge[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 		if place < 0 {
 			place = stage.state.add(hash, stage.store.add(key), mergeKey[T]{})
 		}
+		if revived {
+			stage.bound.gone--
+		}
 		entry := stage.state.at(place)
 		entry.value = next
 		stage.counts.changed()
 		stage.dirty.add(entry.key, stage.state.size())
 	}
+	stage.sweep()
 	return zset.Consolidate(out), nil
 }
 
@@ -174,14 +200,19 @@ func (stage *cdcMerge[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 // events are now merged (from its last delete on), and appends the change
 // of its row to out.
 func (stage *cdcMerge[T, K, O]) stepCurrent(out zset.Batch[O], old mergeKey[T], merged, fresh []scd2Event[T]) (mergeKey[T], zset.Batch[O]) {
-	next := mergeKey[T]{events: merged}
-	var none T
+	next := mergeKey[T]{events: merged, base: old.base, hasBase: old.hasBase}
+	if merged[0].Delete {
+		// The row starts again at the delete: the events let go before
+		// it count no more.
+		var none T
+		next.base, next.hasBase = none, false
+	}
 	if count := len(old.events); count > 0 && fresh[0].Seq > old.events[count-1].Seq && len(merged) == count+len(fresh) {
 		// The new events all come after the old ones: fold them onto the
 		// row the key has.
 		next.last, next.live = stage.fold(merged, count, math.MaxInt64, old.last, old.live, nil)
 	} else {
-		next.last, next.live = stage.fold(merged, 0, math.MaxInt64, none, false, nil)
+		next.last, next.live = stage.fold(merged, 0, math.MaxInt64, next.base, next.hasBase, nil)
 	}
 	if old.live && next.live && old.last == next.last {
 		return next, out
@@ -244,11 +275,11 @@ func (stage *cdcMerge[T, K, O]) stepHistory(out zset.Batch[O], old mergeKey[T], 
 }
 
 func (stage *cdcMerge[T, K, O]) stateful() bool { return true }
-func (stage *cdcMerge[T, K, O]) stateSize() int { return stage.state.size() }
+func (stage *cdcMerge[T, K, O]) stateSize() int { return stage.state.size() - stage.bound.gone }
 
 // stateChanges returns the keys whose events the last step changed, new
-// keys included. A key is never taken out of the state: a delete is kept
-// as the key's tombstone, so removed is always 0.
+// keys included. A delete is kept as the key's tombstone, so removed is
+// always 0: only a watermark takes a key out (stateExpired).
 func (stage *cdcMerge[T, K, O]) stateChanges() (updated, removed int64) {
 	return stage.counts.changes()
 }
@@ -259,17 +290,33 @@ func (stage *cdcMerge[T, K, O]) stateMemory() int64 {
 
 func (stage *cdcMerge[T, K, O]) rowKeys() []func(row.Row) row.Row { return rowKeyFuncs(stage.key) }
 
-// all returns the events of every key as one map (for the gob format).
-func (stage *cdcMerge[T, K, O]) all() map[K][]scd2Event[T] {
-	histories := make(map[K][]scd2Event[T], stage.state.size())
-	for entry := range stage.state.entries() {
-		histories[entry.key] = entry.value.events
-	}
-	return histories
+// mergeStateVersion is the first state version whose layout this stage
+// reads: per key, the folded row of the events a watermark let go, then
+// the events kept; and a delta that lists the keys it took out. A state of
+// an earlier version holds only events, and is refused, never read as if
+// it had no folded row.
+const mergeStateVersion = 5
+
+// savedMerge is the saved state of one key in the gob format.
+type savedMerge[T any] struct {
+	Events  []scd2Event[T]
+	Base    T
+	HasBase bool
 }
 
-// snapshot writes the events of every key in the layout of the SCD type 2
-// state. The folded rows are not written.
+// all returns the state of every key as one map (for the gob format).
+func (stage *cdcMerge[T, K, O]) all() map[K]savedMerge[T] {
+	keys := make(map[K]savedMerge[T], stage.stateSize())
+	for entry := range stage.state.entries() {
+		if value := &entry.value; !value.gone {
+			keys[entry.key] = savedMerge[T]{Events: value.events, Base: value.base, HasBase: value.hasBase}
+		}
+	}
+	return keys
+}
+
+// snapshot writes the whole state: per key, its folded row if it has
+// one, and its events. The rows the events fold to are not written.
 func (stage *cdcMerge[T, K, O]) snapshot(writer io.Writer) error {
 	keyCodec, ok1 := codecOf[K]()
 	rowCodec, ok2 := codecOf[T]()
@@ -277,19 +324,44 @@ func (stage *cdcMerge[T, K, O]) snapshot(writer io.Writer) error {
 		return encodeState(writer, stage.all())
 	}
 	state := newStateWriter(writer)
-	state.count(stage.state.size())
+	state.bool(true) // the whole state
+	state.count(stage.stateSize())
 	for entry := range stage.state.entries() {
-		putSCD2(state, &entry.key, entry.value.events, keyCodec, rowCodec)
+		if !entry.value.gone {
+			putMerge(state, &entry.key, &entry.value, keyCodec, rowCodec)
+		}
 	}
+	state.count(0) // no keys taken out
 	return state.close()
 }
 
-// put sets the events of a key and folds them for its row.
-func (stage *cdcMerge[T, K, O]) put(key K, events []scd2Event[T]) {
-	var none T
-	entry := mergeKey[T]{events: events}
-	entry.last, entry.live = stage.fold(events, 0, math.MaxInt64, none, false, nil)
-	stage.state.put(stage.hash(key), key, entry)
+func putMerge[T, K any](writer *stateWriter, key *K, value *mergeKey[T], keyCodec codec[K], rowCodec codec[T]) {
+	keyCodec.put(writer, key)
+	writer.bool(value.hasBase)
+	if value.hasBase {
+		rowCodec.put(writer, &value.base)
+	}
+	writer.count(len(value.events))
+	for index := range value.events {
+		event := &value.events[index]
+		writer.varint(event.Seq)
+		writer.bool(event.Delete)
+		rowCodec.put(writer, &event.Row)
+	}
+}
+
+// put sets the state of a key and folds its events for its row.
+func (stage *cdcMerge[T, K, O]) put(key K, value mergeKey[T]) {
+	value.last, value.live = stage.fold(value.events, 0, math.MaxInt64, value.base, value.hasBase, nil)
+	hash := stage.hash(key)
+	if place := stage.state.find(hash, key); place >= 0 {
+		if stage.state.at(place).value.gone {
+			stage.bound.gone--
+		}
+		stage.state.at(place).value = value
+		return
+	}
+	stage.state.add(hash, key, value)
 }
 
 func (stage *cdcMerge[T, K, O]) restore(reader io.Reader) error {
@@ -301,11 +373,11 @@ func (stage *cdcMerge[T, K, O]) restore(reader io.Reader) error {
 		stage.reset(0)
 		err = stage.read(saved)
 	} else {
-		var histories map[K][]scd2Event[T]
-		if err = decodeState(bytes.NewReader(saved), &histories); err == nil {
-			stage.reset(len(histories))
-			for key, events := range histories {
-				stage.put(key, events)
+		var keys map[K]savedMerge[T]
+		if err = decodeState(bytes.NewReader(saved), &keys); err == nil {
+			stage.reset(len(keys))
+			for key, value := range keys {
+				stage.put(key, mergeKey[T]{events: value.Events, base: value.Base, hasBase: value.HasBase})
 			}
 		}
 	}
@@ -319,6 +391,7 @@ func (stage *cdcMerge[T, K, O]) restore(reader io.Reader) error {
 // reset empties the state, with room for about count keys.
 func (stage *cdcMerge[T, K, O]) reset(count int) {
 	stage.state, stage.store = keyTable[K, mergeKey[T]]{}, keyStore[K]{}
+	stage.bound.restart()
 	if count > 0 {
 		stage.state.reserve(count)
 	}
@@ -335,24 +408,40 @@ func (stage *cdcMerge[T, K, O]) read(saved []byte) error {
 	if err != nil {
 		return err
 	}
+	if reader.version < mergeStateVersion {
+		return fmt.Errorf("%w: version %d holds the events of each key without the row a watermark folds them to (version %d); a full refresh rebuilds it",
+			ErrStateFormat, reader.version, mergeStateVersion)
+	}
+	if whole := reader.bool(); whole {
+		stage.reset(0)
+	}
 	count := reader.count()
 	if stage.state.size() == 0 {
 		stage.reset(count)
 	}
 	for range count {
 		key := keyCodec.get(reader)
-		events := make([]scd2Event[T], reader.count())
-		for index := range events {
-			events[index].Seq = reader.varint()
-			events[index].Delete = reader.bool()
-			events[index].Row = rowCodec.get(reader)
+		var value mergeKey[T]
+		if value.hasBase = reader.bool(); value.hasBase {
+			value.base = rowCodec.get(reader)
+		}
+		value.events = make([]scd2Event[T], reader.count())
+		for index := range value.events {
+			value.events[index].Seq = reader.varint()
+			value.events[index].Delete = reader.bool()
+			value.events[index].Row = rowCodec.get(reader)
 		}
 		if reader.err != nil {
 			break
 		}
-		if len(events) > 0 {
-			stage.put(key, events)
+		stage.put(key, value)
+	}
+	for range reader.count() {
+		key := keyCodec.get(reader)
+		if reader.err != nil {
+			break
 		}
+		stage.drop(key)
 	}
 	return reader.done()
 }
@@ -367,19 +456,34 @@ func (stage *cdcMerge[T, K, O]) deltas() deltaNode {
 }
 
 // snapshotDelta writes the keys changed since the last snapshot, with all
-// their events, in the form of a full snapshot: restoreDelta sets them.
+// their state, and the keys taken out: restoreDelta sets the first and
+// takes out the others.
 func (stage *cdcMerge[T, K, O]) snapshotDelta(writer io.Writer) error {
 	if stage.dirty.all {
 		return stage.snapshot(writer)
 	}
 	keyCodec, _ := codecOf[K]()
 	rowCodec, _ := codecOf[T]()
-	keys := stage.dirty.unique()
+	var kept []int
+	var dropped []K
+	for _, key := range stage.dirty.unique() {
+		place := stage.state.find(stage.hash(key), key)
+		if place < 0 || stage.state.at(place).value.gone {
+			dropped = append(dropped, key)
+			continue
+		}
+		kept = append(kept, place)
+	}
 	state := newStateWriter(writer)
-	state.count(len(keys))
-	for index := range keys {
-		place := stage.state.find(stage.hash(keys[index]), keys[index])
-		putSCD2(state, &keys[index], stage.state.at(place).value.events, keyCodec, rowCodec)
+	state.bool(false) // only the keys that changed
+	state.count(len(kept))
+	for _, place := range kept {
+		entry := stage.state.at(place)
+		putMerge(state, &entry.key, &entry.value, keyCodec, rowCodec)
+	}
+	state.count(len(dropped))
+	for index := range dropped {
+		keyCodec.put(state, &dropped[index])
 	}
 	return state.close()
 }

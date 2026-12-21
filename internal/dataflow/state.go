@@ -35,9 +35,14 @@ import (
 //     the order of the events holds one row per key (cdcFold, ADR-0048),
 //     where it held the events of each key. That stage refuses an earlier
 //     version; every other stage writes as in version 3 and reads 1 to 3.
+//   - 5: the state of an AUTO CDC table with merge rules that keeps events
+//     (cdcMerge) holds, per key, the row its events below a watermark fold
+//     to, and its delta says when it is whole and lists the keys it took
+//     out. That stage refuses an earlier version; the stages that keep one
+//     row per key read 4 and 5, and every other stage reads 1 to 5.
 const (
 	stateMagic      = 0xB1
-	stateVersion    = 4
+	stateVersion    = 5
 	minStateVersion = 1
 )
 

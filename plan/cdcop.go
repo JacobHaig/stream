@@ -114,6 +114,13 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 	if ttl != nil {
 		o.keeps.ttl = ttl.text()
 	}
+	// A watermark on the sequence bounds the events that merge rules
+	// keep (sequenceWatermark). The rules that keep one row per key are
+	// bounded already, and the watermark only drops late events.
+	bounded := t.Watermark != nil && rules != nil && !history && !orderFreeRules(d)
+	if bounded {
+		o.keeps.bound = t.Name + "." + t.Watermark.Column
+	}
 	// Lineage. A stored column is the event column it was taken from. The
 	// history columns are generated, and hold the sequence value. The
 	// keys, the sequence and the delete rule are indirect: they decide
@@ -189,6 +196,9 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, stage)
 		} else if rules != nil && orderFreeRules(d) {
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD1FoldStage(key, seq, dataflow.CompareRows, rules.merge, project))
+		} else if bounded {
+			floor := sequenceFloor(g.watermark(t.Name), seqKind)
+			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.BoundedSCD1MergeStage(key, seq, isDelete, rules.merge, project, floor))
 		} else if rules != nil {
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD1MergeStage(key, seq, isDelete, rules.merge, project))
 		} else {
@@ -197,6 +207,9 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 				st = dataflow.Project(st, project)
 			}
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, st)
+		}
+		if late := lateTest(t, q.rel, g); late != nil {
+			n.QuarantineLate(late)
 		}
 		n.SetGates(*gates)
 		return g.node(o.explain, dataflow.NewRowTable(n, []*row.Schema{in.schema}, o.schema, schema, detail))

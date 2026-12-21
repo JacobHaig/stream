@@ -533,6 +533,13 @@ late rows on, still counted, and the table node holds them back under the
 rule `watermark` before its expectations run, judged against the
 watermark the epoch began with (`Watermark.Late`).
 
+An AUTO CDC table of SCD type 1 with merge rules may declare a watermark
+on its `SEQUENCE BY` column (ADR-0050). Late events are dropped or held
+back as above. The merge stage folds each key's events below the
+watermark into one row, keeps the events above it, and takes out a key
+deleted below it (`internal/dataflow/cdcbound.go`). Its state (binary
+version 5) holds that row per key, and refuses an earlier version.
+
 SUM, AVG, VAR and STDDEV put a format mark before their saved groups: one
 for exact sums, another when they keep a decimal sum (`plan/agg.go`). An
 aggregate with no sum has no mark.
