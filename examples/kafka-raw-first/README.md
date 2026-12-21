@@ -114,3 +114,26 @@ seldom changes. Every query you will edit reads the raw table.
 
 See [the Kafka source](../../source/kafka/README.md) for the settings and
 the limits.
+
+## Apply tombstones from a compacted topic
+
+[compacted.sql](compacted.sql) is a separate pipeline for a keyed
+`customers` topic on the same `demo` profile. The Go command above runs
+`orders.sql`. Use the compacted example when each value replaces the
+previous value for that customer.
+
+The raw table keeps the key, value and broker offset. AUTO CDC uses
+`KEYS (key)` and `SEQUENCE BY offset`. Give each customer a non-null key
+and always send that key to the same partition. Offsets from different
+partitions do not define an order. Keep the partition mapping stable.
+
+| Offset | Key | Value | Effect on customers |
+| --- | --- | --- | --- |
+| 0 | alice | old | Insert alice |
+| 7 | bob | kept | Insert bob |
+| 9 | alice | NULL | Delete alice |
+
+`APPLY AS DELETE WHEN value IS NULL` matches a Kafka tombstone. A zero-byte
+string is a value and keeps the customer. Gaps need no special handling.
+Retain tombstones long enough for the reader to catch up after an outage.
+Compaction can remove a change before the raw table sees it.

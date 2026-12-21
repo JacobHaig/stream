@@ -23,7 +23,7 @@ const maxPartitions = 1024
 // Settings are the options of one Kafka source. The zero value takes the
 // defaults.
 type Settings struct {
-	// MaxRecords bounds the records of one epoch, at least 1,024.
+	// MaxRecords bounds offsets per epoch, including gaps, at least 1,024.
 	MaxRecords int64
 	// MaxBytes bounds the key, value and header bytes of one epoch. An
 	// epoch takes at least one record from each partition with new

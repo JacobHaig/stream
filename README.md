@@ -126,7 +126,7 @@ update a supported pipeline already loaded by the service.
 | --- | --- | --- |
 | Local or S3 landing files | `read_files('landing/orders', format => 'json')` | Use a server path or an `s3://` URL. CSV is also supported. |
 | Azure Data Lake Gen2 | `read_files('abfss://landing@mylake.dfs.core.windows.net/orders/', format => 'csv')` | [Read-only SAS or account key](storage/adls/README.md) on the server. |
-| Kafka | `read_kafka('sales', 'orders')` | [Named profile](source/kafka/README.md) with TLS by default. Use a contiguous, non-transactional topic with UTF-8 keys and values. See [Read a Kafka topic](#read-a-kafka-topic). |
+| Kafka | `read_kafka('sales', 'orders')` | [Named profile](source/kafka/README.md) with TLS by default. Reads committed records with UTF-8 keys and values, including on compacted topics. See [Read a Kafka topic](#read-a-kafka-topic). |
 | Delta Lake | `read_delta('lake/orders')` | Select the folder containing `_delta_log`. A Stream catalog table uses its own storage format. |
 
 Delta reads start with a snapshot and track added and removed files.
@@ -163,10 +163,13 @@ FROM STREAM(orders_raw);
 - An epoch reads up to `maxRecordsPerEpoch` records (default 100,000) and
   about `maxBytesPerEpoch` bytes (default 32 MiB). A recompute reads the
   topic in pieces of that size and commits them as one epoch.
-- A replay after a crash reads the same records: the checkpoint names the
-  exact offsets.
-- Compacted and transactional topics are refused: a gap in the offsets or
-  a transactional record fails the read.
+- Reads use `read_committed`. Open transactions hold back the partition.
+  Aborted records and control markers never appear in the table.
+- Compaction can leave gaps in offsets. Tombstones have a NULL value.
+  [Use AUTO CDC to apply deletes](examples/kafka-raw-first/compacted.sql).
+- Keep records long enough for crash recovery. A replay fails if retention
+  or compaction removes a record it needs. Older Kafka checkpoints require
+  a full refresh.
 
 The settings, limits and measured throughput are in the
 [Kafka source README](source/kafka/README.md).
