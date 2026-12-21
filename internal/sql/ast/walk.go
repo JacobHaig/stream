@@ -145,6 +145,11 @@ func Walk(v Visitor, n Node) {
 			Walk(v, it)
 		}
 		Walk(v, n.From)
+		for _, view := range n.Lateral {
+			Walk(v, view.Call)
+			walkIdent(v, view.Table)
+			walkIdents(v, view.Columns)
+		}
 		walkExpr(v, n.Where)
 		for _, g := range n.GroupBy {
 			Walk(v, g)

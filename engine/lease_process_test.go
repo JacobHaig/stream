@@ -97,8 +97,11 @@ func TestHoldOfAKilledProcessIsFreeAtOnce(t *testing.T) {
 
 	root := openRoot(t, lake.ckpt)
 	generation, record, found, err := readLatestLease(t.Context(), root)
-	if err != nil || !found || record.PID != child.Process.Pid || record.Machine != thisMachine() || record.Expires.Before(time.Now().Add(30*time.Minute)) {
+	if err != nil || !found || record.PID != child.Process.Pid || record.Expires.Before(time.Now().Add(30*time.Minute)) {
 		t.Fatalf("the killed child's hold: %+v, found %v, %v", record, found, err)
+	}
+	if record.Machine != thisMachine() {
+		t.Fatalf("lease machine of child %q differs from parent %q", record.Machine, thisMachine())
 	}
 	for _, other := range []struct{ name, machine string }{
 		{"another machine", "another-host boot 00"},

@@ -125,7 +125,7 @@ func (c *exprCtx) node(e ast.Expr) plan.Expr {
 		if !ok {
 			return null
 		}
-		return plan.Cast{X: c.expr(e.X), To: typ.kind, Precision: typ.precision, Scale: typ.scale}
+		return plan.Cast{X: c.expr(e.X), To: typ.kind, Precision: typ.precision, Scale: typ.scale, Nested: typ.nested}
 	case *ast.FuncCall:
 		return c.call(e)
 	case *ast.InSubquery, *ast.Exists:
@@ -285,17 +285,26 @@ func KindOf(name string) (row.Kind, bool) {
 	return 0, false
 }
 
-// sqlType is a type a SQL statement names: a kind, and for DECIMAL its
-// precision and scale.
+// sqlType holds the full type a SQL statement names.
 type sqlType struct {
 	kind             row.Kind
 	precision, scale int
+	nested           string
 }
 
 // typeOf returns the type a SQL type names. It refuses FLOAT and REAL:
 // Spark reads them as a 4-byte float and other dialects as 8 bytes, and
 // reading one as a DOUBLE would quietly change a ported pipeline's numbers.
 func (b *binder) typeOf(t *ast.DataType) (sqlType, bool) {
+	switch t.Name {
+	case "ARRAY", "STRUCT", "MAP":
+		typ, err := row.ParseDDL(ast.String(t))
+		if err != nil {
+			b.fail(t.Pos(), err.Error(), "")
+			return sqlType{}, false
+		}
+		return sqlType{kind: typ.Kind, nested: typ.String()}, true
+	}
 	if t.Name == "FLOAT" {
 		b.fail(t.Pos(), "type FLOAT (or REAL) is not supported: Spark reads it as a 4-byte float and other SQL dialects as 8 bytes",
 			"write DOUBLE for an 8-byte float, or DECIMAL(p, s) for exact numbers")
@@ -375,6 +384,29 @@ func (c *exprCtx) call(e *ast.FuncCall) plan.Expr {
 	}
 	b.checkCall(f, e)
 	return plan.Call{Name: f.Name, Args: c.exprs(e.Args), Pos: c.b.pos(e.Pos())}
+}
+
+// lateralView projects all input columns alongside one generator. Its
+// output is the input to the next view, WHERE and GROUP BY.
+func (binder *binder) lateralView(input plan.Node, view ast.LateralView) plan.Node {
+	call := *view.Call
+	function, found := funcs.Lookup(call.Name)
+	if !found || function.Class != funcs.Generator {
+		binder.fail(call.Pos(), "LATERAL VIEW needs a generator", "use explode or posexplode")
+		return input
+	}
+	if view.Outer && !strings.HasSuffix(call.Name, "_outer") {
+		call.Name += "_outer"
+	}
+	scope := exprCtx{b: binder, clause: "LATERAL VIEW", top: &call}
+	item := plan.Item{Expr: scope.expr(&call)}
+	if view.Table != nil {
+		item.Table = view.Table.Name
+	}
+	for _, column := range view.Columns {
+		item.Generated = append(item.Generated, column.Name)
+	}
+	return plan.Project{Input: input, Items: []plan.Item{{Star: true}, item}}
 }
 
 // gateArgs binds the arguments of a gate rule. Besides expressions they

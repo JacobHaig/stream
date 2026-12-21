@@ -186,6 +186,18 @@ func acidCases() []acidCase {
 		tables: medallionTables,
 		days:   medallionDays,
 	}, {
+		name: "nested",
+		def: func(lake *lake, _ int) *dyn.Pipeline {
+			pipeline := dyn.NewPipeline("nested", dyn.Storage(lake.storage))
+			orders := pipeline.ReadFiles("raw", lake.landing, dyn.JSON)
+			pipeline.StreamingTable("orders", orders.SelectExpr("id", "named_struct('amounts', array(amount, NULL), 'users', map('buyer', user)) AS body"),
+				dyn.Expect("has_buyer", "element_at(body.users, 'buyer') IS NOT NULL", dyn.Fail))
+			pipeline.MaterializedView("totals", pipeline.ReadTable("orders").GroupBy("body").Agg(dyn.Count().As("n")))
+			return pipeline
+		},
+		tables: []string{"orders", "totals"},
+		days:   medallionDays,
+	}, {
 		name:   "auto_cdc",
 		def:    func(lake *lake, _ int) *dyn.Pipeline { return cdcPipeline(lake) },
 		tables: []string{"users", "per_city"},

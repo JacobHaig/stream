@@ -442,8 +442,8 @@ func (b exprBinder) bind(e Expr) (bexpr, error) {
 		if !e.To.Valid() {
 			return bexpr{}, bindErr("%s: invalid type", e)
 		}
-		if e.To.Nested() {
-			return bexpr{}, bindErr("%s: CAST to %s is not supported; use from_json to read JSON text into a nested type", e, sqlType(e.To))
+		if e.To.Nested() || x.kind.Nested() {
+			return bindNestedCast(e, x)
 		}
 		to, f, text := e.To, x.eval, e.String()
 		target := decimalType{precision: e.Precision, scale: e.Scale}
