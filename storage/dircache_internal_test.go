@@ -32,7 +32,7 @@ func forgetCachedDirs(t *testing.T) {
 	})
 }
 
-func listKeys(t *testing.T, bucket *Local, prefix string) []string {
+func listedKeys(t *testing.T, bucket *Local, prefix string) []string {
 	t.Helper()
 	var keys []string
 	for info, err := range bucket.List(t.Context(), prefix) {
@@ -72,7 +72,7 @@ func TestLargeDirectoryListsFromCache(t *testing.T) {
 	bucket := manyFolders(t)
 	want := []string{"p000123/commits/0001.json"}
 	for _, prefix := range []string{"p000123/", "p000123/commits/", "p000123/co", "p000123"} {
-		if got := listKeys(t, bucket, prefix); !slices.Equal(got, want) {
+		if got := listedKeys(t, bucket, prefix); !slices.Equal(got, want) {
 			t.Errorf("List(%q) = %v, want %v", prefix, got, want)
 		}
 	}
@@ -83,11 +83,11 @@ func TestLargeDirectoryListsFromCache(t *testing.T) {
 		t.Fatal("the large root was not cached")
 	}
 	// A prefix that is part of a name matches several folders, in order.
-	got := listKeys(t, bucket, "p00100")
+	got := listedKeys(t, bucket, "p00100")
 	if len(got) != 10 || !slices.IsSorted(got) || !strings.HasPrefix(got[0], "p001000/") {
 		t.Errorf("List(p00100) = %v, want the 10 folders p001000 to p001009", got)
 	}
-	if all := listKeys(t, bucket, ""); len(all) != largeDir+10 {
+	if all := listedKeys(t, bucket, ""); len(all) != largeDir+10 {
 		t.Errorf("List of everything found %d keys, want %d", len(all), largeDir+10)
 	}
 }
@@ -97,21 +97,21 @@ func TestLargeDirectoryListsFromCache(t *testing.T) {
 func TestLargeDirectoryCacheSeesChanges(t *testing.T) {
 	forgetCachedDirs(t)
 	bucket := manyFolders(t)
-	if got := listKeys(t, bucket, "zzz/"); len(got) != 0 {
+	if got := listedKeys(t, bucket, "zzz/"); len(got) != 0 {
 		t.Fatalf("List(zzz/) = %v before it exists", got)
 	}
 	if err := bucket.Put(t.Context(), "zzz/0001.json", strings.NewReader("{}")); err != nil {
 		t.Fatal(err)
 	}
-	if got := listKeys(t, bucket, "zzz/"); !slices.Equal(got, []string{"zzz/0001.json"}) {
+	if got := listedKeys(t, bucket, "zzz/"); !slices.Equal(got, []string{"zzz/0001.json"}) {
 		t.Errorf("a folder added after caching is missing: List(zzz/) = %v", got)
 	}
 	settleDir(t, bucket.Root())
-	listKeys(t, bucket, "p000001/") // cache the root again
+	listedKeys(t, bucket, "p000001/") // cache the root again
 	if err := os.RemoveAll(filepath.Join(bucket.Root(), "p000001")); err != nil {
 		t.Fatal(err)
 	}
-	if got := listKeys(t, bucket, "p000001/"); len(got) != 0 {
+	if got := listedKeys(t, bucket, "p000001/"); len(got) != 0 {
 		t.Errorf("a removed folder is still listed: %v", got)
 	}
 }
@@ -125,7 +125,7 @@ func TestRecentlyChangedDirectoryIsNotCached(t *testing.T) {
 	if err := os.Chtimes(bucket.Root(), now, now); err != nil {
 		t.Fatal(err)
 	}
-	listKeys(t, bucket, "p000001/")
+	listedKeys(t, bucket, "p000001/")
 	dirCache.lock.Lock()
 	_, cached := dirCache.dirs[bucket.Root()]
 	dirCache.lock.Unlock()
