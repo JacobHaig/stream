@@ -138,19 +138,19 @@ func readEntries(dir, rest string) ([]walkEntry, error) {
 		return entries, nil
 	}
 	readStart := time.Now()
-	des, err := retryTransient(func() ([]fs.DirEntry, error) { return readDir(dir) })
+	dirEntries, err := retryTransient(func() ([]fs.DirEntry, error) { return readDir(dir) })
 	if err != nil {
 		return nil, err
 	}
-	all := make([]walkEntry, 0, len(des))
+	all := make([]walkEntry, 0, len(dirEntries))
 	hasLinks := false
-	for _, de := range des {
-		name := de.Name()
+	for _, dirEntry := range dirEntries {
+		name := dirEntry.Name()
 		if name == tmpDirName {
 			continue
 		}
-		entry := walkEntry{name: name, sortKey: name, path: filepath.Join(dir, name), isDir: de.IsDir()}
-		if de.Type()&fs.ModeSymlink != 0 {
+		entry := walkEntry{name: name, sortKey: name, path: filepath.Join(dir, name), isDir: dirEntry.IsDir()}
+		if dirEntry.Type()&fs.ModeSymlink != 0 {
 			hasLinks = true
 			info, err := os.Stat(entry.path)
 			if err != nil || info.IsDir() {
