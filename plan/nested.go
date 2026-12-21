@@ -3,11 +3,13 @@ package plan
 import (
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
 )
 
@@ -117,7 +119,33 @@ func (binder exprBinder) subscript(expression Subscript) (bexpr, error) {
 	if err != nil {
 		return bexpr{}, err
 	}
-	text := expression.String()
+	return collectionAccess(inner, key, expression.String(), false)
+}
+
+func bindSize(call Call, args []bexpr) (bexpr, error) {
+	if err := need(call, args, 0, "an ARRAY or a MAP", collectionKind); err != nil {
+		return bexpr{}, err
+	}
+	evaluate := args[0].eval
+	return bexpr{kind: row.KindInt, eval: func(input row.Row) row.Value {
+		value := evaluate(input)
+		if value.IsNull() {
+			return vNull
+		}
+		return row.Int(int64(value.Len()))
+	}}, nil
+}
+
+func collectionKind(kind row.Kind) bool { return kind == row.KindArray || kind == row.KindMap }
+
+func bindElementAt(call Call, args []bexpr) (bexpr, error) {
+	if !collectionKind(args[0].kind) {
+		return bexpr{}, bindErr("%s: element_at needs an ARRAY or a MAP", call)
+	}
+	return collectionAccess(args[0], args[1], call.String(), true)
+}
+
+func collectionAccess(inner, key bexpr, text string, oneBased bool) (bexpr, error) {
 	evaluate, keyOf := inner.eval, key.eval
 	out := bexpr{col: -1, text: text, volatile: inner.volatile || key.volatile}
 	switch inner.kind {
@@ -130,7 +158,18 @@ func (binder exprBinder) subscript(expression Subscript) (bexpr, error) {
 			if value.Kind() != row.KindArray || index.Kind() != row.KindInt {
 				return vNull
 			}
-			if position := index.Int(); position >= 0 && position < int64(value.Len()) {
+			position := index.Int()
+			if oneBased {
+				switch {
+				case position == 0:
+					dataflow.Raise(fmt.Errorf("%s: array indices start at 1", text))
+				case position < 0:
+					position += int64(value.Len())
+				default:
+					position--
+				}
+			}
+			if position >= 0 && position < int64(value.Len()) {
 				return value.Element(int(position))
 			}
 			return vNull
@@ -390,4 +429,193 @@ func readJSONArray(decoder *jsontext.Decoder, typ row.Type) (row.Value, error) {
 		return vNull, err
 	}
 	return row.Array(elements...), nil
+}
+
+// Nested types have no NULL-only element type. Empty collections and
+// untyped NULL fields therefore use STRING unless a value supplies a type.
+func nestedPart(typ exprType) row.Type {
+	if typ.kind == row.KindNull {
+		return row.Type{Kind: row.KindString}
+	}
+	return typ.rowType()
+}
+
+// Validate the complete type before folding. A constructor can push a valid
+// element past the nesting limit, or repeat a field name.
+func constructor(call Call, typ row.Type, evaluate func(row.Row) row.Value) (bexpr, error) {
+	if _, err := row.ParseType(typ.String()); err != nil {
+		return bexpr{}, bindErr("%s: %v", call, err)
+	}
+	return bexpr{eval: evaluate}.typed(typeOf(typ)), nil
+}
+
+func bindArray(call Call, args []bexpr) (bexpr, error) {
+	return bindCollection(call, args, row.KindArray)
+}
+
+func bindMap(call Call, args []bexpr) (bexpr, error) {
+	return bindCollection(call, args, row.KindMap)
+}
+
+func bindCollection(call Call, args []bexpr, kind row.Kind) (bexpr, error) {
+	typ := row.Type{Kind: kind}
+	var keys []func(row.Row) row.Value
+	values := args
+	if kind == row.KindMap {
+		if len(args)%2 != 0 {
+			return bexpr{}, bindErr("%s: map needs key and value pairs", call)
+		}
+		typ.Key = &row.Type{Kind: row.KindString}
+		values = make([]bexpr, 0, len(args)/2)
+		for index := 0; index < len(args); index += 2 {
+			if err := need(call, args, index, "a STRING key", func(kind row.Kind) bool { return kind == row.KindString }); err != nil {
+				return bexpr{}, err
+			}
+			keys = append(keys, args[index].eval)
+			values = append(values, args[index+1])
+		}
+	}
+	common := exprType{kind: row.KindNull}
+	for _, value := range values {
+		next, compatible := commonType(common, value.typ())
+		if !compatible {
+			return bexpr{}, bindErr("%s: %s is %s, which does not fit %s", call, value.text, value.typ(), common)
+		}
+		common = next
+	}
+	elem := nestedPart(common)
+	typ.Elem = &elem
+	readers := make([]func(row.Row) row.Value, len(values))
+	for index, value := range values {
+		readers[index] = widenTo(value, common)
+	}
+	return constructor(call, typ, func(input row.Row) row.Value {
+		elements := make([]row.Value, len(readers))
+		for index, read := range readers {
+			elements[index] = read(input)
+		}
+		if kind == row.KindArray {
+			return row.Array(elements...)
+		}
+		names := make([]row.Value, len(keys))
+		seen := make(map[row.Value]bool, len(keys))
+		for index, read := range keys {
+			key := read(input)
+			if key.IsNull() {
+				dataflow.Raise(fmt.Errorf("%s: map key cannot be NULL", call))
+			}
+			if seen[key] {
+				dataflow.Raise(fmt.Errorf("%s: repeated map key %s", call, key))
+			}
+			seen[key] = true
+			names[index] = key
+		}
+		return row.Map(names, elements)
+	})
+}
+
+func bindNamedStruct(call Call, args []bexpr) (bexpr, error) {
+	if len(args)%2 != 0 {
+		return bexpr{}, bindErr("%s: named_struct needs name and value pairs", call)
+	}
+	typ := row.Type{Kind: row.KindStruct}
+	for index := 0; index < len(args); index += 2 {
+		name, err := needConst(call, args, index)
+		if err != nil {
+			return bexpr{}, err
+		}
+		if name.Kind() != row.KindString || name.Str() == "" {
+			return bexpr{}, bindErr("%s: a field name must be a non-empty constant string", call)
+		}
+		typ.Fields = append(typ.Fields, row.FieldType{Name: name.Str(), Type: nestedPart(args[index+1].typ())})
+	}
+	return constructor(call, typ, func(input row.Row) row.Value {
+		fields := make([]row.Field, len(typ.Fields))
+		for index, field := range typ.Fields {
+			fields[index] = row.Field{Name: field.Name, Value: args[index*2+1].eval(input)}
+		}
+		return row.Struct(fields...)
+	})
+}
+
+// bindNestedCast uses the JSON reader for text, and casts matching nested
+// shapes directly. Struct fields match by position and take the new names.
+func bindNestedCast(expression Cast, source bexpr) (bexpr, error) {
+	text := expression.String()
+	target := row.Type{Kind: expression.To}
+	if target.Kind.Nested() {
+		parsed, err := row.ParseType(expression.Nested)
+		if err != nil || parsed.Kind != target.Kind {
+			return bexpr{}, bindErr("%s: expected a full %s type, got %q", text, target.Kind, expression.Nested)
+		}
+		target = parsed
+	}
+	if source.typ() == typeOf(target) {
+		source.text = text
+		return source, nil
+	}
+	from := source.typ().rowType()
+	if !nestedCastFits(from, target) {
+		return bexpr{}, bindErr("%s: cannot cast %s to %s", text, from.SQL(), target.SQL())
+	}
+	out := bexpr{col: -1, text: text, volatile: source.volatile, eval: func(input row.Row) row.Value {
+		return castNestedValue(source.eval(input), target, text)
+	}}
+	return folded(out.typed(typeOf(target)), source), nil
+}
+
+func nestedCastFits(from, target row.Type) bool {
+	switch {
+	case from.Kind == row.KindNull || from.Kind == row.KindString || target.Kind == row.KindString:
+		return true
+	case !from.Kind.Nested() && !target.Kind.Nested():
+		return true // scalar casts follow castValueTo
+	case from.Kind != target.Kind:
+		return false
+	case target.Kind == row.KindStruct:
+		if len(from.Fields) != len(target.Fields) {
+			return false
+		}
+		for index, field := range target.Fields {
+			if !nestedCastFits(from.Fields[index].Type, field.Type) {
+				return false
+			}
+		}
+		return true
+	default:
+		return from.Elem != nil && nestedCastFits(*from.Elem, *target.Elem)
+	}
+}
+
+func castNestedValue(value row.Value, target row.Type, text string) row.Value {
+	if value.IsNull() {
+		return vNull
+	}
+	if value.Kind() == row.KindString && target.Kind.Nested() {
+		return readJSON(value.Str(), target)
+	}
+	switch target.Kind {
+	case row.KindArray:
+		elements := make([]row.Value, value.Len())
+		for index := range elements {
+			elements[index] = castNestedValue(value.Element(index), *target.Elem, text)
+		}
+		return row.Array(elements...)
+	case row.KindMap:
+		keys, values := make([]row.Value, value.Len()), make([]row.Value, value.Len())
+		for index := range keys {
+			key, entry := value.EntryAt(index)
+			keys[index], values[index] = key, castNestedValue(entry, *target.Elem, text)
+		}
+		return row.Map(keys, values)
+	case row.KindStruct:
+		fields := make([]row.Field, len(target.Fields))
+		for index, field := range target.Fields {
+			_, part := value.FieldAt(index)
+			fields[index] = row.Field{Name: field.Name, Value: castNestedValue(part, field.Type, text)}
+		}
+		return row.Struct(fields...)
+	default:
+		return castValueTo(value, target.Kind, decimalType{precision: target.Precision, scale: target.Scale}, text)
+	}
 }

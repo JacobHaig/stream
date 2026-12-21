@@ -360,7 +360,7 @@ func (b *binder) castColumns(n plan.Node, cols []*ast.ColumnDef) plan.Node {
 		if !ok {
 			continue
 		}
-		cast := plan.Cast{X: plan.Col{Name: c.Name.Name}, To: typ.kind, Precision: typ.precision, Scale: typ.scale}
+		cast := plan.Cast{X: plan.Col{Name: c.Name.Name}, To: typ.kind, Precision: typ.precision, Scale: typ.scale, Nested: typ.nested}
 		p.Items = append(p.Items, plan.Item{Expr: cast, Name: c.Name.Name})
 	}
 	return p

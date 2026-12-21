@@ -77,6 +77,61 @@ async function fill(selector, text) {
   await wait(`find('${selector}')?.value === ${JSON.stringify(text)}`);
 }
 
+async function choose(selector, value) {
+  await read(`find('${selector}').focus()`);
+  for (const key of value) {
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key, text: key });
+    await call('Input.dispatchKeyEvent', { type: 'keyUp', key });
+  }
+  await wait(`find('${selector}').value === '${value}'`);
+}
+
+// Deploy against an offline profile. The server accepts the definition
+// and starts an update without needing Kafka for schema discovery.
+async function kafkaWorkflow() {
+  await click('a[href="#/editor"]');
+  await fill('#ed-new-name', 'events');
+  await click('#ed-new-btn');
+  await click('.ed-tool[data-kind=read_kafka]');
+  await wait("find('.ed-sources form select option[value=editortest]')");
+  await choose('.ed-sources form select', 'editortest');
+  await fill('.ed-sources form input', 'orders');
+  await click('.ed-sources form button.primary');
+  await wait("find('#ed-field-max_records')?.placeholder === '100000'");
+  assert.equal(await read("find('#ed-field-max_bytes').placeholder"), '32 MiB');
+  assert.equal(await read("find('#ed-field-include_headers').selectedOptions[0].text"), 'Default (false)');
+  await fill('#ed-field-max_records', '1023');
+  await wait("find('#ed-health')?.title.includes('1024')");
+  await fill('#ed-field-max_records', '4096');
+  await fill('#ed-field-max_bytes', '8 MiB');
+  await choose('#ed-field-include_headers', 'true');
+  await click('.ed-tool[data-kind=streaming_table]');
+  await fill('#ed-field-name', 'messages');
+  await wait("find('#ed-health').textContent === '2 valid steps'");
+  const options = "maxRecordsPerEpoch => 4096, maxBytesPerEpoch => '8 MiB', includeHeaders => true";
+  await click('#ed-tab-sql');
+  await wait(`find('#ed-sql')?.textContent.includes(${JSON.stringify(options)})`);
+  await click('#ed-save-btn');
+  await wait("find('#ed-status').innerText.includes('Saved events/events.sql')");
+  const path = join(project, 'events/events.sql');
+  const saved = await readFile(path, 'utf8');
+  assert(saved.includes(options), saved);
+  await click('#ed-check-btn');
+  await wait("find('#ed-changes .dec-new')");
+  await click('#ed-deploy-btn:enabled');
+  await wait(`find('#ed-changes a[href^="#/pipelines/events/updates/"]')`);
+  assert.equal(await readFile(path, 'utf8'), saved);
+  await click('a[href="#/editor"]');
+  await click('#ed-index-list a[href="#/editor/events"]');
+  await wait("find('#ed-health')?.textContent === '2 valid steps'");
+  await click('#ed-fit-btn');
+  await click('.ed-node[data-kind=read_kafka]');
+  for (const [name, value] of Object.entries({ connection: 'editortest', topic: 'orders',
+    max_records: '4096', max_bytes: '8 MiB', include_headers: 'true' })) {
+    await wait(`find('#ed-field-${name}')?.value === '${value}'`);
+  }
+}
+
 const cases = [
   { pipeline: 'sales', folder: 'orders', table: 'large_orders',
     condition: 'amount >= 50', keep: row => row.amount >= 50,
@@ -213,12 +268,7 @@ async function columnWorkflow() {
     for (const [name, value] of Object.entries(fields)) {
       const selector = '#ed-field-' + name;
       if (await read(`find('${selector}')?.tagName === 'SELECT'`)) {
-        await read(`find('${selector}').focus()`);
-        for (const key of value) {
-          await call('Input.dispatchKeyEvent', { type: 'keyDown', key, text: key });
-          await call('Input.dispatchKeyEvent', { type: 'keyUp', key });
-        }
-        await wait(`find('${selector}').value === '${value}'`);
+        await choose(selector, value);
       } else await fill(selector, value);
     }
     await wait("find('#ed-rows .insp-body table tbody tr')");
@@ -254,6 +304,7 @@ try {
   await call('Page.navigate', { url: base });
   for (const test of cases) await workflow(test);
   await columnWorkflow();
+  await kafkaWorkflow();
 } finally {
   sessionId = undefined;
   await call('Browser.close');

@@ -78,7 +78,17 @@ func generateOp(project Project, input *op, gen int) (*op, error) {
 	} else {
 		made = append(made, relCol{name: "col", kind: elem.kind, decimal: elem.decimal, nested: elem.nested})
 	}
-	if alias := project.Items[gen].Name; alias != "" {
+	item := project.Items[gen]
+	if len(item.Generated) > 0 && len(item.Generated) != len(made) {
+		return nil, at(bindErr("%s: %s gives %d columns, but LATERAL VIEW names %d", call, name, len(made), len(item.Generated)), call.Pos)
+	}
+	for index := range made {
+		made[index].table = item.Table
+		if len(item.Generated) > 0 {
+			made[index].name = item.Generated[index]
+		}
+	}
+	if alias := item.Name; alias != "" {
 		if len(made) > 1 {
 			names := make([]string, len(made))
 			for index, column := range made {

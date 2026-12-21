@@ -141,6 +141,11 @@ func (c Call) String() string { return canonicalFunc(c.Name) + "(" + joinExprs(c
 
 // String implements Expr.
 func (c Cast) String() string {
+	if c.To.Nested() {
+		if target, err := row.ParseType(c.Nested); err == nil && target.Kind == c.To {
+			return "CAST(" + str(c.X) + " AS " + target.SQL() + ")"
+		}
+	}
 	if c.To == row.KindDecimal {
 		return "CAST(" + str(c.X) + " AS " + decimalType{precision: c.Precision, scale: c.Scale}.String() + ")"
 	}
@@ -248,6 +253,16 @@ func (it Item) String() string {
 		return s
 	}
 	s := str(it.Expr)
+	if it.Table != "" {
+		s += " " + quoteIdent(it.Table)
+	}
+	if len(it.Generated) > 0 {
+		names := make([]string, len(it.Generated))
+		for index, name := range it.Generated {
+			names[index] = quoteIdent(name)
+		}
+		s += " AS (" + strings.Join(names, ", ") + ")"
+	}
 	if it.Name != "" {
 		s += " AS " + quoteIdent(it.Name)
 	}
