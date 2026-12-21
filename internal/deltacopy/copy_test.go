@@ -6,6 +6,7 @@ import (
 	"io"
 	"iter"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -576,5 +577,47 @@ func TestTheFilesDoNotDependOnTheOrderOfTheRows(t *testing.T) {
 	}
 	if left, right := names(rows), names(reversed); !slices.Equal(left, right) {
 		t.Fatalf("the buckets depend on the order of the rows:\n%v\n%v", left, right)
+	}
+}
+
+func TestNestedDeltaSchema(t *testing.T) {
+	schema := row.MustSchema(row.Column{Name: "items", Kind: row.KindArray, Nested: "array<struct<cost:decimal(12,2),attrs:map<string,array<int>>>>"})
+	got, err := schemaString(columnsOf(schema, Rows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"type":"struct","fields":[
+ {"name":"items","nullable":true,"metadata":{},"type":{
+   "type":"array","containsNull":true,"elementType":{"type":"struct","fields":[
+     {"name":"cost","nullable":true,"metadata":{},"type":"decimal(12,2)"},
+     {"name":"attrs","nullable":true,"metadata":{},"type":{
+       "type":"map","keyType":"string","valueContainsNull":true,
+       "valueType":{"type":"array","containsNull":true,"elementType":"long"}
+     }}
+   ]}
+ }}
+ ]}`
+	var actual, expected any
+	if err := json.Unmarshal([]byte(got), &actual); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want), &expected); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(actual, expected) {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+func TestNestedDeltaSchemaChecksEveryStruct(t *testing.T) {
+	for _, test := range []struct{ nested, problem string }{
+		{"array<struct<>>", "empty struct"},
+		{"array<struct<tag:int,Tag:int>>", "differ only in case"},
+		{"array<map<string,struct<`bad name`:int>>>", "does not allow"},
+	} {
+		schema := row.MustSchema(row.Column{Name: "items", Kind: row.KindArray, Nested: test.nested})
+		if err := CheckSchema(schema, Rows); err == nil || !strings.Contains(err.Error(), test.problem) || !strings.Contains(err.Error(), "items") {
+			t.Errorf("%s: %v", test.nested, err)
+		}
 	}
 }

@@ -1,6 +1,6 @@
 // Package parquet writes Parquet files for the Delta copy of a table
-// (internal/deltacopy, ADR-0042). It covers every row kind but arrays,
-// structs and maps, which it refuses (ADR-0044). It uses only the
+// (internal/deltacopy, ADR-0042). It covers every row kind, including
+// arrays, structs and maps (ADR-0044). It uses only the
 // standard library, and writes one dialect: one row group, one data page
 // per column, PLAIN encoding and RLE definition levels. Every column is
 // optional, so a NULL needs no sentinel value. Compression is none or
@@ -8,7 +8,7 @@
 // Parquet's usual snappy and zstd are not in it.
 //
 // It does not write more than one row group or page per column,
-// dictionary encoding, column statistics, bloom filters or nested types.
+// dictionary encoding, column statistics or bloom filters.
 // The Delta copy keeps each file to a bounded number of rows, so one row
 // group per file is enough. The owner chose this writer over a
 // third-party module in ADR-0042: the engine calls the Delta copy, and
@@ -63,12 +63,28 @@ const (
 )
 
 // Column is one column of the file: a name and one of the row kinds, with
-// the precision and scale of a decimal.
+// the precision and scale of a decimal or the full text of a nested type.
 type Column struct {
 	Name      string
 	Kind      row.Kind
 	Precision int
 	Scale     int
+	Nested    string
+}
+
+// Type returns the full type, including the children of a nested column.
+func (column Column) Type() (row.Type, error) {
+	if !column.Kind.Nested() {
+		return row.Type{Kind: column.Kind, Precision: column.Precision, Scale: column.Scale}, nil
+	}
+	typ, err := row.ParseType(column.Nested)
+	if err != nil {
+		return row.Type{}, fmt.Errorf("parquet: column %q: %w", column.Name, err)
+	}
+	if typ.Kind != column.Kind {
+		return row.Type{}, fmt.Errorf("parquet: column %q: cannot write kind %v with type %q", column.Name, column.Kind, column.Nested)
+	}
+	return typ, nil
 }
 
 // ColumnsOf returns the columns of a schema, in position order.
@@ -76,7 +92,7 @@ func ColumnsOf(schema *row.Schema) []Column {
 	cols := make([]Column, schema.Len())
 	for i := range cols {
 		column := schema.Column(i)
-		cols[i] = Column{Name: column.Name, Kind: column.Kind, Precision: column.Precision, Scale: column.Scale}
+		cols[i] = Column{Name: column.Name, Kind: column.Kind, Precision: column.Precision, Scale: column.Scale, Nested: column.Nested}
 	}
 	return cols
 }
@@ -92,6 +108,9 @@ func Write(writer io.Writer, cols []Column, rows []row.Row, codec Codec) (int64,
 		return 0, fmt.Errorf("parquet: no columns")
 	}
 	for _, column := range cols {
+		if column.Kind.Nested() {
+			return writeNestedRows(writer, cols, rows, codec)
+		}
 		if !writable(column.Kind) {
 			return 0, fmt.Errorf("parquet: column %q: cannot write kind %v", column.Name, column.Kind)
 		}
@@ -403,23 +422,7 @@ func fileMetadata(cols []Column, chunks []chunk, rows int64, codec Codec) []byte
 	encoder.i32(5, int32(len(cols)))
 	encoder.end()
 	for _, column := range cols {
-		typ, conv, hasConv := physical(column)
-		encoder.begin()
-		encoder.i32(1, typ)
-		if typ == pFixed {
-			encoder.i32(2, int32(decimalBytes(column.Precision))) // type_length
-		}
-		encoder.i32(3, optional)
-		encoder.str(4, column.Name)
-		if hasConv {
-			encoder.i32(6, conv)
-		}
-		if column.Kind == row.KindDecimal {
-			encoder.i32(7, int32(column.Scale))
-			encoder.i32(8, int32(column.Precision))
-		}
-		logicalType(&encoder, column)
-		encoder.end()
+		scalarSchema(&encoder, column, optional)
 	}
 
 	encoder.i64(3, rows)
@@ -458,6 +461,26 @@ func fileMetadata(cols []Column, chunks []chunk, rows int64, codec Codec) []byte
 	encoder.str(6, "stream")
 	encoder.buf = append(encoder.buf, 0) // end of FileMetaData
 	return encoder.buf
+}
+
+func scalarSchema(encoder *thrift, column Column, repetition int32) {
+	typ, conv, hasConv := physical(column)
+	encoder.begin()
+	encoder.i32(1, typ)
+	if typ == pFixed {
+		encoder.i32(2, int32(decimalBytes(column.Precision))) // type_length
+	}
+	encoder.i32(3, repetition)
+	encoder.str(4, column.Name)
+	if hasConv {
+		encoder.i32(6, conv)
+	}
+	if column.Kind == row.KindDecimal {
+		encoder.i32(7, int32(column.Scale))
+		encoder.i32(8, int32(column.Precision))
+	}
+	logicalType(encoder, column)
+	encoder.end()
 }
 
 // logicalType writes the LogicalType union for the kinds that need one.
