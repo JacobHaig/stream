@@ -83,15 +83,15 @@ project="$work/project"
 mkdir -p "$project/landing"
 cp examples/table-delta-copy/*.sql "$project/"
 
-# reader is a second project whose views read every copy with stream's
+# readproject is a second project whose views read every copy with stream's
 # own Delta reader (read_delta), one run after each run of the example:
 # it follows the copies across their checkpoints, the expiry of their
 # logs and the full refresh, starting again from its offsets each run.
-reader="$work/reader"
-mkdir -p "$reader"
+readproject="$work/reader"
+mkdir -p "$readproject"
 for table in "${tables[@]}"; do
   printf "CREATE OR REFRESH MATERIALIZED VIEW %s AS SELECT * FROM read_delta('%s');\n" \
-    "$table" "$project/_lake/${table}_delta" >>"$reader/read.sql"
+    "$table" "$project/_lake/${table}_delta" >>"$readproject/read.sql"
 done
 
 # compare runs `stream show` for every table and checks each copy, with
@@ -104,9 +104,9 @@ compare() {
   done
   echo "== $label"
   check project "$project/_lake" "$expected" "${tables[@]}"
-  (cd "$reader" && "$bin/stream" run . --once --color never >>"$work/reader.log")
+  (cd "$readproject" && "$bin/stream" run . --once --color never >>"$work/reader.log")
   for table in "${tables[@]}"; do
-    "$bin/stream" show "$table" --dir "$reader" --json --limit 0 >"$read/$table.json"
+    "$bin/stream" show "$table" --dir "$readproject" --json --limit 0 >"$read/$table.json"
   done
   check stream "$expected" "$read" "${tables[@]}"
 }

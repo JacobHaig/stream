@@ -101,7 +101,9 @@ core's own writer) needs nothing new.
   rows are the rows `stream show` gives, which DuckDB and delta-rs are
   also checked against. The `orders` copy checkpoints every 2 versions.
   On 2026-12-21: exit 0, 555 checks and no failure (531 as before, plus
-  the 24 `stream read_delta` checks), with `deltalake` 1.7.0 (DataFusion
+  the 24 `stream read_delta` checks); after the merge of main with the
+  nested copies, exit 0, 1024 checks and no failure, 24 of them
+  `stream read_delta`. With `deltalake` 1.7.0 (DataFusion
   and PyArrow engines) and `duckdb` 2.0.1.
 - `make check` on 2026-12-21: "All checks passed." (gofmt, vet, short names, CGO-free build, module check, `go test -race ./...`).
 
