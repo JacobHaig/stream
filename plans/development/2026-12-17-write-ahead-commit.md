@@ -2,9 +2,11 @@
 
 Roadmap item: D4, option B of the [ACID plan](2026-12-10-acid.md) §11.3.
 This is a report of results and a proposal. It ratifies nothing and changes
-no format. The prototype lives in `internal/proto/commitlog/` at local
-commit `c8fdd32` on `JacobHaig/stream-commit-log`. Only this report is
-included on main. Run the prototype commands from that experimental tree.
+no format. Only this report is on main. The prototype
+(`internal/proto/commitlog/`, last commit `c8fdd32`) was on the local branch
+`JacobHaig/stream-commit-log`, which was not pushed and was retired on
+2026-12-21. Main never carried the code: whoever takes up D4 again
+starts from this report, not from that tree.
 
 ## In short
 
@@ -191,10 +193,10 @@ removes most of those syncs. Whether that gives 25 ms is not known.
 
 ## Proposed order of work
 
-1. Run `go run ./internal/proto/commitlog/cmd/epochcost -rows 1000000
-   -files 100 -users 100000` on Linux. Write the settle step for Windows,
-   because the command builds only on Unix, and run it there. Stop here if
-   the gain is small.
+1. Build the measurement again (the prototype ran it as `epochcost -rows
+   1000000 -files 100 -users 100000`) and run it on Linux. Write the settle
+   step for Windows, because the prototype built only on Unix, and run it
+   there. Stop here if the gain is small.
 2. Decide on a checksum for each data file. It is useful without the record
    too, because it turns silent damage into an error.
 3. Decide how an epoch moves to another version, and what keeps other
@@ -206,10 +208,10 @@ removes most of those syncs. Whether that gives 25 ms is not known.
 
 ## Notes for whoever integrates this
 
-- The branch adds only new files. It starts from `cce691d`, and
-  `origin/main` has moved on, including changes to how the engine saves
-  state. Rebase and run the crash tests again.
-- `make check` was not run. The branch ran `go vet`, gofmt, the short-name
+- The prototype added only new files, from `cce691d`. Main has changed
+  how the engine saves state since then, so a new prototype must run the
+  crash tests again.
+- `make check` was not run. The prototype's branch ran `go vet`, gofmt, the short-name
   check, the build without C, and the race tests of its own package.
 - The full crash run was made on commit `031a5b0`. Later commits change only
   the measuring command and this file.
