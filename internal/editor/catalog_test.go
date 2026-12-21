@@ -67,7 +67,7 @@ func TestRegistryRoundTrip(t *testing.T) {
 	// Exercise remote sources without needing a broker or storage credentials.
 	// The same for the steps of SQL the planner does not take as it is.
 	remote, err := FromSQL("remote", `CREATE OR REFRESH STREAMING TABLE messages (CONSTRAINT keyed EXPECT (key IS NOT NULL) ON VIOLATION DROP ROW)
-TBLPROPERTIES ('pipelines.reset.allowed' = 'false') AS SELECT * FROM STREAM read_kafka('prod','orders');
+TBLPROPERTIES ('pipelines.reset.allowed' = 'false') AS SELECT * FROM STREAM read_kafka('prod','orders', maxRecordsPerEpoch => 4096, maxBytesPerEpoch => '4MiB', includeHeaders => true);
  CREATE OR REFRESH MATERIALIZED VIEW archive (CONSTRAINT dated EXPECT (day IS NOT NULL)) CLUSTER BY (day) AS SELECT * FROM read_delta('lake/O''Brien');
 CREATE MATERIALIZED VIEW paired AS SELECT * FROM messages JOIN archive USING (key);
 CREATE MATERIALIZED VIEW counted AS SELECT key, count(*) AS n FROM messages GROUP BY key HAVING count(*) > 1;

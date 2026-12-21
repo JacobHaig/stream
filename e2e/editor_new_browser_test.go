@@ -24,6 +24,9 @@ func TestServeEditorNewPipelinesBrowser(t *testing.T) {
 	copyFile(t, "../cmd/stream/testdata/data/page_views_day1.json", filepath.Join(root.dir, "views/data.json"))
 	must(t, os.WriteFile(filepath.Join(root.dir, "stream.yaml"), []byte("name: shop\ndefaults: { trigger: manual }\n"), 0600))
 
+	// The editor can validate the schema and deploy offline. Reading
+	// records after deployment is covered by the Redpanda service tests.
+	t.Setenv("STREAM_KAFKA_EDITORTEST_BROKERS", "broker.invalid:9092")
 	server := serveEditor(t, root)
 	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancel()

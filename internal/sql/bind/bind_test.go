@@ -246,7 +246,7 @@ func TestErrors(t *testing.T) {
 		{"SELECT * FROM read_files('x')", "read_files needs a format"},
 		{"SELECT * FROM read_file('x')", "did you mean read_files?"},
 		{"SELECT a <=> b FROM t", "operator <=> is not supported"},
-		{"SELECT CAST(a AS ARRAY<INT>) FROM t", "type ARRAY is not supported"},
+		{"SELECT CAST(a AS MAP<INT, INT>) FROM t", "a map key must be a string"},
 		{"SELECT *, count(*) FROM t", "* is not valid in a query with GROUP BY"},
 		{"SELECT ts + INTERVAL '1' MONTH FROM t", "a month has no fixed length"},
 		{"SELECT * FROM t AT (VERSION => 2)", "unknown table t"},

@@ -44,6 +44,11 @@ func init() {
 		"second":            {1, 1, bindPart("SECOND"), false},
 		"year":              {1, 1, bindPart("YEAR"), false},
 		"get_json_object":   {2, 2, bindJSONObject, false},
+		"element_at":        {2, 2, bindElementAt, false},
+		"size":              {1, 1, bindSize, false},
+		"array":             {0, -1, bindArray, false},
+		"map":               {0, -1, bindMap, false},
+		"named_struct":      {0, -1, bindNamedStruct, false},
 		"from_json":         {2, 2, bindFromJSON, false},
 		"to_json":           {1, 1, bindToJSON, false},
 		"greatest":          {2, -1, bindExtreme(1), false},
@@ -195,7 +200,7 @@ func bindCoalesce(e Call, args []bexpr) (bexpr, error) {
 	for i, a := range args {
 		fs[i] = widenTo(a, common)
 	}
-	return bexpr{kind: common.kind, decimal: common.decimal, eval: func(r row.Row) row.Value {
+	return bexpr{kind: common.kind, decimal: common.decimal, nested: common.nested, eval: func(r row.Row) row.Value {
 		for _, f := range fs {
 			if v := f(r); !v.IsNull() {
 				return v
@@ -532,7 +537,7 @@ func bindExtreme(sign int) func(Call, []bexpr) (bexpr, error) {
 		for i, a := range args {
 			fs[i] = widenTo(a, common)
 		}
-		return bexpr{kind: common.kind, decimal: common.decimal, eval: func(r row.Row) row.Value {
+		return bexpr{kind: common.kind, decimal: common.decimal, nested: common.nested, eval: func(r row.Row) row.Value {
 			best := vNull
 			for _, f := range fs {
 				v := f(r)
@@ -558,7 +563,7 @@ func bindIf(e Call, args []bexpr) (bexpr, error) {
 	}
 	c := args[0].pred()
 	a, b := widenTo(args[1], common), widenTo(args[2], common)
-	return bexpr{kind: common.kind, decimal: common.decimal, eval: func(r row.Row) row.Value {
+	return bexpr{kind: common.kind, decimal: common.decimal, nested: common.nested, eval: func(r row.Row) row.Value {
 		if c(r) {
 			return a(r)
 		}
@@ -623,7 +628,7 @@ func bindNullIf(e Call, args []bexpr) (bexpr, error) {
 		return bexpr{}, bindErr("%s: cannot compare %s with %s", e, args[0].kind, args[1].kind)
 	}
 	a, b := args[0].eval, args[1].eval
-	return bexpr{kind: args[0].kind, decimal: args[0].decimal, eval: func(r row.Row) row.Value {
+	return bexpr{kind: args[0].kind, decimal: args[0].decimal, nested: args[0].nested, eval: func(r row.Row) row.Value {
 		x, y := a(r), b(r)
 		if !x.IsNull() && !y.IsNull() && row.Compare(x, y) == 0 {
 			return vNull

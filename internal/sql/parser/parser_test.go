@@ -583,3 +583,16 @@ func TestWatermarkAndInterval(t *testing.T) {
 	}
 	roundTrip(t, file)
 }
+
+func TestLateralViewRoundTrip(t *testing.T) {
+	for _, query := range []string{
+		"SELECT t.id, e.item FROM t LATERAL VIEW explode(t.items) e AS item WHERE item > 1",
+		"SELECT * FROM t LATERAL VIEW OUTER explode(m) AS k, v LATERAL VIEW explode(v) AS x",
+		"SELECT * FROM t LATERAL VIEW explode(xs) x",
+		"SELECT * FROM t LATERAL VIEW explode(xs) tbl item",
+		"SELECT * FROM t LATERAL VIEW explode(xs)",
+	} {
+		file := mustParse(t, "CREATE MATERIALIZED VIEW expanded AS "+query+";")
+		roundTrip(t, file)
+	}
+}
