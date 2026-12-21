@@ -76,6 +76,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0045](2026/2026-12.md#adr-0045--size-a-kafka-epoch-by-records-and-bytes-set-in-read_kafka-give-each-record-its-broker-timestamp-and-read-a-long-range-in-pieces) | `read_kafka` takes `maxRecordsPerEpoch` and `maxBytesPerEpoch`; the plan fetches the records to cut by bytes and keeps them for the read; each record has its `timestamp` (and `headers` on request); a range over the record bound is read in pieces; one client per source | Proposed | 2026-12 |
 | [ADR-0048](2026/2026-12.md#adr-0048--measure-a-checks-only-change-on-the-stored-rows-keep-one-row-per-key-for-order-free-merge-rules-and-close-three-api-gaps) | A checks-only change keeps the table and measures its checks over the stored rows; SCD type 1 with keep, GREATEST or LEAST rules and no delete rule keeps one row per key (state version 4); `stream.WriterWatermark`, `typed.OnUpdate`; the Windows lease checks the process start time | Proposed | 2026-12 |
 | [ADR-0051](2026/2026-12.md#adr-0051--bound-the-events-of-an-auto-cdc-table-with-merge-rules-by-a-watermark-on-its-sequence) | An SCD type 1 AUTO CDC table with merge rules may declare a watermark on its `SEQUENCE BY` column; late events are dropped or quarantined, and the merge stage folds each key's events below the watermark into one row (state version 5) | Proposed | 2026-12 |
+| [ADR-0054](2026/2026-12.md#adr-0054--checkpoint-stable-kafka-offsets-and-count-visible-rows) | Kafka reads committed records and tracks stable offsets plus the visible row count to detect compaction on replay | Proposed | 2026-12 |
 
 ### Dependencies
 
@@ -137,4 +138,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 50 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 51 | [2026/INDEX.md](2026/INDEX.md) |

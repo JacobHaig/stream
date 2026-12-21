@@ -347,7 +347,7 @@ func (sink *Sink) write(ctx context.Context, bucket storage.Bucket, epoch uint64
 		return 0, true, nil // the table has no commit yet
 	}
 	cols := columnsOf(snapshot.Schema, sink.config.Weights)
-	if err := CheckSchema(snapshot.Schema, sink.config.Weights); err != nil {
+	if err := checkNames(snapshot.Schema.Names(), sink.config.Weights); err != nil {
 		return 0, false, fmt.Errorf("%s: table %s: %w", SinkName, sink.config.Writer, err)
 	}
 	schemaText, err := schemaString(cols)

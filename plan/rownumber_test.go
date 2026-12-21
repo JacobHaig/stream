@@ -140,3 +140,40 @@ func TestRowNumberTopTwoTies(t *testing.T) {
 		check("b")
 	}
 }
+
+func TestRankTies(t *testing.T) {
+	events := &memSource{name: "ev", schema: schema("id int, seq int, v string"), retracting: true}
+	for _, ranking := range []Ranking{Rank, DenseRank} {
+		query := latest(Scan{Source: events})
+		query.Limit, query.Ranking = 2, ranking
+		for _, parallelism := range []int{1, 4} {
+			pipeline := pipe(mv("best", query))
+			pipeline.Parallelism = parallelism
+			program := compileT(t, pipeline)
+			run := newRunner(t, program)
+			records := []row.Row{R(1, 2, "z"), R(1, 2, "a"), R(1, 2, "a"), R(1, 1, "b"), R(1, 1, "c")}
+			if parallelism > 1 {
+				slices.Reverse(records)
+			}
+			run.mustStep(map[string]Batch{"ev": ins(events.schema, records...)})
+			want := bag{R(1, 2, "a", 1): 2, R(1, 2, "z", 1): 1}
+			if ranking == DenseRank {
+				want[R(1, 1, "b", 2)], want[R(1, 1, "c", 2)] = 1, 1
+			}
+			check := func() {
+				t.Helper()
+				if got := run.rows("best"); !slices.Equal(got, bagText(want)) {
+					t.Fatalf("%s parallelism %d got %v want %v", ranking, parallelism, got, bagText(want))
+				}
+			}
+			check()
+			var saver snapshotter
+			saver.save(t, run.g)
+			run.g = program.NewGraph()
+			saver.restore(t, run.g)
+			run.mustStep(map[string]Batch{"ev": del(events.schema, R(1, 2, "a"), R(1, 2, "z"))})
+			want = bag{R(1, 2, "a", 1): 1, R(1, 1, "b", 2): 1, R(1, 1, "c", 2): 1}
+			check()
+		}
+	}
+}

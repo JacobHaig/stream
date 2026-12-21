@@ -121,3 +121,19 @@ core's own writer) needs nothing new.
   read. Files are not skipped by statistics.
 - Parquet cannot tell an empty `readerFeatures` list from a missing one.
   In a checkpoint, both are read as empty.
+- Nested types (array, struct, map) are not read; this is unchanged from
+  main and is its own task. The reader refuses them in two places:
+  - `source/delta/schema.go`, `parseSchema`: a field whose `type` is a
+    JSON object, not a string, gives `column %q has a nested type, which
+    is not supported`. It runs from `describe` for every metaData action,
+    from a JSON commit or from a checkpoint (`loadCheckpoint`). The
+    `kinds` map and `deltaColumn` know only types that are not nested.
+  - `source/delta/read.go`, `openFile`: a stored column that is not a
+    leaf, or is repeated, gives `column %q is nested in the file`. The
+    `fileReader` reads one flat column chunk per column (`next`, `fill`)
+    and `converter` maps one physical value to one row value, so nested
+    values need a reader that rebuilds them from repetition and
+    definition levels.
+  For the nested copies of main (`copy_nested_test.go`), `openDelta` in
+  `copy_maintenance_test.go` checks that the reader refuses with the
+  `schema.go` error; the flat copies keep the full row comparison.

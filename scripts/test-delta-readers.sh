@@ -12,7 +12,8 @@
 # its maintenance (checkpoints, log expiry, clean-up of data files) and a
 # long run of 160 commits with STREAM_DELTA_CRASH_IMAGES set, which write
 # the copy as each crash left it and after the recovery, and the long run
-# at three points, and checks those with both readers too.
+# at three points, and checks those with both readers too. Nested copies
+# run through both crash matrices and both weight modes.
 #
 # Nothing is installed on the machine: the venv, the uv cache and every
 # file live in one folder under /tmp, removed at the end (KEEP=1 keeps it).
@@ -48,7 +49,8 @@ trap cleanup EXIT
 
 echo "== building stream"
 CGO_ENABLED=0 go build -o "$bin/stream" ./cmd/stream
-cp scripts/delta-readers.py "$work/delta-readers.py"
+cp scripts/delta-readers.py source/delta/nested_copy_test.py "$work/"
+reader=delta-readers.py
 
 echo "== setting up the readers ($mode)"
 if [[ $mode == venv ]]; then
@@ -57,7 +59,7 @@ if [[ $mode == venv ]]; then
   uv venv -q --python 3.12 "$work/venv"
   uv pip install -q --python "$work/venv/bin/python" "${readers[@]}"
   # DuckDB keeps its extensions under HOME; keep them in the work folder.
-  check() { HOME="$work/home" "$work/venv/bin/python" -I "$work/delta-readers.py" "$@"; }
+  check() { HOME="$work/home" "$work/venv/bin/python" -I "$work/$reader" "$@"; }
 else
   if ! podman info >/dev/null 2>&1; then
     podman machine start >/dev/null
@@ -71,7 +73,7 @@ else
   check() {
     podman exec "$container" rm -rf "$work"
     podman cp "$work" "$container:$(dirname "$work")"
-    podman exec -e HOME="$work/home" "$container" python -I "$work/delta-readers.py" "$@"
+    podman exec -e HOME="$work/home" "$container" python -I "$work/$reader" "$@"
   }
 fi
 mkdir -p "$work/home"
@@ -118,9 +120,12 @@ done
 compare "after a full refresh"
 
 echo "== crash images of a copy commit and of its maintenance, and a long run with checkpoints and clean-up"
-STREAM_DELTA_CRASH_IMAGES="$work/crash" go test -count=1 \
-  -run '^(TestTheDeltaCopySurvivesACrashAtEveryWrite|TestTheDeltaCopyMaintenanceSurvivesACrashAtEveryStep|TestTheDeltaCopyStaysBoundedOverManyCommits)$' \
-  ./source/delta >/dev/null
+STREAM_DELTA_CRASH_IMAGES="$work/crash" STREAM_DELTA_NESTED_IMAGES="$work/nested" go test -race -count=1 \
+  -run '^(TestNestedCopyAfterEachCommit|TestNestedCopySurvivesACrashAtEveryWrite|TestTheDeltaCopySurvivesACrashAtEveryWrite|TestTheDeltaCopyMaintenanceSurvivesACrashAtEveryStep|TestTheDeltaCopyStaysBoundedOverManyCommits)$' \
+  ./source/delta
 check cases "$work/crash"
+echo "== nested commits and crash images"
+reader=nested_copy_test.py
+check "$work/nested"
 
 echo "== every reader read every copy as stream shows it"

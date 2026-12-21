@@ -54,7 +54,8 @@ func CheckSchema(schema *row.Schema, weights Weights) error {
 	if err := checkNames(schema.Names(), weights); err != nil {
 		return err
 	}
-	return checkKinds(parquet.ColumnsOf(schema))
+	_, err := schemaString(parquet.ColumnsOf(schema))
+	return err
 }
 
 func checkNames(names []string, weights Weights) error {
@@ -69,44 +70,73 @@ func checkNames(names []string, weights Weights) error {
 	return CheckColumns(names)
 }
 
-// nestedNames names the nested kinds in an error.
-var nestedNames = map[row.Kind]string{row.KindArray: "an ARRAY", row.KindStruct: "a STRUCT", row.KindMap: "a MAP"}
-
-// checkKinds refuses a column of a kind the copy has no Delta type for.
-// The copy never writes such a column as another type: a reader would
-// read the wrong type and not know it. Arrays, structs and maps
-// (ADR-0044) are refused until the Parquet writer writes nested columns.
-func checkKinds(cols []parquet.Column) error {
-	for _, column := range cols {
-		if _, hasType := DeltaType(column.Kind, column.Precision, column.Scale); hasType {
-			continue
-		}
-		switch column.Kind {
-		case row.KindArray, row.KindStruct, row.KindMap:
-			return fmt.Errorf("column %q is %s, and a Delta copy cannot hold arrays, structs or maps yet: write it as JSON text with to_json(%s), select its fields, or turn the copy off",
-				column.Name, nestedNames[column.Kind], column.Name)
-		}
-		return fmt.Errorf("column %q is of type %s, which a Delta copy cannot hold: cast it to STRING, leave it out, or turn the copy off", column.Name, column.Kind)
-	}
-	return nil
+type deltaField struct {
+	Name     string         `json:"name"`
+	Type     any            `json:"type"`
+	Nullable bool           `json:"nullable"`
+	Metadata map[string]any `json:"metadata"`
 }
 
-// schemaString is the Delta schema of the columns: a JSON struct type, as
-// a string. Every column is nullable, as a Parquet column of the copy is.
+// Delta and Parquet allow NULL at every level except a map key.
+func fieldOf(name string, typ row.Type) (deltaField, error) {
+	fieldType, err := deltaDataType(typ)
+	if err != nil {
+		return deltaField{}, fmt.Errorf("column %q %w", name, err)
+	}
+	return deltaField{Name: name, Type: fieldType, Nullable: true, Metadata: map[string]any{}}, nil
+}
+
+func deltaDataType(typ row.Type) (any, error) {
+	switch typ.Kind {
+	case row.KindStruct:
+		if len(typ.Fields) == 0 {
+			return nil, fmt.Errorf("has an empty struct, which Parquet cannot store")
+		}
+		names := make([]string, len(typ.Fields))
+		fields := make([]deltaField, len(typ.Fields))
+		for index, child := range typ.Fields {
+			names[index] = child.Name
+			field, err := fieldOf(child.Name, child.Type)
+			if err != nil {
+				return nil, fmt.Errorf("contains %w", err)
+			}
+			fields[index] = field
+		}
+		if err := CheckColumns(names); err != nil {
+			return nil, fmt.Errorf("has invalid fields: %w", err)
+		}
+		return map[string]any{"type": "struct", "fields": fields}, nil
+	case row.KindArray, row.KindMap:
+		elem, err := deltaDataType(*typ.Elem)
+		if err != nil {
+			return nil, err
+		}
+		if typ.Kind == row.KindArray {
+			return map[string]any{"type": "array", "elementType": elem, "containsNull": true}, nil
+		}
+		// row.ParseType accepts only string keys.
+		return map[string]any{"type": "map", "keyType": "string", "valueType": elem, "valueContainsNull": true}, nil
+	}
+	name, hasType := DeltaType(typ.Kind, typ.Precision, typ.Scale)
+	if !hasType {
+		return nil, fmt.Errorf("is of type %s, which a Delta copy cannot hold: cast it to STRING, leave it out, or turn the copy off", typ.Kind)
+	}
+	return name, nil
+}
+
+// schemaString is the Delta schema of the columns as a JSON struct type.
 func schemaString(cols []parquet.Column) (string, error) {
-	type field struct {
-		Name     string         `json:"name"`
-		Type     string         `json:"type"`
-		Nullable bool           `json:"nullable"`
-		Metadata map[string]any `json:"metadata"`
-	}
-	if err := checkKinds(cols); err != nil {
-		return "", err
-	}
-	fields := make([]field, len(cols))
-	for i, column := range cols {
-		name, _ := DeltaType(column.Kind, column.Precision, column.Scale)
-		fields[i] = field{Name: column.Name, Type: name, Nullable: true, Metadata: map[string]any{}}
+	fields := make([]deltaField, len(cols))
+	for index, column := range cols {
+		typ, err := column.Type()
+		if err != nil {
+			return "", err
+		}
+		field, err := fieldOf(column.Name, typ)
+		if err != nil {
+			return "", err
+		}
+		fields[index] = field
 	}
 	encoded, err := json.Marshal(map[string]any{"type": "struct", "fields": fields})
 	if err != nil {

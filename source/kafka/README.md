@@ -13,7 +13,7 @@ SELECT * FROM STREAM read_kafka('sales', 'orders',
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `maxRecordsPerEpoch` | 100000 | The most records one epoch reads. At least 1,024. |
+| `maxRecordsPerEpoch` | 100000 | The most offsets one epoch covers, including gaps. At least 1,024. |
 | `maxBytesPerEpoch` | `32MiB` | The most key, value and header bytes one epoch reads. A size such as `'8MiB'` or a number of bytes. |
 | `includeHeaders` | `false` | Add the `headers` column. |
 
@@ -71,35 +71,53 @@ freshness. A producer can set any create time, so an append time is the
 safer choice for a watermark.
 
 Use a broker that returns cluster and topic IDs and supports Fetch v13 or
-later. Use append-only topics with contiguous, non-transactional records.
-Compaction, transactions and internal topics are unsupported. A gap, invalid
-UTF-8, failed checksum or missing batch fails the read without returning a
-partial epoch.
+later. Internal topics are unsupported. Invalid UTF-8 in a visible record,
+a failed checksum or a fetch that makes no progress fails the read.
+
+Reads use `read_committed`. The exclusive end of each partition cannot
+pass its last stable offset. An open transaction holds back that partition
+from the start of the transaction, including later ordinary writes. After
+the broker resolves it, a commit makes its records visible and an abort
+hides them. Control markers and aborted records advance the offset without
+adding rows. A committed transaction can span several epochs. There is no
+promise that all its rows appear together.
+
+On a compacted topic, the source keeps the original offsets of the records
+that survive. It skips gaps. Each tombstone is an insert in the raw table
+with a NULL `value`. See [the AUTO CDC example](../../examples/kafka-raw-first/compacted.sql)
+to turn that insert into a delete downstream.
 
 The first epoch starts at each partition's earliest retained offset. Each
 new partition starts there when first included. The engine stores the original
-start and the exclusive end per partition, plus a digest of the cluster and
-topic IDs. Reads run in partition number order, then offset order. A retry
+start and the exclusive end per partition, a digest of the cluster and
+topic IDs and the cumulative number of visible rows. Kafka checkpoint
+version 2 requires a full refresh for pipelines with version 1 offsets.
+Check what the broker still retains before refreshing.
+
+Reads run in partition number order, then offset order. A retry
 uses the saved range even if producers have added data. Kafka receives no
 offset commits.
 
 ## Epochs
 
-An epoch plans up to `maxRecordsPerEpoch` records. The partitions with new
-records share them: the partition with the fewest takes all it has or an
-equal share of what is left, then the next. So a busy partition cannot
+An epoch plans up to `maxRecordsPerEpoch` offsets. Gaps and filtered
+records count toward the limit, so an epoch can advance without adding
+rows. Partitions share the available offsets. The partition with the
+fewest takes all it has or an equal share of what is left, then the
+next. So a busy partition cannot
 starve another, and no share is left unused. Then the source reads the
 planned records and ends each partition where its bytes reach its share
 of `maxBytesPerEpoch`. Each partition takes an equal share of the bytes the
-partitions before it left, and always at least one record, so an epoch can
-pass the byte bound by up to one record a partition.
+partitions before it left, and at least one record if any are visible.
+An epoch can pass the byte bound by up to one record a partition.
 
 The source keeps the records it read to measure the epoch, and the read of
 that epoch takes them from memory instead of fetching them again. The
-saved offsets name the exact range, so a replay after a crash reads the
-same records, whatever the settings are then.
+saved offsets name the exact range. A replay checks the number of rows
+against the difference between the two saved counts. If compaction has
+removed a planned record, the epoch fails instead of committing fewer rows.
 
-A read of more records than `maxRecordsPerEpoch`, such as the whole topic
+A read of more offsets than `maxRecordsPerEpoch`, such as the whole topic
 when a new table reads the source or a table is computed again, runs in
 pieces (ADR-0025). Each piece ends at `maxRecordsPerEpoch` records or once
 it holds `maxBytesPerEpoch` bytes. The engine runs the pieces through the
@@ -110,12 +128,10 @@ a minute without use, and the next use opens a new one.
 
 ## Limits
 
-- **Compacted topics are refused.** Compaction removes records and leaves
-  gaps in the offsets. A read that finds a gap fails. Database change
-  feeds often arrive on compacted topics, so this source does not stand in
-  for a change feed.
-- **Transactional topics are refused.** A transactional record or a
-  control record fails the read.
+- **Compaction removes history.** The raw table can only keep records
+  that reach the reader. Set the minimum compaction lag to cover ingestion
+  and recovery delays. Keep tombstones long enough for the slowest reader
+  to see deletes. Once gone, a missed tombstone cannot be inferred from a gap.
 - **Kafka forgets.** Retention removes old records. A table that reads the
   topic directly can be computed again only while Kafka still has every
   record from the start. Read the topic into a raw table first (`SELECT *`)

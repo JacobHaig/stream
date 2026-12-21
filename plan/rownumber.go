@@ -36,24 +36,40 @@ func (key SortKey) String() string {
 	return text
 }
 
-// RowNumber numbers the rows of each partition in an order, as
-// row_number() OVER (PARTITION BY Partition ORDER BY Order) does, and
-// keeps the rows numbered 1 to Limit. Its output is the input columns,
-// then the number in the column Name.
-//
-// Rows that tie on Order are numbered in the order of their values,
-// column by column, so the numbers do not depend on the order in which
-// rows arrive. Rows with NULL in the partition keys are one partition.
-//
-// Insert-only inputs keep at most Limit copies per partition. Retracting
-// inputs retain every live row with its weight for later promotions.
+// Ranking selects how a partition is numbered.
+type Ranking uint8
+
+const (
+	NumberRows Ranking = iota // one number per copy
+	Rank                      // peers share the position of their first copy
+	DenseRank                 // one number per distinct order key
+)
+
+func (ranking Ranking) String() string {
+	switch ranking {
+	case NumberRows:
+		return "row_number"
+	case Rank:
+		return "rank"
+	case DenseRank:
+		return "dense_rank"
+	default:
+		return "unknown"
+	}
+}
+
+// RowNumber keeps ranks 1 to Limit and appends the rank as column Name.
+// Equal ORDER BY keys sort by all input values for NumberRows. Rank and
+// DenseRank include every peer at the cutoff. Insert-only inputs retain
+// only the prefix. Retracting inputs need every live candidate.
 type RowNumber struct {
 	Input     Node
+	Ranking   Ranking
 	Partition []Expr
 	Order     []SortKey
 	Name      string
 	Limit     int
-	Pos       Pos // where row_number() is written (zero when unknown)
+	Pos       Pos // where the function is written (zero when unknown)
 }
 
 func (RowNumber) node() {}
@@ -61,7 +77,7 @@ func (RowNumber) node() {}
 // text returns the window as SQL: row_number() OVER (...).
 func (number RowNumber) text() string {
 	var builder strings.Builder
-	builder.WriteString("row_number() OVER (")
+	builder.WriteString(number.Ranking.String() + "() OVER (")
 	if len(number.Partition) > 0 {
 		parts := make([]string, len(number.Partition))
 		for index, partition := range number.Partition {
@@ -88,6 +104,8 @@ func (number RowNumber) text() string {
 // partition keys.
 func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 	switch {
+	case number.Ranking > DenseRank:
+		return nil, at(bindErr("unknown ranking function %d", number.Ranking), number.Pos)
 	case number.Limit <= 0:
 		return nil, at(bindErr("%s needs a positive limit, such as %s <= 3", number.text(), quoteIdent(number.Name)), number.Pos)
 	case len(number.Order) == 0:
@@ -128,11 +146,8 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 		}
 	}
 	cols = append(cols, relCol{name: number.Name, kind: row.KindInt})
-	predicate := " = 1"
-	if number.Limit > 1 {
-		predicate = " <= " + strconv.Itoa(number.Limit)
-	}
-	out := rel{cols: cols, retracts: "row_number()" + predicate + " replaces ranked rows when an earlier row arrives"}.withEmpty(child.rel)
+	predicate := number.predicate()
+	out := rel{cols: cols, retracts: number.Ranking.String() + "()" + predicate + " replaces ranked rows when an earlier row arrives"}.withEmpty(child.rel)
 	operator := &op{rel: out, schema: out.schema(), inputs: []*op{child}, indirect: indirect,
 		keeps: &stateNote{bound: floorsText(keyCols)}}
 	if operator.keeps.bound != "" {
@@ -147,7 +162,7 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 	}
 	operator.provenance[width] = colFrom{origin: lineage.Generated}
 	detail := number.text() + predicate
-	operator.explain = newExplain("row number", detail, operator.schema, child)
+	operator.explain = newExplain(number.label(), detail, operator.schema, child)
 	// Ties are broken on every column, so the parent's need does not
 	// narrow the input: a column set to NULL below would change which of
 	// two tied rows is first.
@@ -166,13 +181,22 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 			trim := dataflow.NewMap(input, cut).Parallel(func() func(row.Row) row.Row { return truncator(width) })
 			input = graph.node(nil, rowNode(trim, operator.inputs, fixed(inSchema), "keep the bound columns"))
 		}
-		key, compare := partitionKey(partition), sortOrder(order, descending, nullsLast)
+		key, compareKeys := partitionKey(partition), sortOrder(order, descending, nullsLast)
+		compare := func(first, second row.Row) int {
+			if result := compareKeys(first, second); result != 0 {
+				return result
+			}
+			return compareRows(first, second)
+		}
 		var top *dataflow.DistinctNode[row.Row, row.Row]
 		var ranked *dataflow.TopNNode
-		if number.Limit == 1 {
+		if number.Limit == 1 && number.Ranking == NumberRows {
 			top = dataflow.NewTopOne(input, key, compare)
 		} else {
 			ranked = dataflow.NewTopN(input, key, compare, number.Limit, width)
+			if number.Ranking != NumberRows {
+				ranked.WithTies(func(first, second row.Row) bool { return compareKeys(first, second) == 0 }, number.Ranking == DenseRank)
+			}
 			top = ranked.DistinctNode
 		}
 		if onlyInserts {
@@ -220,9 +244,18 @@ func partitionKey(keys []bexpr) func(row.Row) row.Row {
 	}
 }
 
-// sortOrder returns the order of a RowNumber: by the keys, then, for rows
-// that tie on every key, by their values column by column (NULL first),
-// and last by their encoding, so that two different rows never tie.
+func (number RowNumber) label() string {
+	return strings.ReplaceAll(number.Ranking.String(), "_", " ")
+}
+
+func (number RowNumber) predicate() string {
+	if number.Limit == 1 {
+		return " = 1"
+	}
+	return " <= " + strconv.Itoa(number.Limit)
+}
+
+// sortOrder compares only the ORDER BY keys, so zero means SQL peers.
 func sortOrder(keys []bexpr, descending, nullsLast []bool) func(first, second row.Row) int {
 	return func(first, second row.Row) int {
 		for index, key := range keys {
@@ -244,7 +277,7 @@ func sortOrder(keys []bexpr, descending, nullsLast []bool) func(first, second ro
 				return order
 			}
 		}
-		return compareRows(first, second)
+		return 0
 	}
 }
 

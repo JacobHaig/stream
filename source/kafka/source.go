@@ -96,7 +96,7 @@ func (src *source) String() string {
 
 // offsetsOf names the source in its offsets. It leaves out every option, so
 // a change to one keeps the offsets.
-func (src *source) offsetsOf() string { return "kafka/v1/" + src.Path() }
+func (src *source) offsetsOf() string { return "kafka/v2/" + src.Path() }
 
 func (src *source) Schema(ctx context.Context) (*row.Schema, error) {
 	return src.rowSchema(), ctx.Err()
@@ -117,17 +117,19 @@ type checkpoint struct {
 	Source     string
 	Identity   string
 	Partitions []position
+	// Cumulative visible rows. A replay must detect compaction after planning.
+	Rows int64
 }
 
 var invalidOffset = errors.New("kafka: invalid or incompatible offsets, run a full refresh")
-var lostRange = errors.New("kafka: topic replaced or offsets no longer available, check retention and run a full refresh")
+var lostRange = errors.New("kafka: topic replaced or offsets no longer available, check retention and compaction, then run a full refresh")
 
 func (src *source) decode(data []byte) (checkpoint, error) {
 	var saved checkpoint
 	if len(data) == 0 {
 		return saved, nil
 	}
-	if json.Unmarshal(data, &saved) != nil || saved.Version != 1 || saved.Source != src.offsetsOf() || saved.Identity == "" {
+	if json.Unmarshal(data, &saved) != nil || saved.Version != 2 || saved.Rows < 0 || saved.Source != src.offsetsOf() || saved.Identity == "" {
 		return checkpoint{}, invalidOffset
 	}
 	// Missing fields must never silently turn into offset zero. Engine
@@ -158,6 +160,10 @@ func (src *source) span(from, until []byte) (checkpoint, error) {
 	if len(start.Partitions) > len(end.Partitions) || len(from) > 0 && start.Identity != end.Identity {
 		return checkpoint{}, invalidOffset
 	}
+	if end.Rows < start.Rows {
+		return checkpoint{}, invalidOffset
+	}
+	end.Rows -= start.Rows
 	for index, prev := range start.Partitions {
 		part := &end.Partitions[index]
 		if prev.First != part.First || prev.Next > part.Next {
@@ -335,7 +341,7 @@ func (src *source) SampleRead(ctx context.Context, maxRows int, maxBytes int64) 
 			result.Truncated = true
 			break
 		}
-		var taken int64
+
 		full := false
 		err := src.partition(ctx, client, info, int32(index), part.First, part.Next, maxBytes-result.Bytes, func(item entry) bool {
 			if item.size > maxBytes-result.Bytes {
@@ -344,14 +350,17 @@ func (src *source) SampleRead(ctx context.Context, maxRows int, maxBytes int64) 
 			}
 			result.Batch.Rows = append(result.Batch.Rows, item.change())
 			result.Bytes += item.size
-			taken++
 			// Stop at the limit without decoding the record after it.
-			return len(result.Batch.Rows) < maxRows && result.Bytes < maxBytes
+			if len(result.Batch.Rows) == maxRows || result.Bytes == maxBytes {
+				full = item.offset+1 < part.Next
+				return false
+			}
+			return true
 		})
 		if err != nil {
 			return plan.SampleResult{}, err
 		}
-		if full || part.First+taken < part.Next {
+		if full {
 			result.Truncated = true
 			break
 		}
