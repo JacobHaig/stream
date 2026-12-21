@@ -207,7 +207,7 @@ func tableID(writer table.WriterID) string {
 // commitEntry builds one Delta log entry: the actions, one JSON object per
 // line, the protocol and the metaData first as the protocol requires.
 func commitEntry(config Config, current, next copyState, changes commitChanges) []byte {
-	now := time.Now().UnixMilli()
+	now := config.now().UnixMilli()
 	var out []byte
 	add := func(action any) {
 		encoded, err := json.Marshal(action)

@@ -63,6 +63,8 @@ type Cast struct {
 	// Precision and Scale make a cast to row.KindDecimal one to
 	// DECIMAL(Precision, Scale). They are 0 for the other kinds.
 	Precision, Scale int
+	// Nested is the canonical row.Type text for an ARRAY, MAP or STRUCT target.
+	Nested string
 }
 
 // When is one WHEN cond THEN result branch of a Case.

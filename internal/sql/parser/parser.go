@@ -344,6 +344,9 @@ func (p *parser) implicitAlias(candidates []string) bool {
 		return false
 	}
 	nx := p.peek(1)
+	if up == "LATERAL" && nx.Is("VIEW") {
+		return false
+	}
 	if (up == "SEMI" || up == "ANTI") && nx.Is("JOIN") {
 		return false
 	}
@@ -377,7 +380,6 @@ func (p *parser) implicitAlias(candidates []string) bool {
 // followed by something an alias cannot be followed by.
 var unsupported = map[string]struct{ msg, hint string }{
 	"WINDOW":      {"WINDOW clauses are not supported", "write the window in the OVER clause: row_number() OVER (PARTITION BY k ORDER BY t DESC)"},
-	"LATERAL":     {"LATERAL VIEW is not supported", "write the generator as a select item instead: SELECT a, explode(xs) AS x FROM t"},
 	"PIVOT":       {"PIVOT is not supported", "write one aggregate per value: sum(CASE WHEN k = 'a' THEN v END) AS a"},
 	"UNPIVOT":     {"UNPIVOT is not supported", "UNION ALL one SELECT per column"},
 	"TABLESAMPLE": {"TABLESAMPLE is not supported", "a pipeline table keeps every row; filter with WHERE"},
@@ -1199,6 +1201,9 @@ func (p *parser) parseSelect() *ast.Select {
 	}
 	if p.acceptKw("FROM") {
 		s.From = p.parseFrom()
+		for p.acceptKw("LATERAL") {
+			s.Lateral = append(s.Lateral, p.parseLateralView())
+		}
 	}
 	if p.acceptKw("WHERE") {
 		s.Where = p.parseExpr()
@@ -1228,6 +1233,45 @@ func (p *parser) parseSelect() *ast.Select {
 		s.Qualify = p.parseExpr()
 	}
 	return s
+}
+
+// parseLateralView reads [table_alias] [AS] column_alias [, ...].
+// A single bare name is a column alias.
+func (parser *parser) parseLateralView() ast.LateralView {
+	parser.expectKw("VIEW")
+	view := ast.LateralView{Outer: parser.acceptKw("OUTER")}
+	if !isName(parser.tok()) || !parser.peek(1).IsPunct("(") {
+		parser.errExpected("a generator call such as explode(items)")
+	}
+	call := parser.parseCall()
+	generator, ok := call.(*ast.FuncCall)
+	if !ok {
+		parser.errExpected("a generator call")
+	}
+	view.Call = generator
+	if !parser.acceptKw("AS") {
+		if !parser.lateralAlias() {
+			return view
+		}
+		first := parser.parseIdent("alias")
+		if parser.acceptKw("AS") || parser.lateralAlias() {
+			view.Table = first
+		} else {
+			view.Columns = append(view.Columns, first)
+		}
+	}
+	if len(view.Columns) == 0 {
+		view.Columns = append(view.Columns, parser.parseIdent("column alias"))
+	}
+	for parser.acceptPunct(",") {
+		view.Columns = append(view.Columns, parser.parseIdent("column alias"))
+	}
+	return view
+}
+
+func (parser *parser) lateralAlias() bool {
+	current := parser.tok()
+	return isName(current) && !(current.Kind == token.Word && aliasFollowers[strings.ToUpper(current.Text)])
 }
 
 func (p *parser) parseSelectItem() *ast.SelectItem {

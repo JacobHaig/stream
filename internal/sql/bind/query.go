@@ -117,6 +117,9 @@ func (b *binder) selectBlock(s *ast.Select, sc *scope) plan.Node {
 		return plan.Union{}
 	}
 	n := b.from(s.From, sc)
+	for _, view := range s.Lateral {
+		n = b.lateralView(n, view)
+	}
 	if s.Where != nil {
 		n = b.where(n, s, sc)
 	}
@@ -139,7 +142,7 @@ func (b *binder) selectBlock(s *ast.Select, sc *scope) plan.Node {
 		if s.Qualify != nil {
 			b.fail(s.Qualify.Pos(), "QUALIFY needs a window function, such as QUALIFY row_number() OVER (PARTITION BY k ORDER BY t DESC) = 1", "filter groups with HAVING")
 		}
-		n = b.aggregate(s, n)
+		n = b.aggregate(s, n, sc)
 	case windowed:
 		n = b.windowSelect(s, n, windows)
 	default:
@@ -207,7 +210,7 @@ func (b *binder) star(st *ast.Star) plan.Item {
 }
 
 // aggregate binds a SELECT with GROUP BY, HAVING or aggregate calls.
-func (b *binder) aggregate(s *ast.Select, n plan.Node) plan.Node {
+func (b *binder) aggregate(s *ast.Select, n plan.Node, scopes *scope) plan.Node {
 	sc := newAggScope()
 	plain := &exprCtx{b: b, clause: "GROUP BY"}
 	for _, it := range s.Items {
@@ -263,14 +266,14 @@ func (b *binder) aggregate(s *ast.Select, n plan.Node) plan.Node {
 		}
 	}
 	sc.top, sc.alias = nil, ""
-	var having plan.Expr
+	var having rowTest
 	if s.Having != nil {
 		hc := &exprCtx{b: b, clause: "HAVING", agg: sc}
-		having = hc.expr(s.Having)
+		having = hc.predicate(s.Having, s.From, scopes, false)
 	}
 	var out plan.Node = plan.Aggregate{Input: n, Keys: sc.keys, Aggs: sc.aggs}
 	if having != nil {
-		out = plan.Filter{Input: out, Cond: having}
+		out = having(out, false)
 	}
 	if isIdentity(items, sc) {
 		return out

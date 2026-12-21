@@ -92,6 +92,9 @@ func readLog(t *testing.T, location string) []entry {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, isCommit := parseLogKey(info.Key); !isCommit {
+			continue // a checkpoint or _last_checkpoint
+		}
 		if want := logKey(int64(len(entries))); info.Key != want {
 			t.Fatalf("log key %s, want %s", info.Key, want)
 		}

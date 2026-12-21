@@ -192,7 +192,15 @@ func readCopy(ctx context.Context, name, location string) ([]string, int, error)
 	if err != nil {
 		return nil, 0, err
 	}
-	return lines, len(entries), nil
+	// A version is a commit, <version>.json. A checkpoint and
+	// _last_checkpoint are there too, and are not versions.
+	versions := 0
+	for _, entry := range entries {
+		if digits, isCommit := strings.CutSuffix(entry.Name(), ".json"); isCommit && len(digits) == 20 {
+			versions++
+		}
+	}
+	return lines, versions, nil
 }
 
 // withWeights turns sorted lines with repeats into one line per distinct

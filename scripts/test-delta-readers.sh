@@ -8,9 +8,11 @@
 #
 # It runs the example's pipeline one day of input at a time (inserts, then
 # updates and deletes, then more), then a full refresh, and checks every
-# copy after each run. Then it runs the Go crash test of the copy with
-# STREAM_DELTA_CRASH_IMAGES set, which writes the copy as each crash left
-# it and after the recovery, and checks those with both readers too.
+# copy after each run. Then it runs the Go crash tests of the copy and of
+# its maintenance (checkpoints, log expiry, clean-up of data files) and a
+# long run of 160 commits with STREAM_DELTA_CRASH_IMAGES set, which write
+# the copy as each crash left it and after the recovery, and the long run
+# at three points, and checks those with both readers too.
 #
 # Nothing is installed on the machine: the venv, the uv cache and every
 # file live in one folder under /tmp, removed at the end (KEEP=1 keeps it).
@@ -98,8 +100,10 @@ done
 (cd "$project" && "$bin/stream" run . --once --full-refresh all --color never >"$work/run-refresh.log")
 compare "after a full refresh"
 
-echo "== crash images of a copy commit"
-STREAM_DELTA_CRASH_IMAGES="$work/crash" go test -count=1 -run '^TestTheDeltaCopySurvivesACrashAtEveryWrite$' ./source/delta >/dev/null
+echo "== crash images of a copy commit and of its maintenance, and a long run with checkpoints and clean-up"
+STREAM_DELTA_CRASH_IMAGES="$work/crash" go test -count=1 \
+  -run '^(TestTheDeltaCopySurvivesACrashAtEveryWrite|TestTheDeltaCopyMaintenanceSurvivesACrashAtEveryStep|TestTheDeltaCopyStaysBoundedOverManyCommits)$' \
+  ./source/delta >/dev/null
 check cases "$work/crash"
 
 echo "== every reader read every copy as stream shows it"

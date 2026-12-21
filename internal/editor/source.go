@@ -430,8 +430,11 @@ var insertPrefix = map[string]string{"comment": " ", "expectations": " ", "optio
 
 // fieldRank orders clauses added at one place in the order SQL wants
 // them: the table's brackets, its comment, its options; and the read_files
-// limit before its other options.
-var fieldRank = map[string]int{"expectations": 1, "max_files": 1, "comment": 2, "options": 3}
+// limit before its other options. Add Kafka options in palette order.
+var fieldRank = map[string]int{
+	"expectations": 1, "max_files": 1, "comment": 2, "options": 3,
+	"max_records": 1, "max_bytes": 2, "include_headers": 3,
+}
 
 // Narrow a changed field to its differing tokens, keeping comments and
 // whitespace around unchanged tokens. Never silently discard a comment.

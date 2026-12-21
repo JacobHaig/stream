@@ -64,7 +64,7 @@ func (binder *binder) contractColumns(defs []*ast.ColumnDef) []plan.ContractColu
 			continue
 		}
 		columns = append(columns, plan.ContractColumn{Name: def.Name.Name, Kind: typ.kind,
-			Precision: typ.precision, Scale: typ.scale, Nullable: !def.NotNull})
+			Precision: typ.precision, Scale: typ.scale, Nested: typ.nested, Nullable: !def.NotNull})
 	}
 	return columns
 }

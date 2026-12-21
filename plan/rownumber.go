@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
@@ -44,11 +45,8 @@ func (key SortKey) String() string {
 // column by column, so the numbers do not depend on the order in which
 // rows arrive. Rows with NULL in the partition keys are one partition.
 //
-// Only Limit 1 compiles: it keeps the first row of each partition, which
-// is how SQL removes duplicates (WHERE rn = 1). The kept row of a
-// partition changes when a row that sorts before it arrives or when it is
-// deleted, so the output updates its rows. Over an input that only
-// inserts, the state is one row per partition.
+// Insert-only inputs keep at most Limit copies per partition. Retracting
+// inputs retain every live row with its weight for later promotions.
 type RowNumber struct {
 	Input     Node
 	Partition []Expr
@@ -85,17 +83,13 @@ func (number RowNumber) text() string {
 	return builder.String()
 }
 
-// rowNumberOp compiles a RowNumber with Limit 1 over child: the top row of
+// rowNumberOp compiles a RowNumber over child: the first Limit rows of
 // each partition. A time to live applies when no watermark bounds the
 // partition keys.
 func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 	switch {
-	case number.Limit == 0:
-		return nil, at(bindErr("%s keeps every row; only the first row of each partition is supported, with a filter %s = 1",
-			number.text(), quoteIdent(number.Name)), number.Pos)
-	case number.Limit != 1:
-		return nil, at(bindErr("%s: a filter %s <= %d keeps more than the first row of each partition; only %s = 1 is supported",
-			number.text(), quoteIdent(number.Name), number.Limit, quoteIdent(number.Name)), number.Pos)
+	case number.Limit <= 0:
+		return nil, at(bindErr("%s needs a positive limit, such as %s <= 3", number.text(), quoteIdent(number.Name)), number.Pos)
 	case len(number.Order) == 0:
 		return nil, at(bindErr("%s needs ORDER BY: it decides which row of a partition is first", number.text()), number.Pos)
 	case number.Name == "":
@@ -134,7 +128,11 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 		}
 	}
 	cols = append(cols, relCol{name: number.Name, kind: row.KindInt})
-	out := rel{cols: cols, retracts: "row_number() = 1 replaces the first row of a partition when a row that sorts before it arrives"}.withEmpty(child.rel)
+	predicate := " = 1"
+	if number.Limit > 1 {
+		predicate = " <= " + strconv.Itoa(number.Limit)
+	}
+	out := rel{cols: cols, retracts: "row_number()" + predicate + " replaces ranked rows when an earlier row arrives"}.withEmpty(child.rel)
 	operator := &op{rel: out, schema: out.schema(), inputs: []*op{child}, indirect: indirect,
 		keeps: &stateNote{bound: floorsText(keyCols)}}
 	if operator.keeps.bound != "" {
@@ -148,7 +146,7 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 		operator.provenance[position] = identityFrom(0, position)
 	}
 	operator.provenance[width] = colFrom{origin: lineage.Generated}
-	detail := number.text() + " = 1"
+	detail := number.text() + predicate
 	operator.explain = newExplain("row number", detail, operator.schema, child)
 	// Ties are broken on every column, so the parent's need does not
 	// narrow the input: a column set to NULL below would change which of
@@ -168,7 +166,15 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 			trim := dataflow.NewMap(input, cut).Parallel(func() func(row.Row) row.Row { return truncator(width) })
 			input = graph.node(nil, rowNode(trim, operator.inputs, fixed(inSchema), "keep the bound columns"))
 		}
-		top := dataflow.NewTopOne(input, partitionKey(partition), sortOrder(order, descending, nullsLast))
+		key, compare := partitionKey(partition), sortOrder(order, descending, nullsLast)
+		var top *dataflow.DistinctNode[row.Row, row.Row]
+		var ranked *dataflow.TopNNode
+		if number.Limit == 1 {
+			top = dataflow.NewTopOne(input, key, compare)
+		} else {
+			ranked = dataflow.NewTopN(input, key, compare, number.Limit, width)
+			top = ranked.DistinctNode
+		}
 		if onlyInserts {
 			top.OnlyInserts()
 		}
@@ -177,6 +183,9 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 		}
 		if ttl != nil {
 			top.ExpireAfter(ttl.in(graph))
+		}
+		if ranked != nil {
+			return graph.node(operator.explain, dataflow.NewRowNode(ranked, []*row.Schema{inSchema}, fixed(operator.schema), detail))
 		}
 		first := graph.node(operator.explain, dataflow.NewRowNode(top, []*row.Schema{inSchema}, fixed(inSchema), detail))
 		one := row.Make(row.Int(1))

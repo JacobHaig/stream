@@ -1,6 +1,7 @@
 package bind_test
 
 import (
+	"bytes"
 	"context"
 	"math/rand/v2"
 	"slices"
@@ -75,6 +76,48 @@ SELECT k, v, ts FROM (
 CREATE MATERIALIZED VIEW highest AS
 SELECT k, v, ts FROM t
 QUALIFY row_number() OVER (PARTITION BY k ORDER BY v DESC NULLS LAST, ts) <= 1;
+
+CREATE MATERIALIZED VIEW top_three AS
+SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY k ORDER BY v DESC NULLS LAST) AS rn FROM t)
+WHERE rn <= 3;
+
+CREATE MATERIALIZED VIEW top_two AS
+SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY k ORDER BY v DESC NULLS LAST) AS rn FROM t)
+WHERE rn < 3;
+
+CREATE MATERIALIZED VIEW top_range AS
+SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY k ORDER BY v DESC NULLS LAST) AS rn FROM t)
+WHERE rn BETWEEN 1 AND 4;
+
+CREATE MATERIALIZED VIEW either_in AS
+SELECT t.k, t.v FROM t WHERE v > 0 OR k IN (SELECT k FROM s);
+
+CREATE MATERIALIZED VIEW either_exists AS
+SELECT k, v FROM t WHERE EXISTS (SELECT 1 FROM s WHERE s.k = t.k)
+OR NOT EXISTS (SELECT 1 FROM s WHERE s.v = t.v);
+
+CREATE MATERIALIZED VIEW nested_predicate AS
+SELECT k, v FROM t WHERE NOT (v > 0 AND EXISTS (SELECT 1 FROM s WHERE s.k = t.k))
+OR k IN (SELECT v FROM s WHERE s.k = t.k);
+
+CREATE MATERIALIZED VIEW either_absent AS
+SELECT k, v FROM t WHERE k NOT IN (SELECT k FROM s) OR v > 0;
+
+CREATE MATERIALIZED VIEW group_in AS
+WITH allowed AS (SELECT v FROM s)
+SELECT k FROM t GROUP BY k HAVING count(*) IN (SELECT v FROM allowed);
+
+CREATE MATERIALIZED VIEW group_exists AS
+SELECT k AS group_key,count(*) AS n FROM t GROUP BY k
+HAVING EXISTS (SELECT 1 FROM s WHERE s.k = t.k) OR count(*) > 2;
+
+CREATE MATERIALIZED VIEW group_absent AS
+SELECT k,count(*) AS n FROM t GROUP BY k
+HAVING NOT EXISTS (SELECT 1 FROM s WHERE s.k = t.k);
+
+CREATE MATERIALIZED VIEW group_either AS
+SELECT k,count(*) AS n FROM t GROUP BY k
+HAVING k IN (SELECT k FROM s) OR NOT EXISTS (SELECT 1 FROM s WHERE s.v = 3);
 
 CREATE MATERIALIZED VIEW hourly AS
 SELECT window.start, window.end, k, count(*) AS n, sum(v) AS total
@@ -157,6 +200,61 @@ var portReferences = map[string]func(left, right bag) bag{
 			return orderBy(first.Get(timeColumn), second.Get(timeColumn), false, false)
 		})
 	},
+	"top_three": topRows(3),
+	"top_two":   topRows(2),
+	"top_range": topRows(4),
+	"either_in": func(left, right bag) bag {
+		return left.keep(func(record row.Row) bool {
+			return positive(record.Get(valueColumn)) || right.matches(keyColumn, record.Get(keyColumn))
+		}, keyColumn, valueColumn)
+	},
+	"either_exists": func(left, right bag) bag {
+		return left.keep(func(record row.Row) bool {
+			return right.matches(keyColumn, record.Get(keyColumn)) || !right.matches(valueColumn, record.Get(valueColumn))
+		}, keyColumn, valueColumn)
+	},
+	"nested_predicate": func(left, right bag) bag {
+		return left.keep(func(record row.Row) bool {
+			key, value := record.Get(0), record.Get(1)
+			if !right.matches(0, key) || (!value.IsNull() && value.Int() <= 0) {
+				return true
+			}
+			for other := range right {
+				if equal(key, other.Get(0)) && equal(key, other.Get(1)) {
+					return true
+				}
+			}
+			return false
+		}, 0, 1)
+	},
+	"either_absent": func(left, right bag) bag {
+		return left.keep(func(record row.Row) bool {
+			if positive(record.Get(valueColumn)) {
+				return true
+			}
+			for other := range right {
+				key, otherKey := record.Get(keyColumn), other.Get(keyColumn)
+				if key.IsNull() || otherKey.IsNull() || equal(key, otherKey) {
+					return false
+				}
+			}
+			return true
+		}, keyColumn, valueColumn)
+	},
+	"group_in": func(left, right bag) bag {
+		return left.counts().keep(func(record row.Row) bool { return right.matches(valueColumn, record.Get(1)) }, 0)
+	},
+	"group_exists": func(left, right bag) bag {
+		return left.counts().keep(func(record row.Row) bool { return right.matches(keyColumn, record.Get(0)) || record.Get(1).Int() > 2 }, 0, 1)
+	},
+	"group_absent": func(left, right bag) bag {
+		return left.counts().keep(func(record row.Row) bool { return !right.matches(keyColumn, record.Get(0)) }, 0, 1)
+	},
+	"group_either": func(left, right bag) bag {
+		return left.counts().keep(func(record row.Row) bool {
+			return right.matches(keyColumn, record.Get(0)) || !right.matches(valueColumn, row.Int(3))
+		}, 0, 1)
+	},
 	"hourly": func(left, _ bag) bag {
 		type group struct {
 			start int64
@@ -191,6 +289,53 @@ var portReferences = map[string]func(left, right bag) bag{
 		}
 		return out
 	},
+}
+
+func (rows bag) matches(column int, value row.Value) bool {
+	for record := range rows {
+		if equal(record.Get(column), value) {
+			return true
+		}
+	}
+	return false
+}
+
+func (rows bag) counts() bag {
+	counts := map[row.Row]int64{}
+	for record, weight := range rows {
+		counts[row.Make(record.Get(keyColumn))] += weight
+	}
+	out := bag{}
+	for key, count := range counts {
+		out[row.Make(key.Get(0), row.Int(count))]++
+	}
+	return out
+}
+
+// Expand duplicates before sorting so identical copies get consecutive numbers.
+func topRows(limit int) func(left, right bag) bag {
+	return func(left, _ bag) bag {
+		groups := map[row.Row][]row.Row{}
+		for record, weight := range left {
+			key := row.Make(record.Get(keyColumn))
+			for range weight {
+				groups[key] = append(groups[key], record)
+			}
+		}
+		out := bag{}
+		for _, records := range groups {
+			slices.SortFunc(records, func(first, second row.Row) int {
+				if order := orderBy(first.Get(valueColumn), second.Get(valueColumn), true, true); order != 0 {
+					return order
+				}
+				return row.Compare(first.Get(timeColumn), second.Get(timeColumn))
+			})
+			for index, record := range records[:min(limit, len(records))] {
+				out[row.Make(record.Get(0), record.Get(1), record.Get(2), row.Int(int64(index+1)))]++
+			}
+		}
+		return out
+	}
 }
 
 func TestPortedSQLMatchesReference(t *testing.T) {
@@ -240,6 +385,16 @@ func checkPortedSQL(t *testing.T, retracting bool) {
 				return row.Make(maybe(random, row.Int(random.Int64N(4))), maybe(random, row.Int(random.Int64N(5))))
 			})
 			live.step(map[string]plan.Batch{"t": leftChange.batch(leftSchema), "s": rightChange.batch(rightSchema)})
+			if step == 4 || step == 8 {
+				var saved bytes.Buffer
+				if err := live.graph.Snapshot(&saved); err != nil {
+					t.Fatal(err)
+				}
+				live.graph = program.NewGraph()
+				if err := live.graph.Restore(&saved); err != nil {
+					t.Fatal(err)
+				}
+			}
 			whole := newPortRun(t, program)
 			whole.step(map[string]plan.Batch{"t": left.batch(leftSchema), "s": right.batch(rightSchema)})
 			for name, reference := range portReferences {
@@ -274,17 +429,27 @@ func TestPortedSQLErrors(t *testing.T) {
 		{"view named as a table", "CREATE MATERIALIZED VIEW out AS SELECT * FROM t;\nCREATE TEMPORARY VIEW out AS SELECT * FROM t",
 			"temporary view out has the name of a table"},
 		{"no filter", "CREATE MATERIALIZED VIEW out AS SELECT k, row_number() OVER (PARTITION BY k ORDER BY v) AS rn FROM t",
-			"row_number() is supported only with a filter"},
-		{"more than one row", "CREATE MATERIALIZED VIEW out AS SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY k ORDER BY v) AS rn FROM t) WHERE rn <= 2",
-			"keeps more than the first row"},
+			"row_number() needs a positive constant upper bound"},
+		{"nonconstant bound", "CREATE MATERIALIZED VIEW out AS SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY k ORDER BY v) AS rn FROM t) WHERE rn <= k",
+			"needs a positive constant upper bound"},
 		{"rank", "CREATE MATERIALIZED VIEW out AS SELECT k, rank() OVER (ORDER BY v) AS r FROM t",
 			"window function rank() OVER (...) is not supported"},
 		{"correlated NOT IN", "CREATE MATERIALIZED VIEW out AS SELECT * FROM t WHERE k NOT IN (SELECT v FROM s WHERE s.k = t.v)",
 			"NOT IN over a subquery that reads the outer query is not supported"},
 		{"outer column in the select list", "CREATE MATERIALIZED VIEW out AS SELECT * FROM t WHERE EXISTS (SELECT t.v FROM s WHERE s.k = t.k)",
 			"a subquery can read the outer query's columns only in its WHERE"},
-		{"subquery under OR", "CREATE MATERIALIZED VIEW out AS SELECT * FROM t WHERE v = 1 OR k IN (SELECT k FROM s)",
-			"a subquery in a condition is supported only in WHERE"},
+		{"scalar subquery test", "CREATE MATERIALIZED VIEW out AS SELECT k IN (SELECT k FROM s) FROM t",
+			"cannot produce a scalar value"},
+		{"expanding OR", "CREATE MATERIALIZED VIEW out AS SELECT k FROM t WHERE " + strings.Repeat("(v=1 OR EXISTS (SELECT 1 FROM s)) AND ", 15) + "k=2",
+			"expands to more than 4096 plan nodes"},
+		{"joined OR", "CREATE MATERIALIZED VIEW out AS SELECT t.k FROM t JOIN s ON t.k=s.k WHERE t.v=1 OR EXISTS (SELECT 1 FROM s)",
+			"cannot preserve multiple table qualifiers"},
+		{"ungrouped outer column", "CREATE MATERIALIZED VIEW out AS SELECT k FROM t GROUP BY k HAVING EXISTS (SELECT 1 FROM s WHERE s.k=t.v)",
+			"can only read grouped columns"},
+		{"correlated limit", "CREATE MATERIALIZED VIEW out AS SELECT k FROM t GROUP BY k HAVING EXISTS (SELECT 1 FROM s WHERE s.k=t.k LIMIT 1)",
+			"separate limit per outer row"},
+		{"correlated aggregate", "CREATE MATERIALIZED VIEW out AS SELECT k FROM t GROUP BY k HAVING EXISTS (SELECT count(*) FROM s WHERE s.k=t.k)",
+			"cannot group or aggregate"},
 		{"IN of two columns", "CREATE MATERIALIZED VIEW out AS SELECT * FROM t WHERE k IN (SELECT k, v FROM s)",
 			"the subquery of IN must select one column"},
 		{"QUALIFY without a window", "CREATE MATERIALIZED VIEW out AS SELECT * FROM t QUALIFY v = 1",

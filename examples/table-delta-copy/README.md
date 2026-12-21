@@ -18,7 +18,7 @@ go run ./examples/table-delta-copy -dir ./demo  # choose the folder (new or empt
 | Table | File | What it holds | In the copy |
 |---|---|---|---|
 | `order_events` | [`orders.sql`](orders.sql) | every order event, with a `DECIMAL`, a `TIMESTAMP`, a `DATE`, a `BOOLEAN`, a `DOUBLE` and a `BINARY` column | rows are only added |
-| `orders` | [`orders.sql`](orders.sql) | the latest version of each order (AUTO CDC, SCD type 1); a cancelled order is deleted | an update or a delete removes a file and adds another |
+| `orders` | [`orders.sql`](orders.sql) | the latest version of each order (AUTO CDC, SCD type 1); a cancelled order is deleted | an update or a delete removes a file and adds another; a Delta checkpoint every 2 versions (`'delta.copy.checkpointInterval' = '2'`) |
 | `order_history` | [`orders.sql`](orders.sql) | every version of each order (AUTO CDC, SCD type 2) | a new version changes `__END_AT` of the one before |
 | `revenue_per_day` | [`reports.sql`](reports.sql) | the exact `DECIMAL` revenue of each day | Delta `decimal(20,2)`, not a double |
 | `statuses` | [`reports.sql`](reports.sql) | the status of each order, without its key, so a row can be there twice | a row that is there twice is two rows |
