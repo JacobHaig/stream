@@ -297,6 +297,13 @@ func (stage *cdcMerge[T, K, O]) rowKeys() []func(row.Row) row.Row { return rowKe
 // it had no folded row.
 const mergeStateVersion = 5
 
+// savedMerges is the state in the gob format, for types with no binary
+// codec. It carries the version of its layout, as the binary format does.
+type savedMerges[K comparable, T any] struct {
+	Version int
+	Keys    map[K]savedMerge[T]
+}
+
 // savedMerge is the saved state of one key in the gob format.
 type savedMerge[T any] struct {
 	Events  []scd2Event[T]
@@ -304,15 +311,36 @@ type savedMerge[T any] struct {
 	HasBase bool
 }
 
-// all returns the state of every key as one map (for the gob format).
-func (stage *cdcMerge[T, K, O]) all() map[K]savedMerge[T] {
+// all returns the state of every key (for the gob format).
+func (stage *cdcMerge[T, K, O]) all() savedMerges[K, T] {
 	keys := make(map[K]savedMerge[T], stage.stateSize())
 	for entry := range stage.state.entries() {
 		if value := &entry.value; !value.gone {
 			keys[entry.key] = savedMerge[T]{Events: value.events, Base: value.base, HasBase: value.hasBase}
 		}
 	}
-	return keys
+	return savedMerges[K, T]{Version: mergeStateVersion, Keys: keys}
+}
+
+// decodeMerges reads a state in the gob format. A state written before
+// version 5 is the events of each key as a bare map: it is told apart
+// from damage by reading it as one, and refused with ErrStateFormat,
+// never read into this layout.
+func decodeMerges[K comparable, T any](saved []byte) (map[K]savedMerge[T], error) {
+	var state savedMerges[K, T]
+	err := decodeState(bytes.NewReader(saved), &state)
+	if err != nil {
+		var events map[K][]scd2Event[T]
+		if decodeState(bytes.NewReader(saved), &events) != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: the events of each key in the gob layout before version %d, without the row a watermark folds them to; a full refresh rebuilds it",
+			ErrStateFormat, mergeStateVersion)
+	}
+	if state.Version != mergeStateVersion {
+		return nil, fmt.Errorf("%w: gob state version %d, want %d; a full refresh rebuilds it", ErrStateFormat, state.Version, mergeStateVersion)
+	}
+	return state.Keys, nil
 }
 
 // snapshot writes the whole state: per key, its folded row if it has
@@ -374,7 +402,7 @@ func (stage *cdcMerge[T, K, O]) restore(reader io.Reader) error {
 		err = stage.read(saved)
 	} else {
 		var keys map[K]savedMerge[T]
-		if err = decodeState(bytes.NewReader(saved), &keys); err == nil {
+		if keys, err = decodeMerges[K, T](saved); err == nil {
 			stage.reset(len(keys))
 			for key, value := range keys {
 				stage.put(key, mergeKey[T]{events: value.Events, base: value.Base, hasBase: value.HasBase})

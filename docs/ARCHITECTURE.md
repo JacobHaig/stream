@@ -534,7 +534,7 @@ rule `watermark` before its expectations run, judged against the
 watermark the epoch began with (`Watermark.Late`).
 
 An AUTO CDC table of SCD type 1 with merge rules may declare a watermark
-on its `SEQUENCE BY` column (ADR-0050). Late events are dropped or held
+on its `SEQUENCE BY` column (ADR-0051). Late events are dropped or held
 back as above. The merge stage folds each key's events below the
 watermark into one row, keeps the events above it, and takes out a key
 deleted below it (`internal/dataflow/cdcbound.go`). Its state (binary

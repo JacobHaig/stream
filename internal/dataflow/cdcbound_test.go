@@ -355,3 +355,51 @@ func TestMergeRefusesOldState(t *testing.T) {
 		}
 	}
 }
+
+// TestMergeGobRefusesOldState checks the gob format of a typed merge
+// table: a state in the layout before version 5 (the events of each key
+// as a bare map) and a state of another version are refused with
+// ErrStateFormat asking for a full refresh, while damaged bytes stay a
+// decode error, and the current layout restores.
+func TestMergeGobRefusesOldState(t *testing.T) {
+	type event struct {
+		Key, Seq, Value int64
+		Delete          bool
+	}
+	newStage := func() Stage[event, int64] {
+		return SCD1MergeStage(func(item event) int64 { return item.Key }, func(item event) int64 { return item.Seq },
+			func(item event) bool { return item.Delete }, func(_, source event) event { return source },
+			func(item event) int64 { return item.Value })
+	}
+	var old, otherVersion bytes.Buffer
+	if err := encodeState(&old, map[int64][]scd2Event[event]{1: {{Seq: 1, Row: event{1, 1, 5, false}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := encodeState(&otherVersion, savedMerges[int64, event]{Version: 4}); err != nil {
+		t.Fatal(err)
+	}
+	for name, saved := range map[string][]byte{"the bare map of events": old.Bytes(), "version 4": otherVersion.Bytes()} {
+		err := newStage().restore(bytes.NewReader(saved))
+		if !errors.Is(err, ErrStateFormat) || !strings.Contains(err.Error(), "full refresh") {
+			t.Errorf("restore of %s: %v, want ErrStateFormat asking for a full refresh", name, err)
+		}
+	}
+	if err := newStage().restore(bytes.NewReader([]byte{0x05, 0x01, 0x02})); err == nil || errors.Is(err, ErrStateFormat) {
+		t.Errorf("restore of damaged bytes: %v, want a decode error", err)
+	}
+	stage := newStage()
+	if _, err := stage.step(zset.Batch[event]{{Row: event{1, 1, 5, false}, Weight: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	var saved bytes.Buffer
+	if err := stage.snapshot(&saved); err != nil {
+		t.Fatal(err)
+	}
+	restored := newStage()
+	if err := restored.restore(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if got := restored.stateSize(); got != 1 {
+		t.Fatalf("restored %d keys, want 1", got)
+	}
+}

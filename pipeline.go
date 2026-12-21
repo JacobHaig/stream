@@ -562,11 +562,18 @@ func Retries(count int) GateOption {
 	return gateFlag(func(grading *plan.Grading) { grading.Retries = count })
 }
 
-// Watermark declares a streaming table's watermark on a TIMESTAMP or DATE
-// column: the newest time the table has accepted, less delay. A row before
-// the watermark is late, and the table drops it and counts it. Aggregates,
-// inner joins and DISTINCT downstream drop the state that only such rows
-// could change. It is SQL's WATERMARK FOR column AS column - INTERVAL.
+// Watermark declares a table's watermark on a TIMESTAMP or DATE column: the
+// newest time the table has accepted, less delay. A row before the
+// watermark is late, and the table drops it and counts it (or quarantines
+// it with pipelines.watermark.late = quarantine). It is SQL's WATERMARK FOR
+// column AS column - INTERVAL.
+//
+// On a streaming table, aggregates, inner joins and DISTINCT downstream
+// drop the state that only late rows could change. On an AUTO CDC table
+// of SCD type 1 with merge rules (OnUpdate), the column must be the
+// SequenceBy column: the table folds each key's events below the
+// watermark into one row, so its state does not grow with every event
+// (ADR-0051). Other tables refuse it.
 //
 //	stream.Watermark("event_time", 10*time.Minute)
 func Watermark(column string, delay time.Duration) TableOption {

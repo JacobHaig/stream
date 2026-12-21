@@ -2,7 +2,7 @@
 
 Branch `JacobHaig/merge-delete-bound`. MVP row E6, the follow-up "order-free
 rules with a delete rule still keep every event" of
-[the 2026-12-20 follow-ups](2026-12-20-followups.md). ADR-0050 (Proposed).
+[the 2026-12-20 follow-ups](2026-12-20-followups.md). ADR-0051 (Proposed).
 
 ## What changed
 
@@ -47,7 +47,9 @@ CREATE FLOW users_flow AS AUTO CDC INTO users FROM STREAM(events)
   its base and its events. A delta says when it holds the whole state, and
   lists the keys it took out. A state below version 5 is refused with
   `ErrStateFormat`, and the engine asks for a full refresh (rule 11).
-  `SCD1FoldStage` reads 4 and 5. Other stages read 1 to 5.
+  `SCD1FoldStage` reads 4 and 5. Other stages read 1 to 5. The gob
+  state of a typed merge table carries the same version, and the gob
+  layout before it is refused in the same way.
 
 Without a watermark nothing changes but the state layout.
 
@@ -76,7 +78,11 @@ Without a watermark nothing changes but the state layout.
   pipeline, by the snapshot sizes and the state lint.
 - `TestBoundedMergeDelta`: a delta carries the keys taken out.
   `TestMergeRefusesOldState`: a version 4 state is refused by all three
-  merge stages.
+  merge stages. `TestMergeGobRefusesOldState`: a typed table's gob state
+  carries its version too, and a state in the gob layout before version
+  5 (a bare map of events) or of another version is refused with
+  `ErrStateFormat` asking for a full refresh, while damaged bytes stay a
+  decode error.
 - `TestSequenceWatermarkLateEvents` (drop and quarantine),
   `TestSequenceWatermarkInPieces` (an epoch in rounds equals one Step),
   `TestSequenceWatermarkErrors`.
@@ -99,9 +105,6 @@ Without a watermark nothing changes but the state layout.
   join with a watermark does. No benchmark was run, so no claim on its
   cost is made (rule 12).
 - Every merge table (SCD types 1 and 2, SQL and `typed.OnUpdate`) needs a
-  full refresh once after this change. A typed table (gob state) fails
-  with a gob decode error, not `ErrStateFormat`, as in ADR-0048.
-- ADR-0050 is in the month file only. The index rows (`INDEX.md`,
-  `DECISIONS.md`) are not added, as ADR-0049 did.
-- `stream.Watermark`'s doc comment still says "streaming table". It is in
-  the root package, which this task does not own.
+  full refresh once after this change.
+- ADR-0051 has its row in `DECISIONS.md`; `2026/INDEX.md` has no row for
+  it, as for ADR-0049 and ADR-0050.

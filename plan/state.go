@@ -113,7 +113,7 @@ func StateOf(table *Table) []State {
 		}
 		if hasMergeRules(table.CDC) && table.Watermark != nil {
 			// No event below the watermark comes any more, so the events
-			// below it are folded into the key's row (ADR-0050).
+			// below it are folded into the key's row (ADR-0051).
 			out = append(out, State{Operator: "auto cdc", Detail: cdcDetail(table.CDC) + " with merge rules",
 				Keeps: "the row of each key folded up to the watermark, and its events since"})
 			break

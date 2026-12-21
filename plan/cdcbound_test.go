@@ -14,7 +14,7 @@ import (
 )
 
 // A watermark on the sequence of an AUTO CDC table with merge rules and a
-// delete rule (ADR-0050).
+// delete rule (ADR-0051).
 
 // sequenced is the kind of a sequence column: its type, the step of time
 // the tests move it by, and the value at a number of steps.
