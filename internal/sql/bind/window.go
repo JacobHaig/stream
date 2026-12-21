@@ -8,8 +8,7 @@ import (
 	"github.com/uhstray-io/stream/row"
 )
 
-// Window functions. The only one the engine runs is row_number() with a
-// filter that keeps the first N rows of a partition:
+// A filter on a ranking function keeps the first N ranks of a partition:
 //
 //	SELECT * EXCEPT (rn) FROM (
 //	  SELECT *, row_number() OVER (PARTITION BY id ORDER BY ts DESC) AS rn
@@ -18,9 +17,9 @@ import (
 //
 //	SELECT * FROM events QUALIFY row_number() OVER (PARTITION BY id ORDER BY ts DESC) = 1
 //
-// A SELECT with row_number() binds to a plan.RowNumber with no limit, and
+// A SELECT with a ranking function binds to a plan.RowNumber with no limit, and
 // the filter, wherever it is written, gives it the limit once the whole
-// query is bound (firstRows). A row_number() that no filter limits is an
+// query is bound (firstRows). A ranking function that no filter limits is an
 // error then.
 
 // windowCall is a window function of a SELECT: the call, and the column
@@ -79,14 +78,14 @@ func (queryBinder *binder) windowCalls(selection *ast.Select) ([]windowCall, boo
 
 // checkWindow reports a window function the engine does not run.
 func (queryBinder *binder) checkWindow(call *ast.FuncCall) bool {
-	hint := "only row_number() OVER (PARTITION BY ... ORDER BY ...) is supported, with a filter such as rn <= 3"
+	hint := "use row_number(), rank() or dense_rank() with ORDER BY and a filter such as rn <= 3"
 	switch {
-	case call.Name != "row_number":
+	case call.Name != "row_number" && call.Name != "rank" && call.Name != "dense_rank":
 		queryBinder.fail(call.Pos(), "window function "+call.Name+"() OVER (...) is not supported", hint)
 	case len(call.Args) > 0 || call.Star || call.Distinct:
-		queryBinder.fail(call.Pos(), "row_number() takes no arguments", "")
+		queryBinder.fail(call.Pos(), call.Name+"() takes no arguments", "")
 	case len(call.Over.OrderBy) == 0:
-		queryBinder.fail(call.Over.Pos(), "row_number() needs ORDER BY in its window: it decides which row is first", "row_number() OVER (PARTITION BY id ORDER BY updated_at DESC)")
+		queryBinder.fail(call.Over.Pos(), call.Name+"() needs ORDER BY in its window: it decides which row is first", call.Name+"() OVER (PARTITION BY id ORDER BY updated_at DESC)")
 	default:
 		return true
 	}
@@ -97,6 +96,12 @@ func (queryBinder *binder) checkWindow(call *ast.FuncCall) bool {
 func (queryBinder *binder) rowNumber(input plan.Node, window windowCall) plan.Node {
 	exprBinder := &exprCtx{b: queryBinder, clause: "a window"}
 	number := plan.RowNumber{Input: input, Name: window.column, Pos: queryBinder.pos(window.call.Pos())}
+	switch window.call.Name {
+	case "rank":
+		number.Ranking = plan.Rank
+	case "dense_rank":
+		number.Ranking = plan.DenseRank
+	}
 	for _, partition := range window.call.Over.PartitionBy {
 		number.Partition = append(number.Partition, exprBinder.expr(partition))
 	}
@@ -145,8 +150,8 @@ func (queryBinder *binder) windowSelect(selection *ast.Select, input plan.Node, 
 	return out
 }
 
-// firstRows gives each row_number() of a bound query the limit a filter
-// over it sets, such as WHERE rn = 1, and reports a row_number() that no
+// firstRows gives each ranking function of a bound query the limit a filter
+// over it sets, such as WHERE rn = 1, and reports a ranking function that no
 // filter limits.
 func (queryBinder *binder) firstRows(node plan.Node) plan.Node {
 	node = limitRows(node)
@@ -155,14 +160,14 @@ func (queryBinder *binder) firstRows(node plan.Node) plan.Node {
 		if !isNumber || number.Limit > 0 {
 			return
 		}
-		message := "row_number() needs a positive constant upper bound on each partition, such as WHERE " + number.Name + " <= 3"
-		hint := "number the rows in a subquery and filter them in the query around it, or write QUALIFY row_number() OVER (...) <= 3"
+		message := number.Ranking.String() + "() needs a positive constant upper bound on each partition, such as WHERE " + number.Name + " <= 3"
+		hint := "number the rows in a subquery and filter them in the query around it, or write QUALIFY " + number.Ranking.String() + "() OVER (...) <= 3"
 		queryBinder.failWindow(number.Pos, message, hint)
 	})
 	return node
 }
 
-// failWindow reports an error at the row_number() written at pos, which
+// failWindow reports an error at the ranking function written at pos, which
 // may be in another file than the one being bound (a temporary view).
 func (queryBinder *binder) failWindow(pos plan.Pos, message, hint string) {
 	site, known := queryBinder.shared.windows[pos]
@@ -174,7 +179,7 @@ func (queryBinder *binder) failWindow(pos plan.Pos, message, hint string) {
 }
 
 // limitRows applies each filter that keeps the first rows of a
-// row_number() to the RowNumber below it, and drops the filter.
+// ranking function to the RowNumber below it, and drops the filter.
 func limitRows(node plan.Node) plan.Node {
 	switch typed := node.(type) {
 	case plan.Filter:
@@ -258,7 +263,7 @@ func rowLimit(condition plan.Expr) (string, int, bool) {
 // setLimit finds the RowNumber whose column a filter over node reads,
 // through the operators that keep that column as it is, and gives it the
 // limit. Filters and DISTINCT on the way keep their place above it: a
-// filter of the first N rows commutes with them.
+// filter of the first N ranks commutes with them.
 func setLimit(node plan.Node, column string, limit int) (plan.Node, bool) {
 	switch typed := node.(type) {
 	case plan.RowNumber:

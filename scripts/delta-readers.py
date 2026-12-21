@@ -13,6 +13,11 @@ that script. Two modes:
         {"schema": [...], "accept": [[row, ...], ...]}. The copy must read
         as one of the accepted row lists. The Go crash test writes these.
 
+    delta-readers.py stream EXPECTED READ TABLE...
+        READ/<table>.json is `stream show` of a view that reads the copy
+        of the table with stream's own Delta reader (read_delta); it must
+        hold the rows of EXPECTED/<table>.json. No outside reader runs.
+
 A row of the copy and a row of stream are compared by value, column by
 column, with the column type stream gives: an exact decimal must arrive
 as a decimal, never as a float. A copy written with
@@ -193,7 +198,36 @@ def cases(root):
     return failures
 
 
+def stream_read(expected, read, tables):
+    """Compare the rows stream's own Delta reader read from each copy
+    with the rows of the table."""
+    failures = 0
+    for table in tables:
+        with open(os.path.join(expected, table + ".json")) as source:
+            shown = json.load(source)
+        with open(os.path.join(read, table + ".json")) as source:
+            got_shown = json.load(source)
+        names = [column["name"] for column in got_shown["schema"]]
+        weighted = "_weight" in names and "_weight" not in [column["name"] for column in shown["schema"]]
+        got = collections.Counter()
+        for line in got_shown["rows"]:
+            key = tuple(from_stream(column["type"], line.get(column["name"])) for column in shown["schema"])
+            got[key] += int(line["_weight"]) if weighted else 1
+        want = stream_rows(shown["schema"], shown["rows"])
+        if got == want:
+            print("ok   %-34s %-30s %d rows" % (table, "stream read_delta", sum(got.values())))
+            continue
+        failures += 1
+        print("FAIL %-34s %-30s the rows differ" % (table, "stream read_delta"))
+        for key in sorted(set(got) | set(want), key=repr):
+            if got[key] != want[key]:
+                print("       %s: read_delta %d, stream %d" % (key, got[key], want[key]))
+    return failures
+
+
 def main(arguments):
+    if arguments[:1] == ["stream"] and len(arguments) >= 4:
+        return 1 if stream_read(arguments[1], arguments[2], arguments[3:]) else 0
     # The pyarrow engine of delta-rs warns that it will go; it is still
     # checked while it is there.
     warnings.simplefilter("ignore", DeprecationWarning)

@@ -2,6 +2,7 @@ package bind
 
 import (
 	"strings"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/sql/ast"
 	"github.com/uhstray-io/stream/plan"
@@ -28,31 +29,6 @@ func isTimeWindow(key ast.Expr) (*ast.FuncCall, bool) {
 	return call, true
 }
 
-// timeWindowKeys returns the two group keys of window(ts, length[, slide
-// [, start]]), as calls of window_start and window_end.
-func (queryBinder *binder) timeWindowKeys(call *ast.FuncCall) (*ast.FuncCall, *ast.FuncCall, bool) {
-	if call.Star || call.Distinct || len(call.Args) < 2 || len(call.Args) > 4 {
-		queryBinder.fail(call.Pos(), "window() takes a timestamp and a length, such as window(ts, '10 minutes')", "")
-		return nil, nil, false
-	}
-	args := []ast.Expr{call.Args[0], intervalText(call.Args[1])}
-	if len(call.Args) >= 3 {
-		length, lengthKnown := constantInterval(call.Args[1])
-		slide, slideKnown := constantInterval(call.Args[2])
-		if !lengthKnown || !slideKnown || length != slide {
-			queryBinder.fail(call.Args[2].Pos(), "sliding windows are not supported: the slide of a window must be its length",
-				"use window(ts, length) for windows that follow each other")
-			return nil, nil, false
-		}
-	}
-	if len(call.Args) == 4 {
-		args = append(args, intervalText(call.Args[3]))
-	}
-	start := &ast.FuncCall{NamePos: call.NamePos, Name: windowStartName, Args: args}
-	end := &ast.FuncCall{NamePos: call.NamePos, Name: windowEndName, Args: args}
-	return start, end, true
-}
-
 // intervalText returns an INTERVAL literal as the string of its length,
 // which window_start and window_end take. Other expressions stay as they
 // are.
@@ -65,38 +41,74 @@ func intervalText(expression ast.Expr) ast.Expr {
 
 // constantInterval reads a length written as a string or an INTERVAL
 // literal.
-func constantInterval(expression ast.Expr) (string, bool) {
-	literal, isLiteral := expression.(*ast.Literal)
-	if !isLiteral || literal.Kind != ast.LitString && literal.Kind != ast.LitInterval {
-		return "", false
+func (queryBinder *binder) constantInterval(expression ast.Expr) (time.Duration, bool) {
+	literal, ok := intervalText(expression).(*ast.Literal)
+	if !ok || literal.Kind != ast.LitString {
+		queryBinder.fail(expression.Pos(), "window() needs constant intervals", "write a string such as '5 minutes'")
+		return 0, false
 	}
-	length, err := plan.ParseInterval(literal.Value)
+	duration, err := plan.ParseInterval(literal.Value)
 	if err != nil {
-		return "", false
+		queryBinder.fail(expression.Pos(), err.Error(), "")
+		return 0, false
 	}
-	return length.String(), true
+	return duration, true
 }
 
-// addTimeWindow adds the two keys of a window() group key to sc, and lets
-// the select list read them as window.start and window.end. It returns the
-// time the window is of, or nil.
-func (queryBinder *binder) addTimeWindow(call *ast.FuncCall, plain *exprCtx, scopes *aggScope) plan.Expr {
+// addTimeWindow gives the aggregate its two keys. Sliding windows expand
+// the input first. A tumbling window has just one start and end per row.
+func (queryBinder *binder) addTimeWindow(input plan.Node, call *ast.FuncCall, plain *exprCtx, scopes *aggScope) plan.Node {
 	if scopes.timeWindow {
 		queryBinder.fail(call.Pos(), "GROUP BY can have one window() only", "")
-		return nil
+		return input
 	}
-	start, end, valid := queryBinder.timeWindowKeys(call)
-	if !valid {
-		return nil
+	if call.Star || call.Distinct || len(call.Args) < 2 || len(call.Args) > 4 {
+		queryBinder.fail(call.Pos(), "window() takes a timestamp and a length, such as window(ts, '10 minutes')", "")
+		return input
+	}
+	moment := plain.expr(call.Args[0])
+	args := []plan.Expr{moment, plain.expr(intervalText(call.Args[1]))}
+	var start, end plan.Expr
+	if len(call.Args) >= 3 {
+		length, valid := queryBinder.constantInterval(call.Args[1])
+		if !valid {
+			return input
+		}
+		slide, valid := queryBinder.constantInterval(call.Args[2])
+		if !valid {
+			return input
+		}
+		if slide <= 0 || slide > length {
+			queryBinder.fail(call.Args[2].Pos(), "window() needs a positive slide no longer than the window", "use window(ts, '10 minutes', '5 minutes')")
+			return input
+		}
+		if slide < length {
+			args = append(args, plain.expr(intervalText(call.Args[2])))
+		}
+		if len(call.Args) == 4 {
+			offset, valid := queryBinder.constantInterval(call.Args[3])
+			if !valid {
+				return input
+			}
+			if offset <= -slide || offset >= slide {
+				queryBinder.fail(call.Args[3].Pos(), "window() needs a start offset smaller than the slide in absolute value", "")
+				return input
+			}
+			args = append(args, plain.expr(intervalText(call.Args[3])))
+		}
+		if slide < length {
+			input, start, end = plan.SlidingWindow(input, queryBinder.pos(call.Pos()), args...)
+		}
+	}
+	if start == nil {
+		input = plan.Filter{Input: input, Cond: plan.IsNotNull(moment)}
+		start = plan.Call{Name: windowStartName, Args: args, Pos: queryBinder.pos(call.Pos())}
+		end = plan.Call{Name: windowEndName, Args: args, Pos: queryBinder.pos(call.Pos())}
 	}
 	scopes.timeWindow = true
-	for _, key := range []struct {
-		call  *ast.FuncCall
-		name  string
-		field string
-	}{{start, windowStartName, "start"}, {end, windowEndName, "end"}} {
-		scopes.addKey(plan.Item{Expr: plain.expr(key.call), Name: key.name})
-		scopes.keyText[plan.Col{Table: "window", Name: key.field}.String()] = key.name
-	}
-	return plain.expr(call.Args[0])
+	scopes.addKey(plan.Item{Expr: start, Name: windowStartName})
+	scopes.addKey(plan.Item{Expr: end, Name: windowEndName})
+	scopes.keyText[plan.Col{Table: "window", Name: "start"}.String()] = windowStartName
+	scopes.keyText[plan.Col{Table: "window", Name: "end"}.String()] = windowEndName
+	return input
 }

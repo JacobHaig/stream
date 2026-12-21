@@ -54,11 +54,12 @@ func admin(t *testing.T, brokers string) *kgo.Client {
 	return client
 }
 
-func createTopic(t *testing.T, client *kgo.Client, name string, partitions int32) {
+func createTopic(t *testing.T, client *kgo.Client, name string, partitions int32, configs ...kmsg.CreateTopicsRequestTopicConfig) {
 	t.Helper()
 	req := kmsg.NewPtrCreateTopicsRequest()
 	topic := kmsg.NewCreateTopicsRequestTopic()
 	topic.Topic, topic.NumPartitions, topic.ReplicationFactor = name, partitions, 1
+	topic.Configs = configs
 	req.Topics = append(req.Topics, topic)
 	req.TimeoutMillis = 10_000
 	resp, err := req.RequestWith(t.Context(), client)

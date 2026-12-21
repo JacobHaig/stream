@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"io"
 	"math/bits"
+
+	"github.com/uhstray-io/stream/row"
 )
 
-// Nested files: structs, lists and maps, as a Delta checkpoint needs them
-// (internal/deltacopy). Write stays the writer of flat row files; this is
-// a second entry point over the same dialect: one row group, one data
+// Nested files: structs, lists and maps, for Delta checkpoints and
+// table rows. Both use the same dialect: one row group, one data
 // page per column, PLAIN values and RLE levels.
 //
 // A nested value is stored as Dremel shreds it: each leaf is a column,
@@ -31,6 +32,7 @@ const (
 	Int64
 	// String is a UTF-8 BYTE_ARRAY leaf; its values are string.
 	String
+	scalar // a row.Value with the same encoding as a flat column
 )
 
 type shape int
@@ -48,6 +50,7 @@ const (
 type Node struct {
 	Name      string
 	primitive Primitive
+	column    Column
 	shape     shape
 	children  []Node
 }
@@ -86,6 +89,7 @@ type KeyValue struct {
 type schemaNode struct {
 	name       string
 	primitive  Primitive
+	column     Column
 	shape      shape
 	repetition int32
 	definition int // definition level when this field is present
@@ -113,6 +117,7 @@ type leafColumn struct {
 	repetitions []byte
 	definitions []byte
 	values      []any
+	scalars     []row.Value
 	maxDef      int
 	maxRep      int
 }
@@ -123,7 +128,7 @@ type nestedFile struct {
 }
 
 func (file *nestedFile) place(node Node, repetition int32, parent *schemaNode) (*schemaNode, error) {
-	placed := &schemaNode{name: node.Name, primitive: node.primitive, shape: node.shape, repetition: repetition}
+	placed := &schemaNode{name: node.Name, primitive: node.primitive, column: node.column, shape: node.shape, repetition: repetition}
 	if parent != nil {
 		placed.definition, placed.repeat = parent.definition, parent.repeat
 		placed.path = append(append([]string(nil), parent.path...), node.Name)
@@ -145,6 +150,10 @@ func (file *nestedFile) place(node Node, repetition int32, parent *schemaNode) (
 	switch node.shape {
 	case leafShape:
 		switch node.primitive {
+		case scalar:
+			if node.column.Name == "" || !writable(node.column.Kind) {
+				return nil, fmt.Errorf("parquet: field %q has no scalar type", node.Name)
+			}
 		case Boolean, Int32, Int64, String:
 		default:
 			return nil, fmt.Errorf("parquet: field %q has no primitive type", node.Name)
@@ -204,16 +213,9 @@ func (file *nestedFile) adopt(parent, child *schemaNode) {
 // returns the number of bytes written. Like Write, it builds the whole
 // file in memory as one row group.
 func WriteNested(writer io.Writer, fields []Node, records [][]any, codec Codec) (int64, error) {
-	if len(fields) == 0 {
-		return 0, fmt.Errorf("parquet: no columns")
-	}
-	file := &nestedFile{}
-	for _, field := range fields {
-		placed, err := file.place(field, optional, nil)
-		if err != nil {
-			return 0, err
-		}
-		file.roots = append(file.roots, placed)
+	file, err := newNestedFile(fields)
+	if err != nil {
+		return 0, err
 	}
 	for index, record := range records {
 		if len(record) != len(fields) {
@@ -226,6 +228,25 @@ func WriteNested(writer io.Writer, fields []Node, records [][]any, codec Codec) 
 		}
 	}
 
+	return file.write(writer, len(records), codec)
+}
+
+func newNestedFile(fields []Node) (*nestedFile, error) {
+	if len(fields) == 0 {
+		return nil, fmt.Errorf("parquet: no columns")
+	}
+	file := &nestedFile{}
+	for _, field := range fields {
+		placed, err := file.place(field, optional, nil)
+		if err != nil {
+			return nil, err
+		}
+		file.roots = append(file.roots, placed)
+	}
+	return file, nil
+}
+
+func (file *nestedFile) write(writer io.Writer, count int, codec Codec) (int64, error) {
 	out := &countWriter{writer: writer}
 	if _, err := out.Write([]byte("PAR1")); err != nil {
 		return out.written, err
@@ -255,7 +276,7 @@ func WriteNested(writer io.Writer, fields []Node, records [][]any, codec Codec) 
 			return out.written, err
 		}
 	}
-	meta := file.metadata(chunks, int64(len(records)), codec)
+	meta := file.metadata(chunks, int64(count), codec)
 	if _, err := out.Write(meta); err != nil {
 		return out.written, err
 	}
@@ -269,6 +290,13 @@ func WriteNested(writer io.Writer, fields []Node, records [][]any, codec Codec) 
 // shred adds value, the value of node, to the leaf columns. Its parent is
 // present, and repetition is the repetition level of its first leaf value.
 func (file *nestedFile) shred(node *schemaNode, value any, repetition int) error {
+	if item, ok := value.(row.Value); ok {
+		converted, err := node.rowValue(item)
+		if err != nil {
+			return err
+		}
+		value = converted
+	}
 	if value == nil {
 		if node.repetition == required {
 			return fmt.Errorf("field %q is required and NULL", node.name)
@@ -278,7 +306,7 @@ func (file *nestedFile) shred(node *schemaNode, value any, repetition int) error
 	}
 	switch node.shape {
 	case leafShape:
-		if !fits(node.primitive, value) {
+		if node.primitive != scalar && !fits(node.primitive, value) {
 			return fmt.Errorf("field %q holds a %T", node.name, value)
 		}
 		leaf := file.leaves[node.leaves[0]]
@@ -347,7 +375,9 @@ func (file *nestedFile) nulls(node *schemaNode, repetition, definition int) {
 func (leaf *leafColumn) add(repetition, definition int, value any) {
 	leaf.repetitions = append(leaf.repetitions, byte(repetition))
 	leaf.definitions = append(leaf.definitions, byte(definition))
-	if value != nil {
+	if item, ok := value.(row.Value); ok {
+		leaf.scalars = append(leaf.scalars, item)
+	} else if value != nil {
 		leaf.values = append(leaf.values, value)
 	}
 }
@@ -380,6 +410,12 @@ func (leaf *leafColumn) page() ([]byte, error) {
 	body = binary.LittleEndian.AppendUint32(body, uint32(len(levels)))
 	body = append(body, levels...)
 	switch leaf.node.primitive {
+	case scalar:
+		data, err := plain(leaf.node.column, leaf.scalars)
+		if err != nil {
+			return nil, fmt.Errorf("parquet: column %q: %w", leaf.node.name, err)
+		}
+		body = append(body, data...)
 	case Boolean:
 		packed := make([]byte, (len(leaf.values)+7)/8)
 		for index, value := range leaf.values {
@@ -428,8 +464,11 @@ type nestedChunk struct {
 	storedSize int64
 }
 
-func nestedPhysical(primitive Primitive) int32 {
-	switch primitive {
+func (node *schemaNode) physical() int32 {
+	switch node.primitive {
+	case scalar:
+		typ, _, _ := physical(node.column)
+		return typ
 	case Boolean:
 		return pBoolean
 	case Int32:
@@ -462,9 +501,15 @@ func (file *nestedFile) metadata(chunks []nestedChunk, records int64, codec Code
 	encoder.i32(5, int32(len(file.roots)))
 	encoder.end()
 	for _, node := range elements {
+		if node.primitive == scalar {
+			column := node.column
+			column.Name = node.name
+			scalarSchema(&encoder, column, node.repetition)
+			continue
+		}
 		encoder.begin()
 		if node.shape == leafShape {
-			encoder.i32(1, nestedPhysical(node.primitive))
+			encoder.i32(1, node.physical())
 		}
 		encoder.i32(3, node.repetition)
 		encoder.str(4, node.name)
@@ -505,7 +550,7 @@ func (file *nestedFile) metadata(chunks []nestedChunk, records int64, codec Code
 		encoder.begin() // ColumnChunk
 		encoder.i64(2, columnChunk.offset)
 		encoder.structField(3) // meta_data
-		encoder.i32(1, nestedPhysical(columnChunk.leaf.node.primitive))
+		encoder.i32(1, columnChunk.leaf.node.physical())
 		encoder.list(2, tI32, 2) // encodings
 		encoder.elemI32(encRLE)
 		encoder.elemI32(encPlain)

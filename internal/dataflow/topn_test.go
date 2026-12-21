@@ -98,3 +98,30 @@ func TestTopNStateBound(t *testing.T) {
 		}
 	}
 }
+
+func TestTopNPeerStateBound(t *testing.T) {
+	key := func(row.Row) row.Row { return row.Row{} }
+	peers := func(first, second row.Row) bool { return first.Get(0) == second.Get(0) }
+	for _, dense := range []bool{false, true} {
+		node := NewTopN(0, key, cmpRows, 2, 2).WithTies(peers, dense)
+		node.OnlyInserts()
+		for epoch := range 10 {
+			var batch zset.Batch[row.Row]
+			for index := range 100 {
+				value := row.Make(row.Int(int64(index-epoch)), row.Int(int64(index)))
+				batch = append(batch, zset.Change[row.Row]{Row: value, Weight: 10000})
+			}
+			if _, err := node.Step(t.Context(), []any{batch}); err != nil {
+				t.Fatal(err)
+			}
+			group := node.state[row.Row{}]
+			want := 1
+			if dense {
+				want = 2 + min(epoch, 1)
+			}
+			if len(group.rows.rows) != want || group.rows.total != int64(want)*10000 {
+				t.Fatalf("dense %v epoch %d: got %d entries, weight %d, want %d entries of weight 10000", dense, epoch, len(group.rows.rows), group.rows.total, want)
+			}
+		}
+	}
+}

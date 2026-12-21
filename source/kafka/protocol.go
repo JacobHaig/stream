@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -91,7 +92,8 @@ func (src *source) offsets(ctx context.Context, client *kgo.Client, count int, t
 	return result, nil
 }
 
-// planRange plans up to limit records after start. ListOffsets addresses
+// planRange plans up to limit offsets after start. In read_committed mode,
+// the latest offset is the exclusive stable end. ListOffsets addresses
 // topics by name. Check the ID on both sides so deletion and recreation
 // during planning cannot splice two logs together.
 func (src *source) planRange(ctx context.Context, client *kgo.Client, start checkpoint, limit int64) (end checkpoint, info metadata, changed, more bool, err error) {
@@ -118,7 +120,7 @@ func (src *source) planRange(ctx context.Context, client *kgo.Client, start chec
 	if after.identity() != info.identity() || len(after.leaders) < count {
 		return checkpoint{}, metadata{}, false, false, lostRange
 	}
-	end = checkpoint{1, src.offsetsOf(), info.identity(), make([]position, count)}
+	end = checkpoint{Version: 2, Source: src.offsetsOf(), Identity: info.identity(), Partitions: make([]position, count), Rows: start.Rows}
 	available := make([]int64, count)
 	for index, low := range first {
 		part := position{low, low}
@@ -143,7 +145,7 @@ func (src *source) planRange(ctx context.Context, client *kgo.Client, start chec
 
 // Address the leader by topic ID and fetch at an explicit offset. There is
 // no consumer group, auto commit, background prefetch or offset reset.
-func (info metadata) fetch(ctx context.Context, client *kgo.Client, partition int32, next, until, budget int64) (iter.Seq2[*kgo.Record, error], error) {
+func (info metadata) fetch(ctx context.Context, client *kgo.Client, partition int32, next, until, budget int64) (iter.Seq2[decodedBatch, error], error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req := kmsg.NewPtrFetchRequest()
@@ -179,11 +181,17 @@ func (info metadata) fetch(ctx context.Context, client *kgo.Client, partition in
 	return decodeBatches(*data, next, client.OptValue(kgo.WithDecompressor).(kgo.Decompressor)), nil
 }
 
+// next includes the offsets of filtered records and compacted batch tails.
+type decodedBatch struct {
+	records []*kgo.Record
+	next    int64
+}
+
 // Bound decompression to one batch at a time. A fetch can contain many
 // compressed batches and can end with part of the next one. Re-fetch a
 // partial tail at the next expected offset, failing if we made no progress.
-func decodeBatches(data kmsg.FetchResponseTopicPartition, next int64, decompressor kgo.Decompressor) iter.Seq2[*kgo.Record, error] {
-	return func(yield func(*kgo.Record, error) bool) {
+func decodeBatches(data kmsg.FetchResponseTopicPartition, next int64, decompressor kgo.Decompressor) iter.Seq2[decodedBatch, error] {
+	return func(yield func(decodedBatch, error) bool) {
 		opts := kgo.ProcessFetchPartitionOpts{Offset: next, Partition: data.Partition, IsolationLevel: kgo.ReadCommitted(), KeepControlRecords: true}
 		remaining := data.RecordBatches
 		progress := false
@@ -194,20 +202,35 @@ func decodeBatches(data kmsg.FetchResponseTopicPartition, next int64, decompress
 				break
 			}
 			data.RecordBatches, remaining = remaining[:length], remaining[length:]
-			decoded, _ := kgo.ProcessFetchPartition(opts, &data, decompressor, nil)
-			if decoded.Err != nil || len(decoded.Records) == 0 {
-				yield(nil, fmt.Errorf("kafka: invalid batch in partition %d", data.Partition))
+			decoded, after := kgo.ProcessFetchPartition(opts, &data, decompressor, nil)
+			if decoded.Err != nil || after <= opts.Offset {
+				yield(decodedBatch{}, fmt.Errorf("kafka: invalid batch in partition %d", data.Partition))
 				return
 			}
+			// ProcessFetchPartition builds its abort list anew on every call.
+			// Retire completed aborts before decoding the next batch, or a
+			// later commit by the same producer would be hidden too.
+			visible := decoded.Records[:0]
 			for _, record := range decoded.Records {
-				progress = true
-				if !yield(record, nil) {
-					return
+				if !record.Attrs.IsControl() {
+					visible = append(visible, record)
+					continue
 				}
+				// A control key starts with int16 version and int16 type (0 = abort).
+				if len(record.Key) >= 4 && binary.BigEndian.Uint16(record.Key[2:]) == 0 {
+					data.AbortedTransactions = slices.DeleteFunc(data.AbortedTransactions, func(abort kmsg.FetchResponseTopicPartitionAbortedTransaction) bool {
+						return abort.ProducerID == record.ProducerID && abort.FirstOffset <= record.Offset
+					})
+				}
+			}
+			progress = true
+			opts.Offset = after
+			if !yield(decodedBatch{visible, after}, nil) {
+				return
 			}
 		}
 		if !progress {
-			yield(nil, fmt.Errorf("kafka: missing records at partition %d offset %d", data.Partition, next))
+			yield(decodedBatch{}, fmt.Errorf("kafka: missing records at partition %d offset %d", data.Partition, next))
 		}
 	}
 }

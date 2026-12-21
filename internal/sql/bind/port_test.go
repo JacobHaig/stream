@@ -89,6 +89,36 @@ CREATE MATERIALIZED VIEW top_range AS
 SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY k ORDER BY v DESC NULLS LAST) AS rn FROM t)
 WHERE rn BETWEEN 1 AND 4;
 
+CREATE MATERIALIZED VIEW ranked AS
+SELECT * FROM (SELECT *, rank() OVER (PARTITION BY k ORDER BY v DESC) AS rn FROM t)
+WHERE rn <= 3;
+
+CREATE MATERIALIZED VIEW dense AS
+SELECT *, dense_rank() OVER (PARTITION BY k ORDER BY v DESC) AS rn FROM t
+QUALIFY rn BETWEEN 1 AND 2;
+
+CREATE MATERIALIZED VIEW rank_first AS
+SELECT k, v, ts FROM t QUALIFY rank() OVER (PARTITION BY k ORDER BY v DESC) < 2;
+
+CREATE MATERIALIZED VIEW rank_range AS
+SELECT *, rank() OVER (PARTITION BY k ORDER BY v DESC) AS rn FROM t
+QUALIFY rn BETWEEN 1 AND 4;
+
+CREATE MATERIALIZED VIEW dense_three AS
+SELECT * FROM (SELECT *, dense_rank() OVER (PARTITION BY k ORDER BY v DESC) AS rn FROM t)
+WHERE rn <= 3;
+
+CREATE MATERIALIZED VIEW dense_first AS
+SELECT k, v, ts FROM t QUALIFY dense_rank() OVER (PARTITION BY k ORDER BY v DESC) < 2;
+
+CREATE MATERIALIZED VIEW sliding AS
+SELECT window.start, window.end, k, count(*) AS n
+FROM t GROUP BY window(ts, '10 minutes', '5 minutes'), k;
+
+CREATE MATERIALIZED VIEW shifted AS
+SELECT window.start, window.end, k, count(*) AS n
+FROM t GROUP BY window(ts, INTERVAL '13' MINUTE, '5 minutes', '-2 minutes'), k;
+
 CREATE MATERIALIZED VIEW either_in AS
 SELECT t.k, t.v FROM t WHERE v > 0 OR k IN (SELECT k FROM s);
 
@@ -200,9 +230,17 @@ var portReferences = map[string]func(left, right bag) bag{
 			return orderBy(first.Get(timeColumn), second.Get(timeColumn), false, false)
 		})
 	},
-	"top_three": topRows(3),
-	"top_two":   topRows(2),
-	"top_range": topRows(4),
+	"ranked":      peerRanks(3, false, true),
+	"rank_range":  peerRanks(4, false, true),
+	"dense_three": peerRanks(3, true, true),
+	"dense_first": peerRanks(1, true, false),
+	"dense":       peerRanks(2, true, true),
+	"rank_first":  peerRanks(1, false, false),
+	"sliding":     slidingCounts(10, 0),
+	"shifted":     slidingCounts(13, -2),
+	"top_three":   topRows(3),
+	"top_two":     topRows(2),
+	"top_range":   topRows(4),
 	"either_in": func(left, right bag) bag {
 		return left.keep(func(record row.Row) bool {
 			return positive(record.Get(valueColumn)) || right.matches(keyColumn, record.Get(keyColumn))
@@ -289,6 +327,55 @@ var portReferences = map[string]func(left, right bag) bag{
 		}
 		return out
 	},
+}
+
+// Count better rows or distinct better keys independently for each row.
+func peerRanks(limit int64, dense, projectRank bool) func(left, right bag) bag {
+	return func(left, _ bag) bag {
+		out := bag{}
+		for record, weight := range left {
+			rank := int64(1)
+			better := map[row.Value]bool{}
+			for other, copies := range left {
+				if record.Get(keyColumn) != other.Get(keyColumn) || orderBy(other.Get(valueColumn), record.Get(valueColumn), true, true) >= 0 {
+					continue
+				}
+				better[other.Get(valueColumn)] = true
+				rank += copies
+			}
+			if dense {
+				rank = int64(len(better)) + 1
+			}
+			if rank <= limit {
+				if projectRank {
+					record = row.Concat(record, 3, row.Make(row.Int(rank)))
+				}
+				out[record] += weight
+			}
+		}
+		return out
+	}
+}
+
+// Try every five-minute start that could cover the four hours of input.
+func slidingCounts(length, offset int64) func(left, right bag) bag {
+	return func(left, _ bag) bag {
+		const minute = 60_000_000
+		counts := bag{}
+		for start := offset - 15; start < 240; start += 5 {
+			for record, weight := range left {
+				stamp := record.Get(timeColumn)
+				if !stamp.IsNull() && start*minute <= stamp.Micros() && stamp.Micros() < (start+length)*minute {
+					counts[row.Make(row.TimestampMicros(start*minute), row.TimestampMicros((start+length)*minute), record.Get(keyColumn))] += weight
+				}
+			}
+		}
+		out := bag{}
+		for key, count := range counts {
+			out[row.Concat(key, 3, row.Make(row.Int(count)))] = 1
+		}
+		return out
+	}
 }
 
 func (rows bag) matches(column int, value row.Value) bool {
@@ -433,7 +520,10 @@ func TestPortedSQLErrors(t *testing.T) {
 		{"nonconstant bound", "CREATE MATERIALIZED VIEW out AS SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY k ORDER BY v) AS rn FROM t) WHERE rn <= k",
 			"needs a positive constant upper bound"},
 		{"rank", "CREATE MATERIALIZED VIEW out AS SELECT k, rank() OVER (ORDER BY v) AS r FROM t",
-			"window function rank() OVER (...) is not supported"},
+			"rank() needs a positive constant upper bound"},
+		{"lead", "CREATE MATERIALIZED VIEW out AS SELECT lead(v, 1) OVER (ORDER BY k) FROM t", "window function lead() OVER (...) is not supported"},
+		{"rank args", "CREATE MATERIALIZED VIEW out AS SELECT rank(v) OVER (ORDER BY k) FROM t", "rank() takes no arguments"},
+		{"dense order", "CREATE MATERIALIZED VIEW out AS SELECT dense_rank() OVER (PARTITION BY k) FROM t", "dense_rank() needs ORDER BY"},
 		{"correlated NOT IN", "CREATE MATERIALIZED VIEW out AS SELECT * FROM t WHERE k NOT IN (SELECT v FROM s WHERE s.k = t.v)",
 			"NOT IN over a subquery that reads the outer query is not supported"},
 		{"outer column in the select list", "CREATE MATERIALIZED VIEW out AS SELECT * FROM t WHERE EXISTS (SELECT t.v FROM s WHERE s.k = t.k)",
@@ -456,8 +546,9 @@ func TestPortedSQLErrors(t *testing.T) {
 			"QUALIFY needs a window function"},
 		{"two windows", "CREATE MATERIALIZED VIEW out AS SELECT count(*) FROM t GROUP BY window(ts, '1 hour'), window(ts, '1 day')",
 			"GROUP BY can have one window() only"},
-		{"sliding window", "CREATE MATERIALIZED VIEW out AS SELECT count(*) FROM t GROUP BY window(ts, '1 hour', '10 minutes')",
-			"sliding windows are not supported"},
+		{"zero slide", "CREATE MATERIALIZED VIEW out AS SELECT count(*) FROM t GROUP BY window(ts, '1 hour', '0 minutes')", "positive slide"},
+		{"large offset", "CREATE MATERIALIZED VIEW out AS SELECT count(*) FROM t GROUP BY window(ts, '1 hour', '10 minutes','-10 minutes')", "start offset smaller"},
+		{"dynamic slide", "CREATE MATERIALIZED VIEW out AS SELECT count(*) FROM t GROUP BY window(ts, '1 hour', v)", "constant intervals"},
 	}
 	views := map[string]plan.Node{"t": plan.Scan{Table: "t"}, "s": plan.Scan{Table: "s"}}
 	for _, each := range cases {

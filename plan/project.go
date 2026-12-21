@@ -71,6 +71,11 @@ func contains(ss []string, s string) bool {
 
 // projectOp computes the SELECT list of p over in.
 func projectOp(p Project, in *op) (*op, error) {
+	if len(p.Items) == 2 && p.Items[0].Star {
+		if generator, ok := p.Items[1].Expr.(windowGenerator); ok {
+			return slidingWindowOp(generator.Call, in)
+		}
+	}
 	for index, item := range p.Items {
 		if _, _, generates := generatorOf(item); generates {
 			return generateOp(p, in, index)
