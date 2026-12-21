@@ -14,9 +14,9 @@ import (
 func TestUnsupportedSQL(t *testing.T) {
 	tests := []struct{ src, msg, hint string }{
 		// Clauses.
-		{"SELECT a FROM t QUALIFY rank() OVER (ORDER BY a) = 1", "window function rank() OVER (...) is not supported", "only row_number() OVER (PARTITION BY ... ORDER BY ...) is supported, with a filter that keeps row 1"},
+		{"SELECT a FROM t QUALIFY rank() OVER (ORDER BY a) = 1", "window function rank() OVER (...) is not supported", "only row_number() OVER (PARTITION BY ... ORDER BY ...) is supported, with a filter such as rn <= 3"},
 		{"SELECT a FROM t GROUP BY a QUALIFY a = 1", "QUALIFY needs a window function, such as QUALIFY row_number() OVER (PARTITION BY k ORDER BY t DESC) = 1", "filter groups with HAVING"},
-		{"SELECT a, row_number() OVER (PARTITION BY a ORDER BY b) AS rn FROM t", "row_number() is supported only with a filter that keeps the first row of each partition, such as WHERE rn = 1", "number the rows in a subquery and filter them in the query around it, or write QUALIFY row_number() OVER (...) = 1"},
+		{"SELECT a, row_number() OVER (PARTITION BY a ORDER BY b) AS rn FROM t", "row_number() needs a positive constant upper bound on each partition, such as WHERE rn <= 3", "number the rows in a subquery and filter them in the query around it, or write QUALIFY row_number() OVER (...) <= 3"},
 		{"SELECT a FROM t WINDOW w AS (ORDER BY a)", "WINDOW clauses are not supported", "write the window in the OVER clause: row_number() OVER (PARTITION BY k ORDER BY t DESC)"},
 		{"SELECT a FROM t LATERAL VIEW explode(xs) e AS x", "LATERAL VIEW is not supported", "write the generator as a select item instead: SELECT a, explode(xs) AS x FROM t"},
 		{"SELECT * FROM t PIVOT (sum(v) FOR k IN ('a', 'b'))", "PIVOT is not supported", "write one aggregate per value: sum(CASE WHEN k = 'a' THEN v END) AS a"},

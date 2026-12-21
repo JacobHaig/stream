@@ -577,7 +577,7 @@ func SelectList(cfg *Config, name string, n plan.Node, srcs []string) (plan.Node
 		agg = agg || containsAgg(it.Expr)
 	}
 	if agg {
-		out = b.aggregate(sel, n)
+		out = b.aggregate(sel, n, nil)
 	} else {
 		out = b.project(n, items, name)
 	}

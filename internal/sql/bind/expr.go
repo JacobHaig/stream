@@ -31,6 +31,10 @@ type exprCtx struct {
 	// top is the select item being bound, where a generator such as
 	// explode may be written; nil elsewhere.
 	top ast.Expr
+	// A correlated WHERE in a HAVING test sees the group keys of the
+	// outer query under their output names.
+	outerGroups *aggScope
+	outerTable  string
 }
 
 var null = plan.Lit{Value: row.Null()}
@@ -56,6 +60,15 @@ func (c *exprCtx) node(e ast.Expr) plan.Expr {
 	b := c.b
 	switch e := e.(type) {
 	case *ast.ColumnRef:
+		if c.outerGroups != nil && len(e.Parts) == 2 && e.Parts[0].Name == c.outerTable {
+			for index, key := range c.outerGroups.keys {
+				if column, ok := key.Expr.(plan.Col); ok && column.Name == e.Parts[1].Name && (column.Table == "" || column.Table == c.outerTable) {
+					return plan.Col{Table: c.outerTable, Name: c.outerGroups.keyNames[index], Pos: b.pos(e.Pos())}
+				}
+			}
+			b.fail(e.Pos(), "a correlated HAVING test can only read grouped columns of "+c.outerTable, "add "+ast.String(e)+" to GROUP BY or filter before grouping in WHERE")
+			return null
+		}
 		return c.column(e)
 	case *ast.Literal:
 		return b.literal(e)
@@ -129,8 +142,8 @@ func (c *exprCtx) node(e ast.Expr) plan.Expr {
 	case *ast.FuncCall:
 		return c.call(e)
 	case *ast.InSubquery, *ast.Exists:
-		b.fail(e.Pos(), "a subquery in a condition is supported only in WHERE, as a condition joined to the others with AND",
-			"write WHERE x IN (SELECT ...) AND ..., or a join")
+		b.fail(e.Pos(), "a subquery test must filter rows or groups and cannot produce a scalar value",
+			"write IN or EXISTS in WHERE or HAVING, combined with AND, OR or NOT")
 		return null
 	case *ast.Subscript:
 		return plan.Subscript{Collection: c.expr(e.Collection), Key: c.expr(e.Index)}

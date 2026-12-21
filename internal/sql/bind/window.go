@@ -9,7 +9,7 @@ import (
 )
 
 // Window functions. The only one the engine runs is row_number() with a
-// filter that keeps row 1, the SQL people write to remove duplicates:
+// filter that keeps the first N rows of a partition:
 //
 //	SELECT * EXCEPT (rn) FROM (
 //	  SELECT *, row_number() OVER (PARTITION BY id ORDER BY ts DESC) AS rn
@@ -79,7 +79,7 @@ func (queryBinder *binder) windowCalls(selection *ast.Select) ([]windowCall, boo
 
 // checkWindow reports a window function the engine does not run.
 func (queryBinder *binder) checkWindow(call *ast.FuncCall) bool {
-	hint := "only row_number() OVER (PARTITION BY ... ORDER BY ...) is supported, with a filter that keeps row 1"
+	hint := "only row_number() OVER (PARTITION BY ... ORDER BY ...) is supported, with a filter such as rn <= 3"
 	switch {
 	case call.Name != "row_number":
 		queryBinder.fail(call.Pos(), "window function "+call.Name+"() OVER (...) is not supported", hint)
@@ -152,15 +152,11 @@ func (queryBinder *binder) firstRows(node plan.Node) plan.Node {
 	node = limitRows(node)
 	walkPlan(node, func(inner plan.Node) {
 		number, isNumber := inner.(plan.RowNumber)
-		if !isNumber || number.Limit == 1 {
+		if !isNumber || number.Limit > 0 {
 			return
 		}
-		message := "row_number() is supported only with a filter that keeps the first row of each partition, such as WHERE " + number.Name + " = 1"
-		hint := "number the rows in a subquery and filter them in the query around it, or write QUALIFY row_number() OVER (...) = 1"
-		if number.Limit > 1 {
-			message = "a filter on row_number() keeps more than the first row of each partition; only " + number.Name + " = 1 is supported"
-			hint = ""
-		}
+		message := "row_number() needs a positive constant upper bound on each partition, such as WHERE " + number.Name + " <= 3"
+		hint := "number the rows in a subquery and filter them in the query around it, or write QUALIFY row_number() OVER (...) <= 3"
 		queryBinder.failWindow(number.Pos, message, hint)
 	})
 	return node
@@ -227,6 +223,11 @@ func limitRows(node plan.Node) plan.Node {
 // rowLimit reads a condition that keeps the rows numbered 1 to limit:
 // rn = 1, rn <= n, rn < n + 1, or the same with the sides swapped.
 func rowLimit(condition plan.Expr) (string, int, bool) {
+	if between, ok := condition.(plan.Between); ok && !between.Not {
+		if low, ok := between.Lo.(plan.Lit); ok && low.Value.Kind() == row.KindInt && low.Value.Int() == 1 {
+			return rowLimit(plan.Binary{Op: plan.OpLe, L: between.X, R: between.Hi})
+		}
+	}
 	binary, isBinary := condition.(plan.Binary)
 	if !isBinary {
 		return "", 0, false
@@ -247,9 +248,9 @@ func rowLimit(condition plan.Expr) (string, int, bool) {
 	case operator == plan.OpEq && value == 1:
 		return column.Name, 1, true
 	case operator == plan.OpLe && value >= 1:
-		return column.Name, int(min(value, 1<<20)), true
+		return column.Name, int(value), int64(int(value)) == value
 	case operator == plan.OpLt && value >= 2:
-		return column.Name, int(min(value-1, 1<<20)), true
+		return column.Name, int(value - 1), int64(int(value-1)) == value-1
 	}
 	return "", 0, false
 }
@@ -257,7 +258,7 @@ func rowLimit(condition plan.Expr) (string, int, bool) {
 // setLimit finds the RowNumber whose column a filter over node reads,
 // through the operators that keep that column as it is, and gives it the
 // limit. Filters and DISTINCT on the way keep their place above it: a
-// filter of the rows numbered 1 commutes with them.
+// filter of the first N rows commutes with them.
 func setLimit(node plan.Node, column string, limit int) (plan.Node, bool) {
 	switch typed := node.(type) {
 	case plan.RowNumber:

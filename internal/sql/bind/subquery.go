@@ -8,8 +8,7 @@ import (
 	"github.com/uhstray-io/stream/row"
 )
 
-// Subqueries in conditions. A condition of WHERE, joined to the rest with
-// AND, may test a subquery:
+// Subqueries in conditions. WHERE and HAVING can test a subquery:
 //
 //	x IN (SELECT v FROM s)                   a semi join ON x = v
 //	EXISTS (SELECT ... FROM s WHERE s.k = t.k) a semi join ON s.k = t.k
@@ -37,7 +36,7 @@ func (queryBinder *binder) filter(input plan.Node, conditions []ast.Expr, from a
 	var plain []ast.Expr
 	var tests []ast.Expr
 	for _, condition := range conditions {
-		if _, _, isTest := subqueryTest(condition); isTest {
+		if hasSubquery(condition) {
 			tests = append(tests, condition)
 			continue
 		}
@@ -51,8 +50,11 @@ func (queryBinder *binder) filter(input plan.Node, conditions []ast.Expr, from a
 		}
 		input = plan.Filter{Input: input, Cond: plan.And(conditions...)}
 	}
-	for _, test := range tests {
-		input = queryBinder.subqueryJoin(input, test, from, scopes)
+	if len(tests) > 0 {
+		ctx := &exprCtx{b: queryBinder, clause: "WHERE"}
+		for _, test := range tests {
+			input = ctx.predicate(test, from, scopes, false)(input, false)
+		}
 	}
 	return input
 }
@@ -65,90 +67,178 @@ func astConjuncts(condition ast.Expr) []ast.Expr {
 	return []ast.Expr{condition}
 }
 
-// subqueryTest reads a condition that tests a subquery: IN or EXISTS, under
-// any number of NOTs. It returns the test and whether it is negated.
-func subqueryTest(condition ast.Expr) (ast.Expr, bool, bool) {
-	negated := false
-	for {
+// A rowTest keeps rows for which a predicate is TRUE. Its complement
+// keeps FALSE and UNKNOWN. This differs from SQL NOT, which propagates
+// UNKNOWN. Bind first so HAVING can register every aggregate before the
+// input of the test is built.
+type rowTest func(input plan.Node, complement bool) plan.Node
+
+func hasSubquery(condition ast.Expr) bool {
+	found := false
+	ast.Inspect(condition, func(node ast.Node) bool {
+		switch node.(type) {
+		case *ast.InSubquery, *ast.Exists:
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+func (ctx *exprCtx) predicate(condition ast.Expr, from ast.TableRef, scopes *scope, negated bool) rowTest {
+	if hasSubquery(condition) {
 		switch typed := condition.(type) {
 		case *ast.Unary:
-			if typed.Op != ast.OpNot {
-				return nil, false, false
+			if typed.Op == ast.OpNot {
+				return ctx.predicate(typed.X, from, scopes, !negated)
 			}
-			negated = !negated
-			condition = typed.X
+		case *ast.Binary:
+			if typed.Op == ast.OpOr || typed.Op == ast.OpAnd {
+				// Push SQL NOT down with De Morgan's laws.
+				either := (typed.Op == ast.OpOr) != negated
+				left := ctx.predicate(typed.X, from, scopes, negated)
+				right := ctx.predicate(typed.Y, from, scopes, negated)
+				return ctx.combineTests(typed, from, either, left, right)
+			}
 		case *ast.InSubquery:
-			return typed, negated != typed.Not, true
+			return ctx.subqueryTest(typed, typed.Query, typed.Value, negated != typed.Not, from, scopes)
 		case *ast.Exists:
-			return typed, negated, true
-		default:
-			return nil, false, false
+			return ctx.subqueryTest(typed, typed.Query, nil, negated, from, scopes)
 		}
+	}
+	bound := ctx.expr(condition)
+	if negated {
+		bound = plan.Not(bound)
+	}
+	return func(input plan.Node, complement bool) plan.Node {
+		predicate := bound
+		if complement {
+			predicate = plan.Or(plan.Not(bound), plan.IsNull(bound))
+		}
+		return plan.Filter{Input: input, Cond: predicate}
 	}
 }
 
-// subqueryJoin binds one test of a subquery as a join of n with it.
-func (queryBinder *binder) subqueryJoin(input plan.Node, condition ast.Expr, outerFrom ast.TableRef, scopes *scope) plan.Node {
-	test, negated, _ := subqueryTest(condition)
+// For A OR B, take A plus B over the rows A did not keep. UNION ALL
+// then preserves duplicates even when both sides match or one is NULL.
+// The complement of an AND needs the same split with both tests reversed.
+func (ctx *exprCtx) combineTests(condition *ast.Binary, from ast.TableRef, either bool, left, right rowTest) rowTest {
+	return func(input plan.Node, complement bool) plan.Node {
+		if len(ctx.b.errs) > 0 {
+			return input
+		}
+		if either == complement {
+			return right(left(input, complement), complement)
+		}
+		if _, joined := from.(*ast.Join); joined {
+			ctx.b.fail(condition.Pos(), "OR with a subquery cannot preserve multiple table qualifiers through UNION ALL", "put the join in a CTE and filter the CTE")
+			return input
+		}
+		matched := left(input, complement)
+		rest := right(left(input, !complement), complement)
+		var union plan.Node = plan.Union{Inputs: []plan.Node{matched, rest}}
+		// Each split copies its input. A chain of ANDs of ORs can double
+		// the plan at every step. Stop before expanding the next copy.
+		size := 0
+		walkPlan(union, func(plan.Node) { size++ })
+		if size > 4096 {
+			ctx.b.fail(condition.Pos(), "OR with subqueries expands to more than 4096 plan nodes", "split the filters across materialized views")
+			return input
+		}
+		if name := single(from); name != "" {
+			union = Alias(union, name)
+		}
+		return union
+	}
+}
+
+func unchanged(input plan.Node, _ bool) plan.Node { return input }
+
+func membership(right plan.Node, match plan.Expr, negated bool) rowTest {
+	return func(input plan.Node, complement bool) plan.Node {
+		kind := plan.SemiJoin
+		if negated != complement {
+			kind = plan.AntiJoin
+		}
+		return plan.Join{Left: input, Right: right, Kind: kind, On: match}
+	}
+}
+
+// subqueryTest binds a leaf after pushing SQL NOT down to it.
+func (outerCtx *exprCtx) subqueryTest(test ast.Expr, query *ast.Query, value ast.Expr, negated bool, outerFrom ast.TableRef, scopes *scope) rowTest {
+	queryBinder := outerCtx.b
 	queryBinder.subqueries++
 	alias := "__subquery" + strconv.Itoa(queryBinder.subqueries)
-	var query *ast.Query
-	var value ast.Expr // IN: the outer value
-	switch typed := test.(type) {
-	case *ast.InSubquery:
-		query, value = typed.Query, typed.Value
-	case *ast.Exists:
-		query = typed.Query
-	}
-	kind := plan.SemiJoin
-	if negated {
-		kind = plan.AntiJoin
-	}
 	outer := qualifiers(outerFrom)
 	selection, correlated, rest := queryBinder.correlation(query, outer)
 	if queryBinder.outerReferences(query, outer, selection) {
-		return input
+		return unchanged
 	}
-	outerCtx := &exprCtx{b: queryBinder, clause: "WHERE"}
+
 	if len(correlated) == 0 {
 		if value == nil {
 			// EXISTS of a subquery that does not read the outer query: every
 			// row of n, or none, by whether it has a row.
-			return plan.Join{Left: input, Right: queryBinder.query(query, scopes), Kind: kind}
+			return membership(queryBinder.query(query, scopes), nil, negated)
 		}
 		named, valid := queryBinder.singleColumn(query)
 		if !valid {
-			return input
+			return unchanged
 		}
 		right := Alias(queryBinder.query(named, scopes), alias)
-		match := plan.Eq(outerCtx.expr(value), plan.Col{Table: alias, Name: subqueryValue})
-		if kind == plan.AntiJoin {
-			return queryBinder.notIn(input, right, outerCtx.expr(value), match, alias)
+		left, column := outerCtx.expr(value), plan.Col{Table: alias, Name: subqueryValue}
+		match := plan.Eq(left, column)
+		if !negated {
+			return membership(right, match, false)
 		}
-		return plan.Join{Left: input, Right: right, Kind: kind, On: match}
+		return func(input plan.Node, complement bool) plan.Node {
+			if complement {
+				// NOT IN fails if any comparison is TRUE or UNKNOWN.
+				return plan.Join{Left: input, Right: right, Kind: plan.SemiJoin, On: plan.Or(match, plan.IsNull(left), plan.IsNull(column))}
+			}
+			return queryBinder.notIn(input, right, left, match, alias)
+		}
+	}
+	if query.Limit != nil {
+		queryBinder.fail(query.Limit.Pos(), "LIMIT in a correlated subquery would need a separate limit per outer row", "remove LIMIT or rank the inner rows in a CTE")
+		return unchanged
 	}
 	if value != nil && negated {
-		queryBinder.fail(test.Pos(), "NOT IN over a subquery that reads the outer query is not supported", "write NOT EXISTS (SELECT ... WHERE v = x AND ...), which has no NULL rule")
-		return input
+		queryBinder.fail(test.Pos(), "NOT IN over a subquery that reads the outer query is not supported because NULL blockers depend on each outer row", "write NOT EXISTS (SELECT ... WHERE (v = x OR v IS NULL OR x IS NULL) AND ...)")
+		return unchanged
 	}
 	if value != nil {
 		if _, valid := queryBinder.nameColumn(selection); !valid {
-			return input
+			return unchanged
 		}
 	}
 	// Names that no qualifier says the side of are the subquery's own
 	// when its FROM is one table, and the outer query's when its FROM is.
 	innerName, outerName := single(selection.From), single(outerFrom)
 	right := queryBinder.filter(queryBinder.from(selection.From, scopes), rest, selection.From, scopes)
-	onBinder := &exprCtx{b: queryBinder, clause: "WHERE"}
+	onBinder := &exprCtx{b: queryBinder, clause: "WHERE", outerGroups: outerCtx.agg, outerTable: outerName}
 	var conditions []plan.Expr
 	for _, condition := range correlated {
 		conditions = append(conditions, onBinder.expr(qualify(condition, innerName)))
 	}
 	if value != nil {
-		conditions = append(conditions, plan.Eq(onBinder.expr(qualify(value, outerName)), onBinder.expr(qualify(selection.Items[0].Expr, innerName))))
+		var left plan.Expr
+		if outerCtx.agg != nil {
+			left = outerCtx.expr(value)
+			if column, ok := left.(plan.Col); ok {
+				column.Table = outerName
+				left = column
+			}
+		} else {
+			left = onBinder.expr(qualify(value, outerName))
+		}
+		conditions = append(conditions, plan.Eq(left, onBinder.expr(qualify(selection.Items[0].Expr, innerName))))
 	}
-	return plan.Join{Left: input, Right: right, Kind: kind, On: plan.And(conditions...)}
+	check := membership(right, plan.And(conditions...), negated)
+	if outerCtx.agg != nil && outerName != "" {
+		return func(input plan.Node, complement bool) plan.Node { return check(Alias(input, outerName), complement) }
+	}
+	return check
 }
 
 // notIn binds x NOT IN (subquery), with the subquery's column under alias.
@@ -193,7 +283,7 @@ func (queryBinder *binder) correlation(query *ast.Query, outer map[string]bool) 
 		return selection, nil, nil
 	}
 	if len(selection.GroupBy) > 0 || selection.GroupByAll || selection.Having != nil || selection.Qualify != nil || hasAggregate(selection.Items) {
-		queryBinder.fail(correlated[0].Pos(), "a subquery that reads the outer query cannot group or aggregate", "group in a temporary view or a CTE, and test that")
+		queryBinder.fail(correlated[0].Pos(), "a subquery that reads the outer query cannot group or aggregate because its WHERE becomes a join after grouping", "group in a temporary view or a CTE, and test that")
 		return selection, nil, nil
 	}
 	return selection, correlated, rest
