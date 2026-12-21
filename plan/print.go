@@ -141,6 +141,11 @@ func (c Call) String() string { return canonicalFunc(c.Name) + "(" + joinExprs(c
 
 // String implements Expr.
 func (c Cast) String() string {
+	if c.To.Nested() {
+		if target, err := row.ParseType(c.Nested); err == nil && target.Kind == c.To {
+			return "CAST(" + str(c.X) + " AS " + target.SQL() + ")"
+		}
+	}
 	if c.To == row.KindDecimal {
 		return "CAST(" + str(c.X) + " AS " + decimalType{precision: c.Precision, scale: c.Scale}.String() + ")"
 	}

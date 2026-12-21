@@ -104,7 +104,7 @@ func TestNestedSQLErrors(t *testing.T) {
 		{"SELECT explode(body.items), explode(body.tags) FROM orders", "nested.sql:6:29", "a select list may have only one generator"},
 		{"SELECT posexplode(body.items) AS x FROM orders", "nested.sql:6:8", "posexplode gives 2 columns (pos, col), and an alias names only one"},
 		{"SELECT CAST(body AS STRING) || 1 AS s, body = body AS same, body.items < body.items AS less FROM orders WHERE body.customer IS NOT NULL", "", ""},
-		{"SELECT CAST(raw AS ARRAY<INT>) FROM orders", "nested.sql:6:20", "type ARRAY is not supported"},
+		{"SELECT CAST(body AS ARRAY<INT>) FROM orders", "nested.sql:6:13", "cannot cast"},
 	}
 	for _, test := range tests {
 		_, err := compileNested(t, nestedHeader+"\nCREATE OR REFRESH MATERIALIZED VIEW v AS\n"+test.query+";\n")
@@ -121,5 +121,34 @@ func TestNestedSQLErrors(t *testing.T) {
 		if !strings.HasPrefix(err.Error(), test.pos+":") || !strings.Contains(err.Error(), test.msg) {
 			t.Errorf("%s:\n got  %v\n want %s: ...%s", test.query, err, test.pos, test.msg)
 		}
+	}
+}
+
+func TestNestedDeclarations(t *testing.T) {
+	prog, err := compileNested(t, `
+ CREATE OR REFRESH STREAMING TABLE docs (
+ body STRUCT<items: ARRAY<DECIMAL(9,2)>, labels: MAP<STRING,STRING>>,
+ CONSTRAINT positive EXPECT (element_at(body.items,1)>0) ON VIOLATION DROP ROW
+ ) CONTRACT (body STRUCT<items: ARRAY<DECIMAL(9,2)>, labels: MAP<STRING,STRING>>)
+ AS SELECT raw AS body FROM STREAM read_files('mem://x/',format => 'json');
+ CREATE OR REFRESH MATERIALIZED VIEW parsed AS
+ SELECT CAST(to_json(body.items) AS ARRAY<DECIMAL(9,2)>) AS items,
+ CAST(body AS STRING) AS raw, named_struct('tags', map('a', array(1,2))) AS record FROM docs;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for table, want := range map[string]string{"docs": "body struct<items:array<decimal(9,2)>,labels:map<string,string>>", "parsed": "items array<decimal(9,2)>, raw string, record struct<tags:map<string,array<int>>>"} {
+		if got := strings.ReplaceAll(prog.Table(table).Schema.String(), " NOT NULL", ""); got != want {
+			t.Errorf("%s = %s, want %s", table, got, want)
+		}
+	}
+}
+
+func TestNestedContractChecksElementType(t *testing.T) {
+	_, err := compileNested(t, `
+ CREATE OR REFRESH STREAMING TABLE docs CONTRACT (items ARRAY<STRING>)
+ AS SELECT array(id) AS items FROM STREAM read_files('mem://x/',format => 'json');`)
+	if err == nil || !strings.Contains(err.Error(), "does not fit the promise") {
+		t.Fatalf("wrong element type: %v", err)
 	}
 }

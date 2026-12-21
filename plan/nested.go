@@ -537,3 +537,85 @@ func bindNamedStruct(call Call, args []bexpr) (bexpr, error) {
 		return row.Struct(fields...)
 	})
 }
+
+// bindNestedCast uses the JSON reader for text, and casts matching nested
+// shapes directly. Struct fields match by position and take the new names.
+func bindNestedCast(expression Cast, source bexpr) (bexpr, error) {
+	text := expression.String()
+	target := row.Type{Kind: expression.To}
+	if target.Kind.Nested() {
+		parsed, err := row.ParseType(expression.Nested)
+		if err != nil || parsed.Kind != target.Kind {
+			return bexpr{}, bindErr("%s: expected a full %s type, got %q", text, target.Kind, expression.Nested)
+		}
+		target = parsed
+	}
+	if source.typ() == typeOf(target) {
+		source.text = text
+		return source, nil
+	}
+	from := source.typ().rowType()
+	if !nestedCastFits(from, target) {
+		return bexpr{}, bindErr("%s: cannot cast %s to %s", text, from.SQL(), target.SQL())
+	}
+	out := bexpr{col: -1, text: text, volatile: source.volatile, eval: func(input row.Row) row.Value {
+		return castNestedValue(source.eval(input), target, text)
+	}}
+	return folded(out.typed(typeOf(target)), source), nil
+}
+
+func nestedCastFits(from, target row.Type) bool {
+	switch {
+	case from.Kind == row.KindNull || from.Kind == row.KindString || target.Kind == row.KindString:
+		return true
+	case !from.Kind.Nested() && !target.Kind.Nested():
+		return true // scalar casts follow castValueTo
+	case from.Kind != target.Kind:
+		return false
+	case target.Kind == row.KindStruct:
+		if len(from.Fields) != len(target.Fields) {
+			return false
+		}
+		for index, field := range target.Fields {
+			if !nestedCastFits(from.Fields[index].Type, field.Type) {
+				return false
+			}
+		}
+		return true
+	default:
+		return from.Elem != nil && nestedCastFits(*from.Elem, *target.Elem)
+	}
+}
+
+func castNestedValue(value row.Value, target row.Type, text string) row.Value {
+	if value.IsNull() {
+		return vNull
+	}
+	if value.Kind() == row.KindString && target.Kind.Nested() {
+		return readJSON(value.Str(), target)
+	}
+	switch target.Kind {
+	case row.KindArray:
+		elements := make([]row.Value, value.Len())
+		for index := range elements {
+			elements[index] = castNestedValue(value.Element(index), *target.Elem, text)
+		}
+		return row.Array(elements...)
+	case row.KindMap:
+		keys, values := make([]row.Value, value.Len()), make([]row.Value, value.Len())
+		for index := range keys {
+			key, entry := value.EntryAt(index)
+			keys[index], values[index] = key, castNestedValue(entry, *target.Elem, text)
+		}
+		return row.Map(keys, values)
+	case row.KindStruct:
+		fields := make([]row.Field, len(target.Fields))
+		for index, field := range target.Fields {
+			_, part := value.FieldAt(index)
+			fields[index] = row.Field{Name: field.Name, Value: castNestedValue(part, field.Type, text)}
+		}
+		return row.Struct(fields...)
+	default:
+		return castValueTo(value, target.Kind, decimalType{precision: target.Precision, scale: target.Scale}, text)
+	}
+}

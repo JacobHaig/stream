@@ -71,3 +71,19 @@ func TestNestedConstructors(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedCasts(t *testing.T) {
+	original := Cast{X: V(`[{"old":{"a":"42","b":null}},null]`), To: row.KindArray, Nested: "array<struct<old:map<string,string>>>"}
+	changed := Cast{X: original, To: row.KindArray, Nested: "array<struct<new:map<string,int>>>"}
+	checkNestedValue(t, Cast{X: changed, To: row.KindString}, row.String(`[{"new":{"a":42,"b":null}},null]`))
+	checkNestedValue(t, Cast{X: V("oops"), To: row.KindArray, Nested: "array<int>"}, row.Null())
+	checkNestedValue(t, Cast{X: null(), To: row.KindArray, Nested: "array<int>"}, row.Null())
+	if original.String() != `CAST('[{"old":{"a":"42","b":null}},null]' AS ARRAY<STRUCT<old: MAP<STRING, STRING>>>)` {
+		t.Errorf("incomplete target %s", original)
+	}
+	for _, expr := range []Expr{Cast{X: original, To: row.KindArray, Nested: "array<int>"}, Cast{X: original, To: row.KindBool}, Cast{X: V(1), To: row.KindMap, Nested: "map<string,int>"}} {
+		if _, err := bindExpr(expr, relOf(exprSchema, "e")); err == nil {
+			t.Errorf("accepted %s", expr)
+		}
+	}
+}

@@ -37,7 +37,7 @@ func TestUnsupportedSQL(t *testing.T) {
 		{"SELECT explode(xs) + 1 FROM t", "explode is a generator: it makes rows, so it can only be a whole item of a select list", "write SELECT ..., explode(...) AS name FROM ..., and use name in an outer query"},
 		{"SELECT a FROM t WHERE explode(xs) = 1", "explode is a generator: it makes rows, so it can only be a whole item of a select list", "write SELECT ..., explode(...) AS name FROM ..., and use name in an outer query"},
 		{"SELECT a, explode(xs), count(*) FROM t GROUP BY a", "explode cannot be used with GROUP BY or aggregates in the same SELECT", "explode in a subquery or a table first, and aggregate over that"},
-		{"SELECT collect_list(a) FROM t", "function collect_list is not supported", "arrays, maps and structs come only from from_json for now; read a part with x.field, x[0] or m['key']"},
+		{"SELECT collect_list(a) FROM t", "function collect_list is not supported", "use array, map or named_struct to build a nested value"},
 		{"SELECT approx_count_distinct(a) FROM t", "function approx_count_distinct is not supported", "use count(DISTINCT x) for an exact count"},
 		{"SELECT schema_of_json(j) FROM t", "function schema_of_json is not supported", "use from_json(column, 'a INT, ...') to read JSON text, or get_json_object(column, '$.path') for one field"},
 	}
