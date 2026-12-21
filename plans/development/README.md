@@ -12,6 +12,16 @@ for the latest replay and benchmark evidence. The
 
 The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-14-roadmap.md).
 
+## December 21
+
+- [Top N per key and subquery filters](2026-12-21-sql-topn.md)
+- [Nested SQL after E3](2026-12-21-nested-functions.md)
+- [Delta copy checkpoints and clean-up](2026-12-21-delta-checkpoints.md)
+- [A watermark bounds the events of a merge table](2026-12-21-merge-delete-bound.md)
+- [Kafka options in the editor](2026-12-21-editor-kafka.md)
+- [The lease of a killed process on macOS](2026-12-21-lease-flake.md)
+- [Table history during clean-up and editor deployment](2026-12-21-server-flakes.md)
+
 ## December 20
 
 - [The MVP milestone: a single-machine 1.0 release candidate](2026-12-20-mvp-milestone.md)

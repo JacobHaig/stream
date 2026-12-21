@@ -54,8 +54,10 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0045 | 2026-12-20 | Size a Kafka epoch by records and bytes set in read_kafka, give each record its broker timestamp, and read a long range in pieces | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0046 | 2026-12-20 | From 1.0, keep the public surface and the stored formats compatible within a major version, and deprecate before removing | API design | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0048 | 2026-12-20 | Measure a checks-only change on the stored rows, keep one row per key for order-free merge rules, and close three API gaps | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0049 | 2026-12-21 | Identify a macOS checkpoint holder by its boot session UUID | Runtime model | Proposed | Low | [2026-12.md](2026-12.md) |
 | ADR-0050 | 2026-12-21 | Checkpoint the Delta copy every N versions from a JSON replay beside its log, and clean it up inside the commit | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0051 | 2026-12-21 | Bound the events of an AUTO CDC table with merge rules by a watermark on its sequence | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0046, ADR-0048 to ADR-0050
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0046, ADR-0048 to ADR-0051

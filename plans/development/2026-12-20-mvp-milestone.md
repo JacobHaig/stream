@@ -52,15 +52,17 @@ there (`0996228`).
 
 | # | PR | ADR | What is still open after it |
 | --- | --- | --- | --- |
-| E1 | #46 | 0042 | Nested columns are refused in a copy. No Delta checkpoints or clean-up of removed files. Spark, Databricks and S3 not tested |
-| E2 | #48 | 0043 | `rn <= N` for N above 1, sliding windows, subqueries in the select list, HAVING or under OR, other window functions |
-| E3 | #44 | 0044 | Nested types in column lists, contracts and CAST; array and map constructors; `size`, `element_at`, `LATERAL VIEW` |
-| E4 | #50 | 0045 | Compacted and transactional topics; the editor's Kafka step has no fields for the new options |
+| E1 | #46 | 0042, 0050 | Nested columns are refused in a copy. Spark, Databricks and S3 not tested. Checkpoints and clean-up are done (2026-12-21), but `source/delta` replays from version 0, so it cannot read a copy after its first log entries expire; checkpoints have no column stats |
+| E2 | #48 | 0043 | Sliding windows, subqueries in the select list, other window functions; `NOT IN`, `LIMIT` in a subquery, correlated grouping and OR over a joined FROM (top N and subqueries under OR and in HAVING are done, 2026-12-21) |
+| E3 | #44 | 0044 | Map keys other than STRING; inference across differing nested types (constructors, `size`, `element_at`, CAST, column lists, contracts and `LATERAL VIEW` are done, 2026-12-21) |
+| E4 | #50 | 0045 | Compacted and transactional topics (the editor's Kafka fields are done, 2026-12-21) |
 | E5 | #49 | none | The nightly units are installed on no machine |
-| E6 | #47 | 0048 | A Windows run of the fast restart; bounded state for merge rules with deletes |
+| E6 | #47 | 0048, 0051 | A Windows run of the fast restart; a watermark on INT sequences, SCD type 2 merge tables and plain SCD type 1 (merge rules with deletes are bounded by a sequence watermark, 2026-12-21; every merge table needs one full refresh after it) |
 | E7 | #45 | 0046 | Repeat the replay and `bench/ab.py` on the tagged commit; `bench/targets.py` on a quiet machine |
 
 None of these blocks the MVP. They go to the roadmap after 1.0.
+
+The 2026-12-21 follow-ups are listed in the [plans index](README.md#december-21).
 
 ## What is left: owner decisions
 
