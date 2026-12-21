@@ -17,6 +17,11 @@ import (
 //	delta.copy = 'false'                      no copy (the default)
 //	delta.copy.weights = 'rows'               a row of weight n is n rows (the default)
 //	delta.copy.weights = 'column'             one row, with its weight in _weight
+//	delta.copy.checkpointInterval = '10'      a Delta checkpoint every 10 versions (the default)
+//	delta.copy.deletedFileRetentionDuration = 'interval 7 days'
+//	                                          how long a removed data file stays (the default)
+//	delta.copy.logRetentionDuration = 'interval 30 days'
+//	                                          how long a log entry stays (the default)
 //
 // With a copy, every commit of the table is followed by a commit of the
 // copy in the same epoch, so Spark, DuckDB, delta-rs and other Delta
@@ -32,6 +37,8 @@ type DeltaCopy struct {
 	// Location is where the copy is written; "" when the table has none.
 	Location string
 	Weights  deltacopy.Weights
+	// Maintenance sets the copy's checkpoints and clean-up.
+	Maintenance deltacopy.Maintenance
 }
 
 // On reports whether the table has a copy.
@@ -41,6 +48,11 @@ func (copySettings DeltaCopy) On() bool { return copySettings.Location != "" }
 // at tableLocation. A value it cannot read is an error.
 func DeltaCopyOf(properties map[string]string, tableLocation string) (DeltaCopy, error) {
 	var out DeltaCopy
+	maintenance, err := deltacopy.MaintenanceOf(properties)
+	if err != nil {
+		return DeltaCopy{}, err
+	}
+	out.Maintenance = maintenance
 	if text, ok := properties[DeltaCopyWeightsProperty]; ok {
 		switch lower(strings.TrimSpace(text)) {
 		case "rows":
@@ -90,9 +102,10 @@ func TableSinks(pipeline *Pipeline, definition *Table) ([]Sink, error) {
 	}
 	sinks := append([]Sink(nil), definition.Sinks...)
 	return append(sinks, deltacopy.New(deltacopy.Config{
-		Table:    location,
-		Writer:   table.WriterID{Pipeline: pipeline.Name, Table: definition.Name},
-		Location: copySettings.Location,
-		Weights:  copySettings.Weights,
+		Table:       location,
+		Writer:      table.WriterID{Pipeline: pipeline.Name, Table: definition.Name},
+		Location:    copySettings.Location,
+		Weights:     copySettings.Weights,
+		Maintenance: copySettings.Maintenance,
 	})), nil
 }

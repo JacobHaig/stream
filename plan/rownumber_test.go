@@ -64,8 +64,8 @@ func TestRowNumberRefusals(t *testing.T) {
 	scan := Scan{Source: events}
 	all := latest(scan)
 	all.Limit = 0
-	two := latest(scan)
-	two.Limit = 2
+	negative := latest(scan)
+	negative.Limit = -1
 	unordered := latest(scan)
 	unordered.Order = nil
 	missing := latest(scan)
@@ -74,8 +74,8 @@ func TestRowNumberRefusals(t *testing.T) {
 		table *Table
 		want  string
 	}{
-		{mv("t", all), "keeps every row; only the first row of each partition is supported, with a filter rn = 1"},
-		{mv("t", two), "a filter rn <= 2 keeps more than the first row of each partition; only rn = 1 is supported"},
+		{mv("t", all), "needs a positive limit"},
+		{mv("t", negative), "needs a positive limit"},
 		{mv("t", unordered), "needs ORDER BY"},
 		{mv("t", missing), "nope"},
 		{&Table{Name: "t", Kind: StreamingTable, Query: latest(scan)}, "a streaming table needs an append-only input, but row_number() = 1 replaces"},
@@ -112,5 +112,31 @@ func TestRowNumberText(t *testing.T) {
 	_, err := Compile(t.Context(), pipe(mv("t", all)))
 	if !errors.As(err, &bindError) || bindError.Pos != all.Pos {
 		t.Errorf("error %v has no position %v", err, all.Pos)
+	}
+}
+
+func TestRowNumberTopTwoTies(t *testing.T) {
+	events := &memSource{name: "ev", schema: schema("id int, seq int, v string"), retracting: true}
+	query := latest(Scan{Source: events})
+	query.Limit = 2
+	for _, parallelism := range []int{1, 4} {
+		pipeline := pipe(mv("best", query))
+		pipeline.Parallelism = parallelism
+		run := newRunner(t, compileT(t, pipeline))
+		records := []row.Row{R(1, 2, "z"), R(1, 2, "a"), R(1, 2, "a"), R(1, 2, "b")}
+		if parallelism > 1 {
+			slices.Reverse(records)
+		}
+		run.mustStep(map[string]Batch{"ev": ins(events.schema, records...)})
+		check := func(second string) {
+			t.Helper()
+			want := bagText(bag{R(1, 2, "a", 1): 1, R(1, 2, second, 2): 1})
+			if got := run.rows("best"); !slices.Equal(got, want) {
+				t.Fatalf("parallelism %d: got %v, want %v", parallelism, got, want)
+			}
+		}
+		check("a")
+		run.mustStep(map[string]Batch{"ev": del(events.schema, R(1, 2, "a"))})
+		check("b")
 	}
 }

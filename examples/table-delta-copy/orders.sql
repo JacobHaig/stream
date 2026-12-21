@@ -13,9 +13,11 @@ FROM STREAM read_files('landing/', format => 'json',
 
 -- Silver: the latest version of each order. An event with op = 'cancel'
 -- deletes the order; a later event updates it. In the copy an update and
--- a delete remove a file and add another.
+-- a delete remove a file and add another. Its copy writes a Delta
+-- checkpoint every 2 versions (the default is 10), so that a reader
+-- opens it from a checkpoint.
 CREATE OR REFRESH STREAMING TABLE orders
-TBLPROPERTIES ('delta.copy' = 'true');
+TBLPROPERTIES ('delta.copy' = 'true', 'delta.copy.checkpointInterval' = '2');
 
 CREATE FLOW orders_cdc AS AUTO CDC INTO orders
 FROM STREAM(order_events)

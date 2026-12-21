@@ -94,6 +94,8 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0033](2026/2026-12.md#adr-0033--read-older-versions-in-sql-with-at--and-table_changes-and-pin-versions-with-tags-stored-beside-the-table) | `FROM t AT (VERSION, TIMESTAMP or TAG => …)` and `table_changes('t', from, to)` read older versions; a tag in `_tags/<name>.json` keeps its version from clean-up | Proposed | 2026-12 |
 | [ADR-0036](2026/2026-12.md#adr-0036--keep-history-by-count-or-time-with-table-properties-run-maintenance-per-tier-on-a-schedule-and-make-tags-and-clean-up-safe-against-each-other) | `pipelines.retention.versions` / `.duration` keep history by count or time; `pipelines.maintenance.<tier>` runs a tier at idle points or in a window; a clean-up claim under `_cleanup/` and a tag write cannot miss each other | Proposed | 2026-12 |
 | [ADR-0042](2026/2026-12.md#adr-0042--write-a-delta-copy-of-a-table-with-each-commit-turned-on-by-a-table-property-with-our-own-parquet-writer) | `'delta.copy' = 'true'` or a location writes a Delta copy beside the table inside each commit; Delta `txn` with the epoch makes it exactly once; changed hash buckets are rewritten with remove and add; our own Parquet writer, not `parquet-go`; DECIMAL stays a Delta decimal | Proposed | 2026-12 |
+| [ADR-0049](2026/2026-12.md#adr-0049--identify-a-macos-checkpoint-holder-by-its-boot-session-uuid) | On macOS a lease record names its machine by the kernel's boot session UUID, not the host name and boot time, so a clock or host name change no longer delays a restart; an old-form record waits for expiry | Proposed | 2026-12 |
+| [ADR-0050](2026/2026-12.md#adr-0050--checkpoint-the-delta-copy-every-n-versions-from-a-json-replay-beside-its-log-and-clean-it-up-inside-the-commit) | The Delta copy writes a classic checkpoint every `delta.copy.checkpointInterval` versions with our own nested Parquet writer, from a JSON replay kept in `_stream/`; inside the commit it expires log entries past `delta.copy.logRetentionDuration` below a settled checkpoint and deletes data files removed longer than `delta.copy.deletedFileRetentionDuration` ago | Proposed | 2026-12 |
 | [ADR-0044](2026/2026-12.md#adr-0044--give-arrays-structs-and-maps-value-kinds-of-their-own-with-the-full-type-on-the-column) | Arrays, structs and maps are value kinds of their own: canonical bytes that carry field names, the full type as text on the column; `from_json`, `to_json`, field access and `explode` | Proposed | 2026-12 |
 
 ### API design
@@ -133,4 +135,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 46 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 49 | [2026/INDEX.md](2026/INDEX.md) |

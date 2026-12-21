@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/internal/deltacopy"
@@ -31,6 +32,10 @@ func TestDeltaCopyProperties(t *testing.T) {
 		{name: "a word", properties: map[string]string{DeltaCopyProperty: "yes"}, fails: "want true, false"},
 		{name: "the table itself", properties: map[string]string{DeltaCopyProperty: "/lake/orders/"}, fails: "the table's own location"},
 		{name: "bad weights", properties: map[string]string{DeltaCopyWeightsProperty: "explode"}, fails: "'rows'"},
+		{name: "bad checkpoint interval", properties: map[string]string{DeltaCopyProperty: "true", deltacopy.CheckpointIntervalProperty: "0"},
+			fails: "delta.copy.checkpointInterval"},
+		{name: "short retention", properties: map[string]string{DeltaCopyProperty: "true", deltacopy.FileRetentionProperty: "interval 5 minutes"},
+			fails: "delta.copy.deletedFileRetentionDuration"},
 	} {
 		got, err := DeltaCopyOf(check.properties, "/lake/orders")
 		switch {
@@ -43,6 +48,11 @@ func TestDeltaCopyProperties(t *testing.T) {
 		case got.Location != check.location || got.Weights != check.weights || got.On() != (check.location != ""):
 			t.Errorf("%s: got %+v, want %s %v", check.name, got, check.location, check.weights)
 		}
+	}
+	got, err := DeltaCopyOf(map[string]string{DeltaCopyProperty: "true", deltacopy.CheckpointIntervalProperty: "4",
+		deltacopy.FileRetentionProperty: "interval 2 days", deltacopy.LogRetentionProperty: "interval 1 week"}, "/lake/orders")
+	if want := (deltacopy.Maintenance{CheckpointInterval: 4, FileRetention: 48 * time.Hour, LogRetention: 7 * 24 * time.Hour}); err != nil || got.Maintenance != want {
+		t.Errorf("maintenance: got %+v, %v; want %+v", got.Maintenance, err, want)
 	}
 	bad := &Table{Name: "orders", Properties: map[string]string{DeltaCopyProperty: "maybe"}}
 	if err := CheckProperties(bad); err == nil || !strings.Contains(err.Error(), "table orders: delta.copy") {
