@@ -55,7 +55,9 @@ All ten runs gave 980,000 rows and the same checksum.
 
 The following describes the experimental tree at `31a5d6e`. The shipping
 build keeps the current row encoding. The experiment and its move of
-the row block package are outside the release tree.
+the row block package are outside the release tree. They were on the local
+branch `JacobHaig/stream-state`, which was not pushed and was retired on
+2026-12-21, so this section is the only record of them.
 
 `Graph.UseColumnState` in `internal/dataflow/columnstate.go` has the
 format. It covers AUTO CDC tables of both types, joins and lookup joins over
