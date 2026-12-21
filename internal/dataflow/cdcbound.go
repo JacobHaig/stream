@@ -123,22 +123,34 @@ func (bound *stageBound) restart() {
 }
 
 // sweep folds, after a step, the events below the floor into their key's
-// row, when the floor has moved since the last sweep. It looks at every
-// key: a join or an aggregate with a watermark does the same.
+// row, when the floor has moved since the last sweep. It visits only the
+// keys the queue says are due below the floor (cdcsweep.go).
 func (stage *cdcMerge[T, K, O]) sweep() {
 	stage.bound.freed = 0
 	floor, due := stage.bound.due()
 	if !due {
 		return
 	}
-	for entry := range stage.state.entries() {
-		value := &entry.value
-		if value.gone || !stage.foldBelow(value, floor) {
+	for {
+		next, found := stage.due.popBelow(floor)
+		if !found {
+			break
+		}
+		place := stage.state.find(stage.hash(next.key), next.key)
+		if place < 0 {
 			continue
 		}
+		entry := stage.state.at(place)
+		value := &entry.value
+		if seq, isDue := dueAt(value.events, stage.history); value.gone || !isDue || seq != next.seq {
+			continue // the key changed after this entry, or went
+		}
+		stage.foldBelow(value, floor)
 		if len(value.events) == 0 && !value.hasBase {
 			*value = mergeKey[T]{gone: true}
 			stage.bound.gone++
+		} else if seq, isDue := dueAt(value.events, stage.history); isDue {
+			stage.due.push(seq, entry.key)
 		}
 		stage.dirty.add(entry.key, stage.state.size())
 	}
@@ -148,22 +160,17 @@ func (stage *cdcMerge[T, K, O]) sweep() {
 }
 
 // foldBelow folds the events of a key below floor into its base and lets
-// them go, and reports whether it let any go. The key's row does not
-// change.
+// them go. The key's row does not change.
 //
 // A table with history (SCD type 2) keeps the last event below the floor
 // when it is not a delete: its version is open, or ends at the first event
 // kept, and a new event can still come before that one and end it sooner.
 // Its base is then the folded row before that event.
-func (stage *cdcMerge[T, K, O]) foldBelow(value *mergeKey[T], floor int64) bool {
+func (stage *cdcMerge[T, K, O]) foldBelow(value *mergeKey[T], floor int64) {
 	cut := eventsBelow(value.events, floor, stage.history)
-	if cut == 0 {
-		return false
-	}
 	value.base, value.hasBase = stage.fold(value.events[:cut], 0, math.MaxInt64, value.base, value.hasBase, nil)
 	stage.bound.freed += int64(cut)
 	value.events = letGo(value.events, cut)
-	return true
 }
 
 // eventsBelow returns how many of the first events, sorted by sequence,
@@ -219,7 +226,8 @@ func (stage *cdcMerge[T, K, O]) compact() {
 func (stage *cdcMerge[T, K, O]) stateExpired() int64 { return stage.bound.freed }
 
 // dropPassed drops, after a step, the tombstones below the floor, when the
-// floor has moved since the last sweep. It looks at every key.
+// floor has moved since the last sweep. It visits only the tombstones the
+// queue of each shard says are below the floor (cdcsweep.go).
 func (stage *scd1[T, K]) dropPassed() {
 	floor, due := stage.bound.due()
 	if !due {
@@ -227,12 +235,20 @@ func (stage *scd1[T, K]) dropPassed() {
 	}
 	for shard := range stage.state {
 		table := &stage.state[shard]
-		for entry := range table.entries() {
-			value := &entry.value
-			if value.gone || !value.Deleted || value.Seq >= floor {
+		for {
+			next, found := stage.due[shard].popBelow(floor)
+			if !found {
+				break
+			}
+			place := table.find(stage.hash(next.key), next.key)
+			if place < 0 {
 				continue
 			}
-			*value = scd1Entry[T]{gone: true}
+			entry := table.at(place)
+			if value := &entry.value; value.gone || !value.Deleted || value.Seq != next.seq {
+				continue // the key changed after this entry, or went
+			}
+			entry.value = scd1Entry[T]{gone: true}
 			stage.gone[shard]++
 			stage.expired++
 			stage.dirty.add(entry.key, stage.len())
@@ -244,24 +260,33 @@ func (stage *scd1[T, K]) dropPassed() {
 }
 
 // sweep lets go, after a step, of the events below the floor, when the
-// floor has moved since the last sweep. It looks at every key.
+// floor has moved since the last sweep. It visits only the keys the queue
+// says are due below the floor (cdcsweep.go).
 func (scd *scd2[T, K, O]) sweep() {
 	scd.bound.freed = 0
 	floor, due := scd.bound.due()
 	if !due {
 		return
 	}
-	for entry := range scd.state.entries() {
-		if entry.value == nil {
-			continue // taken out
+	for {
+		next, found := scd.due.popBelow(floor)
+		if !found {
+			break
 		}
-		cut := eventsBelow(entry.value, floor, true)
-		if cut == 0 {
+		place := scd.state.find(scd.hash(next.key), next.key)
+		if place < 0 {
 			continue
 		}
+		entry := scd.state.at(place)
+		if seq, isDue := dueAt(entry.value, true); !isDue || seq != next.seq {
+			continue // the key changed after this entry, or went
+		}
+		cut := eventsBelow(entry.value, floor, true)
 		scd.bound.freed += int64(cut)
 		if entry.value = letGo(entry.value, cut); entry.value == nil {
 			scd.bound.gone++
+		} else if seq, isDue := dueAt(entry.value, true); isDue {
+			scd.due.push(seq, entry.key)
 		}
 		scd.dirty.add(entry.key, scd.state.size())
 	}

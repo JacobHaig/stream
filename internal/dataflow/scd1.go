@@ -65,9 +65,11 @@ type scd1[T, K comparable] struct {
 	sweep   ttlSweep
 	expired int64 // the tombstones the last step dropped, by either bound
 
-	// With a watermark on the sequence (BoundedSCD1Stage): the floor, and
-	// what the last sweep below it saw.
+	// With a watermark on the sequence (BoundedSCD1Stage): the floor, what
+	// the last sweep below it saw, and the tombstones of each shard by
+	// sequence, which a sweep visits (cdcsweep.go).
 	bound seqBound
+	due   [scd1Shards]sweepQueue[K]
 }
 
 func newSCD1[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, ttl *StateTTL) *scd1[T, K] {
@@ -115,6 +117,9 @@ func (s *scd1[T, K]) reset(n int) {
 	}
 	s.resetTouches()
 	s.bound.known = false
+	for shard := range s.due {
+		s.due[shard].clear()
+	}
 }
 
 // shardOf returns the shard of a key with that hash. The low bits pick the
@@ -150,6 +155,9 @@ func (stage *scd1[T, K]) putIn(shard int, hash uint64, key K, entry scd1Entry[T]
 		table.at(place).value = entry
 	} else {
 		table.add(hash, key, entry)
+	}
+	if stage.bound.floor != nil && entry.Deleted {
+		stage.due[shard].push(entry.Seq, key)
 	}
 	if stage.ttl == nil {
 		return
@@ -414,6 +422,9 @@ func (stage *scd1[T, K]) finishShard(shard int, found *scd1Shard[T]) {
 		}
 		if !had || changedEntry(*current, old) {
 			found.moved[index] = true
+		}
+		if stage.bound.floor != nil && current.Deleted && (!had || !old.Deleted || old.Seq != current.Seq) {
+			stage.due[shard].push(current.Seq, table.at(int(touched.place)).key)
 		}
 		oldVisible, newVisible := had && !old.Deleted, !current.Deleted
 		if oldVisible && newVisible && old.Row == current.Row {

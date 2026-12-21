@@ -99,13 +99,13 @@ func (stage projectStage[I, M, O]) stateMemory() int64 {
 func (stage *scd1[T, K]) stateMemory() int64 {
 	total := sliceBytes(stage.dirty.keys)
 	for index := range stage.state {
-		total += stage.state[index].memory()
+		total += stage.state[index].memory() + sliceBytes(stage.due[index].items)
 	}
 	return total
 }
 
 func (stage *scd2[T, K, O]) stateMemory() int64 {
-	return stage.state.memory() + sliceBytes(stage.dirty.keys)
+	return stage.state.memory() + sliceBytes(stage.dirty.keys) + sliceBytes(stage.due.items)
 }
 
 func (state *gateState[T]) memory() int64 {

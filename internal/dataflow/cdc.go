@@ -141,10 +141,11 @@ type scd2[T, K, O comparable] struct {
 	// twice; nil marks a key a watermark took out (cdcbound.go), whose
 	// place waits for the keyTable to be built again.
 	state  keyTable[K, []scd2Event[T]]
-	store  keyStore[K]  // the keys the state took from a batch
-	dirty  dirtyKeys[K] // keys changed since the last snapshot
-	counts stateCount   // what the last step did to the keys
-	bound  stageBound   // the watermark on the sequence, if the table has one
+	store  keyStore[K]   // the keys the state took from a batch
+	dirty  dirtyKeys[K]  // keys changed since the last snapshot
+	counts stateCount    // what the last step did to the keys
+	bound  stageBound    // the watermark on the sequence, if the table has one
+	due    sweepQueue[K] // with a watermark: the keys a sweep visits
 }
 
 func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
@@ -171,6 +172,9 @@ func (s *scd2[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 		}
 		entry := s.state.at(place)
 		entry.value = merged
+		if s.bound.floor != nil {
+			queueChange(&s.due, entry.key, old, merged, true)
+		}
 		s.counts.changed()
 		s.dirty.add(entry.key, s.state.size())
 	}
@@ -377,6 +381,7 @@ func (s *scd2[T, K, O]) restore(r io.Reader) error {
 func (scd *scd2[T, K, O]) reset(count int) {
 	scd.state, scd.store = keyTable[K, []scd2Event[T]]{}, keyStore[K]{}
 	scd.bound.restart()
+	scd.due.clear()
 	if count > 0 {
 		scd.state.reserve(count)
 	}
@@ -431,6 +436,9 @@ func (s *scd2[T, K, O]) read(b []byte) error {
 
 // put sets the events of a key.
 func (scd *scd2[T, K, O]) put(key K, events []scd2Event[T]) {
+	if scd.bound.floor != nil {
+		queueChange(&scd.due, key, nil, events, true)
+	}
 	hash := scd.hash(key)
 	if place := scd.state.find(hash, key); place >= 0 {
 		if scd.state.at(place).value == nil {

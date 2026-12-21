@@ -80,10 +80,11 @@ type cdcMerge[T, K, O comparable] struct {
 	history  bool // SCD type 2: every version, and every event kept
 	hash     func(K) uint64
 	state    keyTable[K, mergeKey[T]]
-	store    keyStore[K]  // the keys the state took from a batch
-	dirty    dirtyKeys[K] // keys changed since the last snapshot
-	counts   stateCount   // what the last step did to the keys
-	bound    stageBound   // the watermark on the sequence, if the table has one
+	store    keyStore[K]   // the keys the state took from a batch
+	dirty    dirtyKeys[K]  // keys changed since the last snapshot
+	counts   stateCount    // what the last step did to the keys
+	bound    stageBound    // the watermark on the sequence, if the table has one
+	due      sweepQueue[K] // with a watermark: the keys a sweep visits
 }
 
 // fold walks events from index from on, starting from the folded row
@@ -193,6 +194,9 @@ func (stage *cdcMerge[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 		}
 		entry := stage.state.at(place)
 		entry.value = next
+		if stage.bound.floor != nil {
+			queueChange(&stage.due, entry.key, old.events, next.events, stage.history)
+		}
 		stage.counts.changed()
 		stage.dirty.add(entry.key, stage.state.size())
 	}
@@ -289,7 +293,7 @@ func (stage *cdcMerge[T, K, O]) stateChanges() (updated, removed int64) {
 }
 
 func (stage *cdcMerge[T, K, O]) stateMemory() int64 {
-	return stage.state.memory() + sliceBytes(stage.dirty.keys)
+	return stage.state.memory() + sliceBytes(stage.dirty.keys) + sliceBytes(stage.due.items)
 }
 
 func (stage *cdcMerge[T, K, O]) rowKeys() []func(row.Row) row.Row { return rowKeyFuncs(stage.key) }
@@ -385,6 +389,9 @@ func putMerge[T, K any](writer *stateWriter, key *K, value *mergeKey[T], keyCode
 // put sets the state of a key and folds its events for its row.
 func (stage *cdcMerge[T, K, O]) put(key K, value mergeKey[T]) {
 	value.last, value.live = stage.fold(value.events, 0, math.MaxInt64, value.base, value.hasBase, nil)
+	if stage.bound.floor != nil {
+		queueChange(&stage.due, key, nil, value.events, stage.history)
+	}
 	hash := stage.hash(key)
 	if place := stage.state.find(hash, key); place >= 0 {
 		if stage.state.at(place).value.gone {
@@ -424,6 +431,7 @@ func (stage *cdcMerge[T, K, O]) restore(reader io.Reader) error {
 func (stage *cdcMerge[T, K, O]) reset(count int) {
 	stage.state, stage.store = keyTable[K, mergeKey[T]]{}, keyStore[K]{}
 	stage.bound.restart()
+	stage.due.clear()
 	if count > 0 {
 		stage.state.reserve(count)
 	}
