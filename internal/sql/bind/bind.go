@@ -115,6 +115,7 @@ type binder struct {
 	// subqueries counts the subqueries of conditions bound so far, to
 	// name each one.
 	subqueries int
+	scalars    map[*ast.Subquery]plan.Expr
 }
 
 func newBinder(cfg *Config, file *ast.File) *binder {

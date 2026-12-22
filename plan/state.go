@@ -174,6 +174,12 @@ func walkState(node Node, out *[]State) {
 	case Aggregate:
 		*out = append(*out, aggregateState(node))
 		walkState(node.Input, out)
+	case OffsetWindow:
+		*out = append(*out, State{Operator: "offset window", Detail: node.text(), Keeps: "every distinct row and its weight in each partition", GrowsWithInput: true})
+		walkState(node.Input, out)
+	case Scalar:
+		*out = append(*out, State{Operator: "scalar subquery", Detail: node.Name, Keeps: "at most one row"})
+		walkState(node.Input, out)
 	case RowNumber:
 		*out = append(*out, State{Operator: node.label(), Detail: node.text() + node.predicate() + " over " + inputName(node.Input),
 			Keeps: "every row of each partition, or only the qualifying rows when the input only inserts", GrowsWithInput: true})

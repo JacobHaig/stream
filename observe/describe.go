@@ -438,6 +438,10 @@ func walk(n plan.Node, f func(plan.Node)) {
 		n = *v
 	case *plan.RowNumber:
 		n = *v
+	case *plan.OffsetWindow:
+		n = *v
+	case *plan.Scalar:
+		n = *v
 	}
 	if n == nil {
 		return
@@ -453,6 +457,10 @@ func walk(n plan.Node, f func(plan.Node)) {
 	case plan.Distinct:
 		walk(v.Input, f)
 	case plan.RowNumber:
+		walk(v.Input, f)
+	case plan.OffsetWindow:
+		walk(v.Input, f)
+	case plan.Scalar:
 		walk(v.Input, f)
 	case plan.Join:
 		walk(v.Left, f)

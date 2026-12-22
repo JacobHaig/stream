@@ -110,6 +110,18 @@ func writeNode(b *strings.Builder, n Node) {
 		b.WriteString(")")
 	case *Distinct:
 		writeNode(b, *n)
+	case OffsetWindow:
+		b.WriteString("(SELECT *, " + n.text() + " FROM ")
+		writeNode(b, n.Input)
+		b.WriteString(")")
+	case *OffsetWindow:
+		writeNode(b, *n)
+	case Scalar:
+		b.WriteString("SCALAR(")
+		writeNode(b, n.Input)
+		b.WriteString(") AS " + quoteIdent(n.Name))
+	case *Scalar:
+		writeNode(b, *n)
 	case RowNumber:
 		b.WriteString("(SELECT *, " + n.text() + " AS " + quoteIdent(n.Name) + " FROM ")
 		writeNode(b, n.Input)

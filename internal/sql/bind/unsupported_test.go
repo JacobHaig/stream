@@ -14,7 +14,7 @@ import (
 func TestUnsupportedSQL(t *testing.T) {
 	tests := []struct{ src, msg, hint string }{
 		// Clauses.
-		{"SELECT a FROM t QUALIFY lag(a, 2) OVER (ORDER BY a) = 1", "window function lag() OVER (...) is not supported", "use row_number(), rank() or dense_rank() with ORDER BY and a filter such as rn <= 3"},
+		{"SELECT a FROM t QUALIFY lag(a, a) OVER (ORDER BY a) = 1", "lag() needs a constant integer offset", "use an integer literal such as 2"},
 		{"SELECT a FROM t GROUP BY a QUALIFY a = 1", "QUALIFY needs a window function, such as QUALIFY row_number() OVER (PARTITION BY k ORDER BY t DESC) = 1", "filter groups with HAVING"},
 		{"SELECT a, row_number() OVER (PARTITION BY a ORDER BY b) AS rn FROM t", "row_number() needs a positive constant upper bound on each partition, such as WHERE rn <= 3", "number the rows in a subquery and filter them in the query around it, or write QUALIFY row_number() OVER (...) <= 3"},
 		{"SELECT a FROM t WINDOW w AS (ORDER BY a)", "WINDOW clauses are not supported", "write the window in the OVER clause: row_number() OVER (PARTITION BY k ORDER BY t DESC)"},

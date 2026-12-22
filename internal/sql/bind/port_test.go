@@ -149,6 +149,25 @@ CREATE MATERIALIZED VIEW group_either AS
 SELECT k,count(*) AS n FROM t GROUP BY k
 HAVING k IN (SELECT k FROM s) OR NOT EXISTS (SELECT 1 FROM s WHERE s.v = 3);
 
+CREATE MATERIALIZED VIEW neighbours AS
+SELECT *, lag(ts) OVER (PARTITION BY k ORDER BY v DESC) AS previous,
+ lead(v + 1, 1 + 1, -1) OVER (PARTITION BY k ORDER BY v DESC) AS following,
+ lag(v, 0) OVER (PARTITION BY k ORDER BY v DESC) AS current_value
+FROM t;
+
+CREATE MATERIALIZED VIEW scalar_values AS
+SELECT *, (SELECT max(v) FROM s) AS biggest, (SELECT count(*) FROM s) AS copies FROM t;
+
+CREATE MATERIALIZED VIEW scalar_filter AS
+SELECT * FROM t WHERE v < (SELECT max(v) FROM s);
+
+CREATE MATERIALIZED VIEW scalar_by_key AS
+SELECT k,v,(SELECT max(s.v) FROM s WHERE s.k=t.k AND s.v>0) AS biggest,
+ (SELECT count(*) FROM s WHERE t.k=s.k) AS copies FROM t;
+
+CREATE MATERIALIZED VIEW scalar_key_filter AS
+SELECT * FROM t WHERE v < (SELECT max(v) FROM s WHERE s.k=t.k);
+
 CREATE MATERIALIZED VIEW hourly AS
 SELECT window.start, window.end, k, count(*) AS n, sum(v) AS total
 FROM t GROUP BY window(ts, '1 hour'), k;
@@ -157,6 +176,11 @@ FROM t GROUP BY window(ts, '1 hour'), k;
 // portReferences are the tables of portSQL, computed from the whole of t
 // and s.
 var portReferences = map[string]func(left, right bag) bag{
+	"neighbours":        neighbours,
+	"scalar_values":     scalarReference(false, false),
+	"scalar_filter":     scalarReference(false, true),
+	"scalar_by_key":     scalarReference(true, false),
+	"scalar_key_filter": scalarReference(true, true),
 	"in_view": func(left, right bag) bag {
 		keys := map[string]bool{}
 		for record := range right {
@@ -521,7 +545,14 @@ func TestPortedSQLErrors(t *testing.T) {
 			"needs a positive constant upper bound"},
 		{"rank", "CREATE MATERIALIZED VIEW out AS SELECT k, rank() OVER (ORDER BY v) AS r FROM t",
 			"rank() needs a positive constant upper bound"},
-		{"lead", "CREATE MATERIALIZED VIEW out AS SELECT lead(v, 1) OVER (ORDER BY k) FROM t", "window function lead() OVER (...) is not supported"},
+		{"lead", "CREATE MATERIALIZED VIEW out AS SELECT lead(v, 1) OVER (PARTITION BY k) FROM t", "lead() needs ORDER BY"},
+		{"offset arity", "CREATE MATERIALIZED VIEW out AS SELECT lag() OVER (ORDER BY k) FROM t", "lag() needs a value"},
+		{"mixed windows", "CREATE MATERIALIZED VIEW out AS SELECT lag(v) OVER (ORDER BY k),lead(k) OVER (ORDER BY v) FROM t", "same window"},
+		{"multiple columns", "CREATE MATERIALIZED VIEW out AS SELECT (SELECT k,v FROM s) FROM t", "scalar subquery must select one column"},
+		{"scalar correlation", "CREATE MATERIALIZED VIEW out AS SELECT (SELECT v FROM s WHERE s.k=t.k) FROM t", "needs a single aggregate"},
+		{"grouped correlation", "CREATE MATERIALIZED VIEW out AS SELECT k,(SELECT max(v) FROM s WHERE s.k=t.k) FROM t GROUP BY k", "cannot read a grouped outer SELECT"},
+		{"scalar having", "CREATE MATERIALIZED VIEW out AS SELECT k FROM t GROUP BY k HAVING count(*) > (SELECT count(*) FROM s)", "a scalar subquery is supported only"},
+		{"scalar inequality", "CREATE MATERIALIZED VIEW out AS SELECT (SELECT max(v) FROM s WHERE s.k>t.k) FROM t", "needs equality"},
 		{"rank args", "CREATE MATERIALIZED VIEW out AS SELECT rank(v) OVER (ORDER BY k) FROM t", "rank() takes no arguments"},
 		{"dense order", "CREATE MATERIALIZED VIEW out AS SELECT dense_rank() OVER (PARTITION BY k) FROM t", "dense_rank() needs ORDER BY"},
 		{"correlated NOT IN", "CREATE MATERIALIZED VIEW out AS SELECT * FROM t WHERE k NOT IN (SELECT v FROM s WHERE s.k = t.v)",

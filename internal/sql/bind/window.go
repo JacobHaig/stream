@@ -69,17 +69,32 @@ func (queryBinder *binder) windowCalls(selection *ast.Select) ([]windowCall, boo
 	if selection.Qualify != nil {
 		add(nil, selection.Qualify)
 	}
-	if len(calls) > 1 {
-		queryBinder.fail(calls[1].call.Pos(), "a SELECT may have one window function", "number the rows in a subquery, and filter them in the query around it")
-		return calls[:1], true
+	for index, window := range calls {
+		if index == 0 {
+			continue
+		}
+		if !isOffset(window.call) || !isOffset(calls[0].call) || ast.String(window.call.Over) != ast.String(calls[0].call.Over) {
+			queryBinder.fail(window.call.Pos(), "a SELECT may have one ranking function or lag and lead with the same window", "number the rows in a subquery, and filter them in the query around it")
+			return calls[:1], true
+		}
 	}
 	return calls, written
 }
+
+func isOffset(call *ast.FuncCall) bool { return call.Name == "lag" || call.Name == "lead" }
 
 // checkWindow reports a window function the engine does not run.
 func (queryBinder *binder) checkWindow(call *ast.FuncCall) bool {
 	hint := "use row_number(), rank() or dense_rank() with ORDER BY and a filter such as rn <= 3"
 	switch {
+	case isOffset(call):
+		if call.Distinct || call.Star || len(call.Args) < 1 || len(call.Args) > 3 {
+			queryBinder.fail(call.Pos(), call.Name+"() needs a value, an optional integer offset and an optional default", "")
+		} else if len(call.Over.OrderBy) == 0 {
+			queryBinder.fail(call.Pos(), call.Name+"() needs ORDER BY in its window", "")
+		} else {
+			return true
+		}
 	case call.Name != "row_number" && call.Name != "rank" && call.Name != "dense_rank":
 		queryBinder.fail(call.Pos(), "window function "+call.Name+"() OVER (...) is not supported", hint)
 	case len(call.Args) > 0 || call.Star || call.Distinct:
@@ -92,8 +107,9 @@ func (queryBinder *binder) checkWindow(call *ast.FuncCall) bool {
 	return false
 }
 
-// rowNumber binds the window function of a SELECT over its input.
-func (queryBinder *binder) rowNumber(input plan.Node, window windowCall) plan.Node {
+// windowInput binds all calls over the same partition and order.
+func (queryBinder *binder) windowInput(input plan.Node, windows []windowCall) plan.Node {
+	window := windows[0]
 	exprBinder := &exprCtx{b: queryBinder, clause: "a window"}
 	number := plan.RowNumber{Input: input, Name: window.column, Pos: queryBinder.pos(window.call.Pos())}
 	switch window.call.Name {
@@ -115,6 +131,26 @@ func (queryBinder *binder) rowNumber(input plan.Node, window windowCall) plan.No
 		}
 		number.Order = append(number.Order, plan.SortKey{Expr: exprBinder.expr(item.Expr), Desc: item.Desc, NullsLast: nullsLast})
 	}
+	if isOffset(window.call) {
+		offset := plan.OffsetWindow{Input: input, Partition: number.Partition, Order: number.Order, Pos: number.Pos}
+		for _, item := range windows {
+			args := item.call.Args
+			column := plan.OffsetColumn{Name: item.column, Lead: item.call.Name == "lead", Value: exprBinder.expr(args[0]), Offset: 1, Default: null}
+			if len(args) > 1 {
+				distance, valid := plan.ConstantOffset(exprBinder.expr(args[1]))
+				if !valid {
+					queryBinder.fail(args[1].Pos(), item.call.Name+"() needs a constant integer offset", "use an integer literal such as 2")
+				} else {
+					column.Offset = distance
+				}
+			}
+			if len(args) > 2 {
+				column.Default = exprBinder.expr(args[2])
+			}
+			offset.Columns = append(offset.Columns, column)
+		}
+		return offset
+	}
 	if queryBinder.file != nil {
 		queryBinder.shared.windows[number.Pos] = windowSite{file: queryBinder.file, pos: window.call.Pos()}
 	}
@@ -127,8 +163,10 @@ func (queryBinder *binder) rowNumber(input plan.Node, window windowCall) plan.No
 // in the output where the list names it.
 func (queryBinder *binder) windowSelect(selection *ast.Select, input plan.Node, windows []windowCall) plan.Node {
 	columns := map[string]string{}
+	if len(windows) > 0 {
+		input = queryBinder.windowInput(input, windows)
+	}
 	for _, window := range windows {
-		input = queryBinder.rowNumber(input, window)
 		columns[ast.String(window.call)] = window.column
 	}
 	if selection.Qualify != nil {
@@ -206,6 +244,12 @@ func limitRows(node plan.Node) plan.Node {
 		typed.Input = limitRows(typed.Input)
 		return typed
 	case plan.Distinct:
+		typed.Input = limitRows(typed.Input)
+		return typed
+	case plan.OffsetWindow:
+		typed.Input = limitRows(typed.Input)
+		return typed
+	case plan.Scalar:
 		typed.Input = limitRows(typed.Input)
 		return typed
 	case plan.RowNumber:
@@ -357,6 +401,10 @@ func walkPlan(node plan.Node, visit func(plan.Node)) {
 	case plan.Aggregate:
 		walkPlan(typed.Input, visit)
 	case plan.Distinct:
+		walkPlan(typed.Input, visit)
+	case plan.OffsetWindow:
+		walkPlan(typed.Input, visit)
+	case plan.Scalar:
 		walkPlan(typed.Input, visit)
 	case plan.RowNumber:
 		walkPlan(typed.Input, visit)

@@ -76,21 +76,25 @@ func (RowNumber) node() {}
 
 // text returns the window as SQL: row_number() OVER (...).
 func (number RowNumber) text() string {
+	return number.Ranking.String() + "()" + windowText(number.Partition, number.Order)
+}
+
+func windowText(partitions []Expr, order []SortKey) string {
 	var builder strings.Builder
-	builder.WriteString(number.Ranking.String() + "() OVER (")
-	if len(number.Partition) > 0 {
-		parts := make([]string, len(number.Partition))
-		for index, partition := range number.Partition {
+	builder.WriteString(" OVER (")
+	if len(partitions) > 0 {
+		parts := make([]string, len(partitions))
+		for index, partition := range partitions {
 			parts[index] = str(partition)
 		}
 		builder.WriteString("PARTITION BY " + strings.Join(parts, ", "))
 	}
-	if len(number.Order) > 0 {
-		if len(number.Partition) > 0 {
+	if len(order) > 0 {
+		if len(partitions) > 0 {
 			builder.WriteString(" ")
 		}
-		keys := make([]string, len(number.Order))
-		for index, key := range number.Order {
+		keys := make([]string, len(order))
+		for index, key := range order {
 			keys[index] = key.String()
 		}
 		builder.WriteString("ORDER BY " + strings.Join(keys, ", "))
@@ -113,22 +117,50 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 	case number.Name == "":
 		return nil, at(bindErr("%s needs a name for its column", number.text()), number.Pos)
 	}
+	predicate := number.predicate()
+	spec := orderedWindow{partition: number.Partition, order: number.Order, pos: number.Pos, label: number.label(), detail: number.text() + predicate,
+		reason: number.Ranking.String() + "()" + predicate + " replaces ranked rows when an earlier row arrives",
+		cols:   []relCol{{name: number.Name, kind: row.KindInt}}, sources: []colFrom{{origin: lineage.Generated}}, ranking: number.Ranking, limit: number.Limit}
+	return spec.compile(child, ttl)
+}
+
+// orderedWindow shares partitioning, tie order, watermark and TTL rules
+// across ranking and offset functions.
+type orderedWindow struct {
+	partition             []Expr
+	order                 []SortKey
+	pos                   Pos
+	label, detail, reason string
+	cols                  []relCol
+	sources               []colFrom
+	ranking               Ranking
+	limit                 int
+	offsets               []dataflow.Offset
+}
+
+func (spec orderedWindow) compile(child *op, ttl *stateTTL) (*op, error) {
 	width := child.rel.width()
-	partition := make([]bexpr, len(number.Partition))
+	partition := make([]bexpr, len(spec.partition))
 	var indirect []colDep
-	for index, expression := range number.Partition {
+	for index, expression := range spec.partition {
 		bound, err := bindExpr(expression, child.rel)
 		if err != nil {
-			return nil, at(err, number.Pos)
+			return nil, at(err, spec.pos)
+		}
+		if len(spec.offsets) > 0 && bound.volatile {
+			return nil, at(bindErr("lag and lead need deterministic partition and order keys"), spec.pos)
 		}
 		partition[index] = bound
 		indirect = append(indirect, condDeps(expression, child.rel, 0, lineage.GroupBy)...)
 	}
-	order := make([]bexpr, len(number.Order))
-	for index, key := range number.Order {
+	order := make([]bexpr, len(spec.order))
+	for index, key := range spec.order {
 		bound, err := bindExpr(key.Expr, child.rel)
 		if err != nil {
-			return nil, at(err, number.Pos)
+			return nil, at(err, spec.pos)
+		}
+		if len(spec.offsets) > 0 && bound.volatile {
+			return nil, at(bindErr("lag and lead need deterministic partition and order keys"), spec.pos)
 		}
 		order[index] = bound
 		indirect = append(indirect, condDeps(key.Expr, child.rel, 0, lineage.Sort)...)
@@ -140,14 +172,13 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 	cols := clearFloors(child.rel.cols)
 	keyCols := make([]relCol, len(partition))
 	for index, bound := range partition {
-		keyCols[index] = relCol{name: bound.text, kind: bound.kind, floor: floorOf(number.Partition[index], bound, child.rel)}
+		keyCols[index] = relCol{name: bound.text, kind: bound.kind, floor: floorOf(spec.partition[index], bound, child.rel)}
 		if bound.col >= 0 {
 			cols[bound.col].floor = child.rel.cols[bound.col].floor
 		}
 	}
-	cols = append(cols, relCol{name: number.Name, kind: row.KindInt})
-	predicate := number.predicate()
-	out := rel{cols: cols, retracts: number.Ranking.String() + "()" + predicate + " replaces ranked rows when an earlier row arrives"}.withEmpty(child.rel)
+	cols = append(cols, spec.cols...)
+	out := rel{cols: cols, retracts: spec.reason}.withEmpty(child.rel)
 	operator := &op{rel: out, schema: out.schema(), inputs: []*op{child}, indirect: indirect,
 		keeps: &stateNote{bound: floorsText(keyCols)}}
 	if operator.keeps.bound != "" {
@@ -156,22 +187,22 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 	if ttl != nil {
 		operator.keeps.ttl = ttl.text()
 	}
-	operator.provenance = make([]colFrom, width+1)
+	operator.provenance = make([]colFrom, width+len(spec.cols))
 	for position := range width {
 		operator.provenance[position] = identityFrom(0, position)
 	}
-	operator.provenance[width] = colFrom{origin: lineage.Generated}
-	detail := number.text() + predicate
-	operator.explain = newExplain(number.label(), detail, operator.schema, child)
+	copy(operator.provenance[width:], spec.sources)
+	detail := spec.detail
+	operator.explain = newExplain(spec.label, detail, operator.schema, child)
 	// Ties are broken on every column, so the parent's need does not
 	// narrow the input: a column set to NULL below would change which of
 	// two tied rows is first.
 	operator.needIn = func([]bool) [][]bool { return nil }
 	onlyInserts := child.rel.retracts == ""
 	live, inSchema := child.rel.live, child.schema
-	descending := make([]bool, len(number.Order))
-	nullsLast := make([]bool, len(number.Order))
-	for index, key := range number.Order {
+	descending := make([]bool, len(spec.order))
+	nullsLast := make([]bool, len(spec.order))
+	for index, key := range spec.order {
 		descending[index], nullsLast[index] = key.Desc, key.NullsLast
 	}
 	operator.add = func(graph *gctx, ids []dataflow.NodeID) dataflow.NodeID {
@@ -189,17 +220,21 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 			return compareRows(first, second)
 		}
 		var top *dataflow.DistinctNode[row.Row, row.Row]
+		var neighbours *dataflow.OffsetNode
 		var ranked *dataflow.TopNNode
-		if number.Limit == 1 && number.Ranking == NumberRows {
+		if len(spec.offsets) > 0 {
+			neighbours = dataflow.NewOffset(input, key, compare, width, spec.offsets)
+			top = neighbours.DistinctNode
+		} else if spec.limit == 1 && spec.ranking == NumberRows {
 			top = dataflow.NewTopOne(input, key, compare)
 		} else {
-			ranked = dataflow.NewTopN(input, key, compare, number.Limit, width)
-			if number.Ranking != NumberRows {
-				ranked.WithTies(func(first, second row.Row) bool { return compareKeys(first, second) == 0 }, number.Ranking == DenseRank)
+			ranked = dataflow.NewTopN(input, key, compare, spec.limit, width)
+			if spec.ranking != NumberRows {
+				ranked.WithTies(func(first, second row.Row) bool { return compareKeys(first, second) == 0 }, spec.ranking == DenseRank)
 			}
 			top = ranked.DistinctNode
 		}
-		if onlyInserts {
+		if onlyInserts && neighbours == nil {
 			top.OnlyInserts()
 		}
 		if test := expiryTest(graph, keyBounds(keyCols)); test != nil {
@@ -207,6 +242,9 @@ func rowNumberOp(number RowNumber, child *op, ttl *stateTTL) (*op, error) {
 		}
 		if ttl != nil {
 			top.ExpireAfter(ttl.in(graph))
+		}
+		if neighbours != nil {
+			return graph.node(operator.explain, dataflow.NewRowNode(neighbours, []*row.Schema{inSchema}, fixed(operator.schema), detail))
 		}
 		if ranked != nil {
 			return graph.node(operator.explain, dataflow.NewRowNode(ranked, []*row.Schema{inSchema}, fixed(operator.schema), detail))

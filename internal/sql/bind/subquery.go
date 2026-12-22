@@ -77,6 +77,8 @@ func hasSubquery(condition ast.Expr) bool {
 	found := false
 	ast.Inspect(condition, func(node ast.Node) bool {
 		switch node.(type) {
+		case *ast.Query:
+			return false
 		case *ast.InSubquery, *ast.Exists:
 			found = true
 		}
@@ -268,6 +270,18 @@ func (queryBinder *binder) correlation(query *ast.Query, outer map[string]bool) 
 	if !isSelect || len(query.With) > 0 || selection.From == nil {
 		return nil, nil, nil
 	}
+	correlated, rest := splitCorrelation(selection, outer)
+	if len(correlated) == 0 {
+		return selection, nil, nil
+	}
+	if len(selection.GroupBy) > 0 || selection.GroupByAll || selection.Having != nil || selection.Qualify != nil || hasAggregate(selection.Items) {
+		queryBinder.fail(correlated[0].Pos(), "a subquery that reads the outer query cannot group or aggregate because its WHERE becomes a join after grouping", "group in a temporary view or a CTE, and test that")
+		return selection, nil, nil
+	}
+	return selection, correlated, rest
+}
+
+func splitCorrelation(selection *ast.Select, outer map[string]bool) ([]ast.Expr, []ast.Expr) {
 	inner := qualifiers(selection.From)
 	var correlated, rest []ast.Expr
 	if selection.Where != nil {
@@ -279,14 +293,7 @@ func (queryBinder *binder) correlation(query *ast.Query, outer map[string]bool) 
 			}
 		}
 	}
-	if len(correlated) == 0 {
-		return selection, nil, nil
-	}
-	if len(selection.GroupBy) > 0 || selection.GroupByAll || selection.Having != nil || selection.Qualify != nil || hasAggregate(selection.Items) {
-		queryBinder.fail(correlated[0].Pos(), "a subquery that reads the outer query cannot group or aggregate because its WHERE becomes a join after grouping", "group in a temporary view or a CTE, and test that")
-		return selection, nil, nil
-	}
-	return selection, correlated, rest
+	return correlated, rest
 }
 
 // outerReferences reports a subquery that reads the outer query anywhere
