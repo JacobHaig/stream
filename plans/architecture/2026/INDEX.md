@@ -60,7 +60,8 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0052 | 2026-12-21 | Read Delta checkpoints in source/delta with parquet-go, classic ones only, and refuse V2 checkpoints by name | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0054 | 2026-12-21 | Checkpoint stable Kafka offsets and count visible rows | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0056 | 2026-12-21 | Bound plain SCD type 1, SCD type 2 and integer-sequenced AUTO CDC tables by a watermark on the sequence | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0061 | 2026-12-21 | Let typed AUTO CDC tables declare a sequence watermark, and let a sequence watermark and a state TTL bound one table together | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0046, ADR-0048 to ADR-0052, ADR-0054, ADR-0056
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0046, ADR-0048 to ADR-0052, ADR-0054, ADR-0056, ADR-0061
