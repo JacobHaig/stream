@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"maps"
 	"slices"
@@ -27,10 +28,20 @@ import (
 // _delta_log/_last_checkpoint names the newest one.
 //
 // The copy cannot read Parquet (the core may not import a Parquet
-// reader, ADR-0042), so it keeps the same replay as JSON beside the log,
-// _stream/snapshot-<v>.json, and builds the next one from it and the
-// entries after it. Delta readers never look in _stream, and a Delta
-// VACUUM passes over folders whose names start with an underscore.
+// reader, ADR-0042), so it keeps the same replay as JSON lines beside the
+// log, _stream/snapshot-<v>.json (snapshot.go), and builds the next one
+// from it and the entries after it. Delta readers never look in _stream,
+// and a Delta VACUUM passes over folders whose names start with an
+// underscore.
+//
+// Memory (ADR-0069). A table may have more files than fit in memory
+// twice, so nothing here holds them all: the entries after the snapshot
+// are replayed into a map of what they change, the old snapshot is read
+// a line at a time, sorted by path, and merged with the sorted changes
+// into the new one as it is written; the checkpoint is then written from
+// the new snapshot, a row group of Maintenance.CheckpointGroupRows
+// actions at a time. Each file is written as it is made, through a pipe
+// to the bucket's Put (stream.go), so the copy never holds one whole.
 //
 // Order. A checkpoint is written in three ordered writes, each whole or
 // absent after a crash, and each only after the ones before it:
@@ -51,8 +62,8 @@ const (
 	snapshotPrefix = "_stream/"
 	// snapshotFormat is the version of a snapshot file. A snapshot of
 	// another version is refused with an error that asks to delete the
-	// copy, never misread.
-	snapshotFormat = 1
+	// copy, never misread. Version 1 was one JSON object.
+	snapshotFormat = 2
 	// lastCheckpointKey names the newest checkpoint, as Delta has it.
 	lastCheckpointKey = logPrefix + "_last_checkpoint"
 )
@@ -123,7 +134,7 @@ type txnAction struct {
 
 type addAction struct {
 	Path             string            `json:"path"`
-	PartitionValues  map[string]string `json:"partitionValues"`
+	PartitionValues  map[string]string `json:"partitionValues,omitempty"`
 	Size             int64             `json:"size"`
 	ModificationTime int64             `json:"modificationTime"`
 	DataChange       bool              `json:"dataChange"`
@@ -139,58 +150,33 @@ type removeAction struct {
 	Size                 *int64            `json:"size,omitempty"`
 }
 
-// deletedAt is when the commit that removed the file was written, in
-// Unix milliseconds; 0 when the action does not say.
-func (remove removeAction) deletedAt() int64 {
-	if remove.DeletionTimestamp == nil {
-		return 0
-	}
-	return *remove.DeletionTimestamp
-}
-
-// logSnapshot is the log replayed to one version: what a checkpoint of
-// that version holds. It is also the snapshot file, as JSON.
-type logSnapshot struct {
-	Format   int             `json:"format"`
-	Version  int64           `json:"version"`
-	Protocol *protocolAction `json:"protocol"`
-	MetaData *metaDataAction `json:"metaData"`
-	Txns     []txnAction     `json:"txns"`
-	Adds     []addAction     `json:"adds"`
-	Removes  []removeAction  `json:"removes"`
-}
-
-// logReplay replays log entries onto a snapshot, by Delta's rules: the
-// last protocol, metaData and txn of each appId win; an add makes a path
-// live and a remove makes it a tombstone.
-type logReplay struct {
-	version  int64
+// logChanges is what the log entries after a snapshot change: the last
+// protocol and metaData, the last txn of each appId, and the last action
+// of each path, as Delta replays a log.
+type logChanges struct {
 	protocol *protocolAction
 	metaData *metaDataAction
 	txns     map[string]txnAction
-	adds     map[string]addAction
-	removes  map[string]removeAction
+	files    map[string]*fileAction
 }
 
-func newReplay(base logSnapshot) *logReplay {
-	replay := &logReplay{version: base.Version, protocol: base.Protocol, metaData: base.MetaData,
-		txns: make(map[string]txnAction, len(base.Txns)), adds: make(map[string]addAction, len(base.Adds)), removes: make(map[string]removeAction, len(base.Removes))}
-	for _, txn := range base.Txns {
-		replay.txns[txn.AppID] = txn
-	}
-	for _, add := range base.Adds {
-		replay.adds[add.Path] = add
-	}
-	for _, remove := range base.Removes {
-		replay.removes[remove.Path] = remove
-	}
-	return replay
-}
+// commitInfoLine starts the line of an entry that holds the commit's
+// information. The copy's own entries keep every live file in it, so it
+// is passed over without being read whole.
+const commitInfoLine = `{"commitInfo":`
 
-// apply replays the log entry of version, whose bytes are data.
-func (replay *logReplay) apply(version int64, data []byte) error {
-	for line := range strings.Lines(string(data)) {
-		if strings.TrimSpace(line) == "" {
+// apply replays the log entry of version, read from body.
+func (changes *logChanges) apply(version int64, body io.Reader) error {
+	lines := newLineReader(body)
+	for {
+		text, err := lines.next(commitInfoLine)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read %s: %w", logKey(version), err)
+		}
+		if len(bytes.TrimSpace(text)) == 0 {
 			continue
 		}
 		var action struct {
@@ -200,103 +186,94 @@ func (replay *logReplay) apply(version int64, data []byte) error {
 			Add      *addAction      `json:"add"`
 			Remove   *removeAction   `json:"remove"`
 		}
-		if err := json.Unmarshal([]byte(line), &action); err != nil {
+		if err := json.Unmarshal(text, &action); err != nil {
 			return fmt.Errorf("%s: %w", logKey(version), err)
 		}
 		switch {
 		case action.Protocol != nil:
-			replay.protocol = action.Protocol
+			changes.protocol = action.Protocol
 		case action.MetaData != nil:
-			replay.metaData = action.MetaData
+			changes.metaData = action.MetaData
 		case action.Txn != nil:
-			replay.txns[action.Txn.AppID] = *action.Txn
+			changes.txns[action.Txn.AppID] = *action.Txn
 		case action.Add != nil:
-			replay.adds[action.Add.Path] = *action.Add
-			delete(replay.removes, action.Add.Path)
+			changes.files[action.Add.Path] = addFile(action.Add)
 		case action.Remove != nil:
-			delete(replay.adds, action.Remove.Path)
-			replay.removes[action.Remove.Path] = *action.Remove
+			changes.files[action.Remove.Path] = removeFile(action.Remove)
 		}
 	}
-	replay.version = version
-	return nil
 }
 
-// expire drops the tombstones of files removed before cutoff (Unix
-// milliseconds): no version still kept reads them.
-func (replay *logReplay) expire(cutoff int64) {
-	maps.DeleteFunc(replay.removes, func(_ string, remove removeAction) bool { return remove.deletedAt() < cutoff })
-}
-
-// snapshot returns the replay as a snapshot, every list sorted, so the
-// same log gives the same snapshot and the same checkpoint.
-func (replay *logReplay) snapshot() logSnapshot {
-	out := logSnapshot{Format: snapshotFormat, Version: replay.version, Protocol: replay.protocol, MetaData: replay.metaData,
-		Txns: make([]txnAction, 0, len(replay.txns)), Adds: make([]addAction, 0, len(replay.adds)), Removes: make([]removeAction, 0, len(replay.removes))}
-	for _, appID := range slices.Sorted(maps.Keys(replay.txns)) {
-		out.Txns = append(out.Txns, replay.txns[appID])
-	}
-	for _, path := range slices.Sorted(maps.Keys(replay.adds)) {
-		out.Adds = append(out.Adds, replay.adds[path])
-	}
-	for _, path := range slices.Sorted(maps.Keys(replay.removes)) {
-		out.Removes = append(out.Removes, replay.removes[path])
-	}
-	return out
-}
-
-// readObject reads a whole object.
-func readObject(ctx context.Context, bucket storage.Bucket, key string) ([]byte, error) {
-	reader, err := bucket.Open(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	defer reader.Close()
-	return io.ReadAll(reader)
-}
-
-// rebuild replays the log to version: from the newest snapshot at or
-// below it and the entries after that, or from version 0 when there is
-// no snapshot. It returns the version of the snapshot it started from,
-// -1 for none.
-func rebuild(ctx context.Context, bucket storage.Bucket, snapshots []int64, version int64) (*logReplay, int64, error) {
-	base := int64(-1)
-	replay := newReplay(logSnapshot{Version: -1})
-	for index := len(snapshots) - 1; index >= 0; index-- {
-		if snapshots[index] > version {
-			continue
-		}
-		data, err := readObject(ctx, bucket, snapshotKey(snapshots[index]))
-		if err != nil {
-			return nil, 0, fmt.Errorf("read %s: %w", snapshotKey(snapshots[index]), err)
-		}
-		var saved logSnapshot
-		if err := json.Unmarshal(data, &saved); err != nil {
-			return nil, 0, fmt.Errorf("%s: %w", snapshotKey(snapshots[index]), err)
-		}
-		if saved.Format != snapshotFormat {
-			return nil, 0, fmt.Errorf("%s is in format %d, and this stream reads format %d: delete the copy and stream writes it again",
-				snapshotKey(snapshots[index]), saved.Format, snapshotFormat)
-		}
-		if saved.Version != snapshots[index] {
-			return nil, 0, fmt.Errorf("%s holds version %d", snapshotKey(snapshots[index]), saved.Version)
-		}
-		base, replay = saved.Version, newReplay(saved)
-		break
-	}
-	for next := base + 1; next <= version; next++ {
-		data, err := readObject(ctx, bucket, logKey(next))
+// readChanges replays the log entries from first to last.
+func readChanges(ctx context.Context, bucket storage.Bucket, first, last int64) (*logChanges, error) {
+	changes := &logChanges{txns: map[string]txnAction{}, files: map[string]*fileAction{}}
+	for version := first; version <= last; version++ {
+		body, err := bucket.Open(ctx, logKey(version))
 		if errors.Is(err, storage.ErrNotExist) {
-			return nil, 0, fmt.Errorf("Delta version %d is missing and no snapshot of the copy covers it: delete the copy and stream writes it again", next)
+			return nil, fmt.Errorf("Delta version %d is missing and no snapshot of the copy covers it: delete the copy and stream writes it again", version)
 		}
 		if err != nil {
-			return nil, 0, fmt.Errorf("read %s: %w", logKey(next), err)
+			return nil, fmt.Errorf("read %s: %w", logKey(version), err)
 		}
-		if err := replay.apply(next, data); err != nil {
-			return nil, 0, err
+		err = changes.apply(version, body)
+		body.Close()
+		if err != nil {
+			return nil, err
 		}
 	}
-	return replay, base, nil
+	return changes, nil
+}
+
+// buildSnapshot writes the snapshot of version: the newest snapshot at
+// or below it, merged with the log entries after that, or the log from
+// version 0 when there is no snapshot. It holds the changes of those
+// entries, not the files of the snapshot it reads: it merges the two as
+// sorted streams into the new file. It returns the version of the
+// snapshot it started from, -1 for none. A snapshot of version itself,
+// which a run that a crash cut short wrote, is kept as it is: a reader
+// of it passes over the tombstones that have expired since.
+func buildSnapshot(ctx context.Context, bucket storage.Bucket, snapshots []int64, version, cutoff int64) (int64, error) {
+	base := int64(-1)
+	for index := len(snapshots) - 1; index >= 0; index-- {
+		if snapshots[index] <= version {
+			base = snapshots[index]
+			break
+		}
+	}
+	if base == version {
+		return base, nil
+	}
+	changes, err := readChanges(ctx, bucket, base+1, version)
+	if err != nil {
+		return 0, err
+	}
+	header := snapshotHeader{Format: snapshotFormat, Version: version, Protocol: changes.protocol, MetaData: changes.metaData}
+	txns := changes.txns
+	var previous *snapshotReader
+	if base >= 0 {
+		if previous, err = openSnapshot(ctx, bucket, base, cutoff); err != nil {
+			return 0, err
+		}
+		defer previous.Close()
+		header.Protocol = cmp.Or(header.Protocol, previous.header.Protocol)
+		header.MetaData = cmp.Or(header.MetaData, previous.header.MetaData)
+		for _, txn := range previous.header.Txns {
+			if _, changed := txns[txn.AppID]; !changed {
+				txns[txn.AppID] = txn
+			}
+		}
+	}
+	for _, appID := range slices.Sorted(maps.Keys(txns)) {
+		header.Txns = append(header.Txns, txns[appID])
+	}
+	paths := slices.Sorted(maps.Keys(changes.files))
+	_, err = putStream(ctx, bucket.Put, snapshotKey(version), func(out io.Writer) error {
+		return writeSnapshot(out, header, previous, changes.files, paths, cutoff)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("write %s: %w", snapshotKey(version), err)
+	}
+	return base, nil
 }
 
 // lastCheckpoint returns the version _last_checkpoint names, or -1 when
@@ -328,45 +305,93 @@ func (sink *Sink) lastCheckpoint(ctx context.Context, bucket storage.Bucket) (in
 	return sink.checkpointed, nil
 }
 
-// writeCheckpoint writes the snapshot, the checkpoint and the hint of
-// one version, in that order (see the order above).
-func (sink *Sink) writeCheckpoint(ctx context.Context, bucket storage.Bucket, snapshot logSnapshot) error {
-	saved, err := json.Marshal(snapshot)
+// readObject reads a whole object.
+func readObject(ctx context.Context, bucket storage.Bucket, key string) ([]byte, error) {
+	reader, err := bucket.Open(ctx, key)
 	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	return io.ReadAll(reader)
+}
+
+// checkpointStats is what _last_checkpoint says about a checkpoint, and
+// a digest of the paths of its live files.
+type checkpointStats struct {
+	actions, adds, bytes int64
+	live                 pathDigest
+}
+
+// pathDigest is a digest of a set of paths that does not depend on their
+// order, so that the live files of a checkpoint, read a row at a time,
+// are compared with the ones the copy holds without a list of either.
+type pathDigest struct {
+	count, sum, mixed uint64
+}
+
+// digestSeed is the seed of every pathDigest of the process.
+var digestSeed = maphash.MakeSeed()
+
+func (digest *pathDigest) add(path []byte) {
+	hash := maphash.Bytes(digestSeed, path)
+	digest.count++
+	digest.sum += hash
+	digest.mixed += hash * hash
+}
+
+// liveDigest is the digest of the paths of the live files of state.
+func liveDigest(state copyState) pathDigest {
+	var digest pathDigest
+	for _, file := range state.files {
+		hash := maphash.String(digestSeed, file.Path)
+		digest.count++
+		digest.sum += hash
+		digest.mixed += hash * hash
+	}
+	return digest
+}
+
+// writeCheckpoint writes the checkpoint of version from its snapshot,
+// then the hint (see the order above). It holds one row group of the
+// checkpoint at a time.
+func (sink *Sink) writeCheckpoint(ctx context.Context, bucket storage.Bucket, version, cutoff int64) (checkpointStats, error) {
+	var stats checkpointStats
+	encode := func(out io.Writer) error {
+		snapshot, err := openSnapshot(ctx, bucket, version, cutoff)
+		if err != nil {
+			return err
+		}
+		defer snapshot.Close()
+		stats, err = encodeCheckpoint(out, snapshot, sink.config.Maintenance.CheckpointGroupRows)
 		return err
 	}
-	if err := bucket.Put(ctx, snapshotKey(snapshot.Version), bytes.NewReader(saved)); err != nil {
-		return fmt.Errorf("write %s: %w", snapshotKey(snapshot.Version), err)
-	}
-	records := checkpointRecords(snapshot)
-	var file bytes.Buffer
-	size, err := parquet.WriteNested(&file, checkpointFields(), records, parquet.GZIP)
-	if err != nil {
-		return fmt.Errorf("checkpoint of version %d: %w", snapshot.Version, err)
-	}
-	err = bucket.PutIfAbsent(ctx, checkpointKey(snapshot.Version), bytes.NewReader(file.Bytes()))
+	finished, err := putStream(ctx, bucket.PutIfAbsent, checkpointKey(version), encode)
 	if errors.Is(err, storage.ErrExists) {
 		// A run that crashed after this step wrote it: it holds the same
-		// replay of the same entries.
+		// replay of the same entries. The hint counts it as this run
+		// would have written it.
 		err = nil
+		if !finished {
+			err = encode(io.Discard)
+		}
 	}
 	if err != nil {
-		return fmt.Errorf("write %s: %w", checkpointKey(snapshot.Version), err)
+		return stats, fmt.Errorf("write %s: %w", checkpointKey(version), err)
 	}
 	hint, err := json.Marshal(map[string]int64{
-		"version":       snapshot.Version,
-		"size":          int64(len(records)),
-		"sizeInBytes":   size,
-		"numOfAddFiles": int64(len(snapshot.Adds)),
+		"version":       version,
+		"size":          stats.actions,
+		"sizeInBytes":   stats.bytes,
+		"numOfAddFiles": stats.adds,
 	})
 	if err != nil {
-		return err
+		return stats, err
 	}
 	if err := bucket.Put(ctx, lastCheckpointKey, bytes.NewReader(hint)); err != nil {
-		return fmt.Errorf("write %s: %w", lastCheckpointKey, err)
+		return stats, fmt.Errorf("write %s: %w", lastCheckpointKey, err)
 	}
-	sink.checkpointed, sink.checkpointKnown = snapshot.Version, true
-	return nil
+	sink.checkpointed, sink.checkpointKnown = version, true
+	return stats, nil
 }
 
 // checkpointFields is the schema of a classic checkpoint, as Spark writes
@@ -391,62 +416,116 @@ func checkpointFields() []parquet.Node {
 	}
 }
 
-// checkpointRecords is one row per action: the protocol, the metaData,
-// the txns, the adds, then the tombstones. In a checkpoint no action is a
-// change of data, so dataChange is false.
-func checkpointRecords(snapshot logSnapshot) [][]any {
-	const (
-		txnField = iota
-		addField
-		removeField
-		metaDataField
-		protocolField
-		fieldCount
-	)
-	count := len(snapshot.Txns) + len(snapshot.Adds) + len(snapshot.Removes) + 2
-	records := make([][]any, 0, count)
-	// All records live until WriteNested returns. Share one backing
-	// array and cap each record at its own fields.
-	fields := make([]any, count*fieldCount)
-	record := func(field int, value []any) {
-		out := fields[:fieldCount:fieldCount]
-		fields = fields[fieldCount:]
-		out[field] = value
-		records = append(records, out)
+// Fields of a checkpoint record, in the order of checkpointFields.
+const (
+	txnField = iota
+	addField
+	removeField
+	metaDataField
+	protocolField
+	fieldCount
+)
+
+// encodeCheckpoint writes the checkpoint of snapshot to out, one row per
+// action: the protocol, the metaData, the txns, then the files in the
+// snapshot's order, a row group every groupRows rows. In a checkpoint no
+// action is a change of data, so dataChange is false. The rows of files
+// point into the file the snapshot reads into, which the writer reads
+// when a row is added, so a row boxes nothing.
+func encodeCheckpoint(out io.Writer, snapshot *snapshotReader, groupRows int) (checkpointStats, error) {
+	var stats checkpointStats
+	writer, err := parquet.NewNestedWriter(out, checkpointFields(), parquet.GZIP)
+	if err != nil {
+		return stats, err
 	}
-	if protocol := snapshot.Protocol; protocol != nil {
-		record(protocolField, []any{protocol.MinReaderVersion, protocol.MinWriterVersion})
+	// record is a row of one action: the field of the action holds
+	// values, and the others are NULL. The rows of files reuse one record
+	// each, so that values is boxed once.
+	record := func(field int, values []any) []any {
+		out := make([]any, fieldCount)
+		out[field] = values
+		return out
 	}
-	if meta := snapshot.MetaData; meta != nil {
+	add := func(record []any) error {
+		if err := writer.Add(record); err != nil {
+			return err
+		}
+		stats.actions++
+		if writer.GroupRows() >= int64(groupRows) {
+			return writer.Flush()
+		}
+		return nil
+	}
+	header := snapshot.header
+	if protocol := header.Protocol; protocol != nil {
+		if err := add(record(protocolField, []any{protocol.MinReaderVersion, protocol.MinWriterVersion})); err != nil {
+			return stats, err
+		}
+	}
+	if meta := header.MetaData; meta != nil {
 		columns := make([]any, len(meta.PartitionColumns))
 		for index, name := range meta.PartitionColumns {
 			columns[index] = name
 		}
-		record(metaDataField, []any{meta.TableID, optionalText(meta.Name), optionalText(meta.Description),
+		if err := add(record(metaDataField, []any{meta.TableID, optionalText(meta.Name), optionalText(meta.Description),
 			[]any{meta.Format.Provider, textMap(meta.Format.Options)},
-			meta.SchemaString, columns, textMap(meta.Configuration), optionalLong(meta.CreatedTime)})
-	}
-	for _, txn := range snapshot.Txns {
-		record(txnField, []any{txn.AppID, txn.Version, optionalLong(txn.LastUpdated)})
-	}
-	for _, add := range snapshot.Adds {
-		record(addField, []any{add.Path, textMap(add.PartitionValues), add.Size, add.ModificationTime, false,
-			optionalText(add.Stats), nil})
-	}
-	for _, remove := range snapshot.Removes {
-		var extended any
-		if remove.ExtendedFileMetadata != nil {
-			extended = *remove.ExtendedFileMetadata
+			meta.SchemaString, columns, textMap(meta.Configuration), optionalLong(meta.CreatedTime)})); err != nil {
+			return stats, err
 		}
-		record(removeField, []any{remove.Path, optionalLong(remove.DeletionTimestamp), false, extended,
-			textMap(remove.PartitionValues), optionalLong(remove.Size)})
 	}
-	return records
+	for _, txn := range header.Txns {
+		if err := add(record(txnField, []any{txn.AppID, txn.Version, optionalLong(txn.LastUpdated)})); err != nil {
+			return stats, err
+		}
+	}
+	// The fields of an add and of a remove, in checkpointFields' order.
+	file := &snapshot.file
+	adds := []any{&file.path, nil, &file.size, &file.modificationTime, false, nil, nil}
+	removes := []any{&file.path, nil, false, nil, nil, nil}
+	addRecord, removeRecord := record(addField, adds), record(removeField, removes)
+	for {
+		_, more, err := snapshot.next()
+		if err != nil {
+			return stats, err
+		}
+		if !more {
+			break
+		}
+		if !file.remove {
+			adds[1], adds[5] = textMap(file.partitionValues), present(&file.stats, file.hasStats)
+			stats.adds++
+			stats.live.add(file.path)
+			err = add(addRecord)
+		} else {
+			removes[1], removes[3] = present(&file.deletionTimestamp, file.hasDeletion), present(&file.extended, file.hasExtended)
+			removes[4], removes[5] = textMap(file.partitionValues), present(&file.size, file.hasSize)
+			err = add(removeRecord)
+		}
+		if err != nil {
+			return stats, err
+		}
+	}
+	stats.bytes, err = writer.Close()
+	return stats, err
 }
 
-// textMap is a map as WriteNested takes it, sorted by key. A missing map
-// is written empty: Delta's maps are never NULL.
-func textMap(values map[string]string) []parquet.KeyValue {
+// present is value when has, and NULL when not.
+func present[Value any](value *Value, has bool) any {
+	if !has {
+		return nil
+	}
+	return value
+}
+
+// noEntries is the empty map, boxed once.
+var noEntries any = []parquet.KeyValue{}
+
+// textMap is a map as the Parquet writer takes it, sorted by key. A
+// missing map is written empty: Delta's maps are never NULL.
+func textMap(values map[string]string) any {
+	if len(values) == 0 {
+		return noEntries
+	}
 	out := make([]parquet.KeyValue, 0, len(values))
 	for _, key := range slices.Sorted(maps.Keys(values)) {
 		out = append(out, parquet.KeyValue{Key: key, Value: values[key]})

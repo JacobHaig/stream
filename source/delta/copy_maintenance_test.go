@@ -467,8 +467,10 @@ func TestTheDeltaCopyStaysBoundedOverManyCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock := &movingClock{moment: time.Now()}
+	// Row groups of three actions: a checkpoint of this copy has several,
+	// so DuckDB, delta-rs and this package read checkpoints in row groups.
 	config := deltacopy.Config{Table: location, Writer: writerID, Location: filepath.Join(t.TempDir(), "copy"), FileRows: 2, Clock: clock.now,
-		Maintenance: deltacopy.Maintenance{FileRetention: time.Hour, LogRetention: 2 * time.Hour}}
+		Maintenance: deltacopy.Maintenance{FileRetention: time.Hour, LogRetention: 2 * time.Hour, CheckpointGroupRows: 3}}
 	sink := deltacopy.New(config)
 	const commits, refreshAt = 160, 70
 	images := os.Getenv(fixture.images)
@@ -541,6 +543,18 @@ func TestTheDeltaCopyStaysBoundedOverManyCommits(t *testing.T) {
 	}
 	if _, err := bucket.Stat(t.Context(), "_delta_log/00000000000000000000.json"); !errors.Is(err, storage.ErrNotExist) {
 		t.Fatalf("version 0 is still in the log: %v", err)
+	}
+	var hint struct{ Version, Size int64 }
+	if err := json.Unmarshal(readObjectBytes(t, bucket, "_delta_log/_last_checkpoint"), &hint); err != nil {
+		t.Fatal(err)
+	}
+	data := readObjectBytes(t, bucket, fmt.Sprintf("_delta_log/%020d.checkpoint.parquet", hint.Version))
+	file, err := parquetgo.OpenFile(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if groups, want := len(file.RowGroups()), int((hint.Size+2)/3); groups != want || groups < 2 || file.NumRows() != hint.Size {
+		t.Fatalf("checkpoint %d: %d rows in %d row groups, want %d rows in %d", hint.Version, file.NumRows(), groups, hint.Size, want)
 	}
 }
 

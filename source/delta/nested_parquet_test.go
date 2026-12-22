@@ -34,6 +34,67 @@ type nestedRecord struct {
 func pointer[T any](value T) *T { return &value }
 
 func TestNestedParquetReadsBackWithParquetGo(t *testing.T) {
+	fields, records, want := nestedCases()
+	for _, codec := range []parquet.Codec{parquet.None, parquet.GZIP} {
+		var file bytes.Buffer
+		size, err := parquet.WriteNested(&file, fields, records, codec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size != int64(file.Len()) {
+			t.Fatalf("WriteNested said %d bytes and wrote %d", size, file.Len())
+		}
+		checkNested(t, file.Bytes(), 1, want)
+	}
+}
+
+// NestedWriter writes the same records in several row groups, and takes
+// a pointer to a value as the value: the writer reads it when the record
+// is added, so the caller may change it for the next record. A nil
+// pointer is NULL.
+func TestNestedParquetRowGroupsReadBackWithParquetGo(t *testing.T) {
+	fields, records, want := nestedCases()
+	var label string
+	var count int64
+	var small int32
+	var flag bool
+	var tag []byte
+	for _, codec := range []parquet.Codec{parquet.None, parquet.GZIP} {
+		var file bytes.Buffer
+		writer, err := parquet.NewNestedWriter(&file, fields, codec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index, record := range records {
+			// The first record again, through pointers to variables that
+			// the next record changes.
+			if index == 0 {
+				label, count, small, flag, tag = "first", 1, 2, true, []byte("x")
+				record = []any{[]any{&label, &count, &small, &flag, []any{&tag, "y"},
+					[]parquet.KeyValue{{Key: "k1", Value: "v1"}, {Key: "k2", Value: (*string)(nil)}}}, int64(10)}
+			}
+			if err := writer.Add(record); err != nil {
+				t.Fatal(err)
+			}
+			label, count, small, flag, tag = "changed", -1, -1, false, []byte("changed")
+			if writer.GroupRows() == 2 {
+				if err := writer.Flush(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		size, err := writer.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size != int64(file.Len()) {
+			t.Fatalf("Close said %d bytes and wrote %d", size, file.Len())
+		}
+		checkNested(t, file.Bytes(), 3, want)
+	}
+}
+
+func nestedCases() ([]parquet.Node, [][]any, []nestedRecord) {
 	fields := []parquet.Node{
 		parquet.Struct("item",
 			parquet.Leaf("label", parquet.String),
@@ -62,33 +123,37 @@ func TestNestedParquetReadsBackWithParquetGo(t *testing.T) {
 		{Item: &nestedItem{Label: pointer("fifth"), Count: pointer[int64](5), Small: pointer[int32](5), Flag: pointer(true),
 			Attributes: map[string]*string{"only": pointer("one")}}, Total: pointer[int64](50)},
 	}
-	for _, codec := range []parquet.Codec{parquet.None, parquet.GZIP} {
-		var file bytes.Buffer
-		size, err := parquet.WriteNested(&file, fields, records, codec)
-		if err != nil {
-			t.Fatal(err)
+	return fields, records, want
+}
+
+// checkNested reads file with parquet-go: it has groups row groups and
+// holds want.
+func checkNested(t *testing.T, file []byte, groups int, want []nestedRecord) {
+	t.Helper()
+	opened, err := parquetgo.OpenFile(bytes.NewReader(file), int64(len(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(opened.RowGroups()); got != groups {
+		t.Fatalf("%d row groups, want %d", got, groups)
+	}
+	got, err := parquetgo.Read[nestedRecord](bytes.NewReader(file), int64(len(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// parquet-go reads an empty map as a missing one; an empty list
+	// stays empty, and a missing one is nil.
+	for _, read := range got {
+		if read.Item != nil && len(read.Item.Attributes) == 0 {
+			read.Item.Attributes = nil
 		}
-		if size != int64(file.Len()) {
-			t.Fatalf("WriteNested said %d bytes and wrote %d", size, file.Len())
-		}
-		got, err := parquetgo.Read[nestedRecord](bytes.NewReader(file.Bytes()), int64(file.Len()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// parquet-go reads an empty map as a missing one; an empty list
-		// stays empty, and a missing one is nil.
-		for _, read := range got {
-			if read.Item != nil && len(read.Item.Attributes) == 0 {
-				read.Item.Attributes = nil
-			}
-		}
-		if len(got) != len(want) {
-			t.Fatalf("%d records, want %d", len(got), len(want))
-		}
-		for index := range want {
-			if !reflect.DeepEqual(got[index], want[index]) {
-				t.Errorf("codec %d, record %d:\n got %s\nwant %s", codec, index, describe(got[index]), describe(want[index]))
-			}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d records, want %d", len(got), len(want))
+	}
+	for index := range want {
+		if !reflect.DeepEqual(got[index], want[index]) {
+			t.Errorf("record %d:\n got %s\nwant %s", index, describe(got[index]), describe(want[index]))
 		}
 	}
 }

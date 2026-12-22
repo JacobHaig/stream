@@ -62,7 +62,8 @@ Template: [../TEMPLATE.md](../TEMPLATE.md).
 | ADR-0056 | 2026-12-21 | Bound plain SCD type 1, SCD type 2 and integer-sequenced AUTO CDC tables by a watermark on the sequence | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0060 | 2026-12-21 | Enable Azure Blob writes per account for Delta copies | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
 | ADR-0061 | 2026-12-21 | Let typed AUTO CDC tables declare a sequence watermark, and let a sequence watermark and a state TTL bound one table together | Runtime model | Proposed | Medium | [2026-12.md](2026-12.md) |
+| ADR-0069 | 2026-12-22 | Stream the Delta copy's checkpoint and clean-up: a sorted JSON-lines snapshot, row-grouped checkpoints, and orphans found by a merge of sorted streams | Storage and table format | Proposed | Medium | [2026-12.md](2026-12.md) |
 
 ## Months
 
-- [2026-12](2026-12.md) — ADR-0001 to ADR-0046, ADR-0048 to ADR-0052, ADR-0054, ADR-0056, ADR-0060, ADR-0061
+- [2026-12](2026-12.md) — ADR-0001 to ADR-0046, ADR-0048 to ADR-0052, ADR-0054, ADR-0056, ADR-0060, ADR-0061, ADR-0069

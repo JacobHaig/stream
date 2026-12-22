@@ -214,8 +214,10 @@ func encodeColumn(column Column, rows []row.Row, pos int) (page, error) {
 // rleLevels encodes one-bit definition levels as RLE runs. Each run is a
 // varint of the length shifted left by one (the low bit says RLE, not
 // bit-packed) and then the one-byte value.
-func rleLevels(defs []byte) []byte {
-	var out []byte
+func rleLevels(defs []byte) []byte { return appendRLELevels(nil, defs) }
+
+// appendRLELevels appends the runs rleLevels encodes to out.
+func appendRLELevels(out, defs []byte) []byte {
 	for i := 0; i < len(defs); {
 		runEnd := i
 		for runEnd < len(defs) && defs[runEnd] == defs[i] {

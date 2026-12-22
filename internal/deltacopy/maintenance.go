@@ -17,8 +17,9 @@ import (
 // versions, a commit of the copy also
 //
 //  1. writes a Delta checkpoint of the new version: the log replayed to
-//     that version as one Parquet file, so a reader opens the copy from
-//     it and the entries after it, not from version 0 (checkpoint.go);
+//     that version as one Parquet file, in row groups, so a reader opens
+//     the copy from it and the entries after it, not from version 0
+//     (checkpoint.go);
 //  2. deletes the log entries and checkpoints older than LogRetention
 //     that the oldest checkpoint left covers (cleanup.go);
 //  3. deletes the data files that no version still kept needs: files a
@@ -41,6 +42,9 @@ const (
 	DefaultCheckpointInterval = 10
 	DefaultFileRetention      = 7 * 24 * time.Hour
 	DefaultLogRetention       = 30 * 24 * time.Hour
+	// DefaultCheckpointGroupRows is not Delta's: Delta writes a row group
+	// as large as its Parquet writer's default size in bytes.
+	DefaultCheckpointGroupRows = 1 << 14
 )
 
 // MinRetention is the shortest retention a property may set. A reader
@@ -60,6 +64,10 @@ type Maintenance struct {
 	// LogRetention is how long a log entry stays, so that a reader can
 	// still open the version it wrote (time travel).
 	LogRetention time.Duration
+	// CheckpointGroupRows is how many actions a row group of a
+	// checkpoint holds. The checkpoint is written a row group at a time,
+	// so this, not the number of files, bounds the memory it takes.
+	CheckpointGroupRows int
 }
 
 func (maintenance Maintenance) withDefaults() Maintenance {
@@ -71,6 +79,9 @@ func (maintenance Maintenance) withDefaults() Maintenance {
 	}
 	if maintenance.LogRetention <= 0 {
 		maintenance.LogRetention = DefaultLogRetention
+	}
+	if maintenance.CheckpointGroupRows <= 0 {
+		maintenance.CheckpointGroupRows = DefaultCheckpointGroupRows
 	}
 	return maintenance
 }

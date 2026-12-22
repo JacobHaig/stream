@@ -2,8 +2,11 @@ package deltacopy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -11,7 +14,6 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/internal/dataflow"
-	"github.com/uhstray-io/stream/internal/parquet"
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/storage"
 	"github.com/uhstray-io/stream/zset"
@@ -60,19 +62,58 @@ func (pair *copied) keys() []string {
 	return out
 }
 
+// snapshotContent is a whole snapshot file.
+type snapshotContent struct {
+	snapshotHeader
+	Adds    []addAction
+	Removes []removeAction
+}
+
+// readSnapshot reads the whole snapshot of version, with every tombstone.
+func readSnapshot(ctx context.Context, bucket storage.Bucket, version int64) (snapshotContent, error) {
+	snapshot, err := openSnapshot(ctx, bucket, version, math.MinInt64)
+	if err != nil {
+		return snapshotContent{}, err
+	}
+	defer snapshot.Close()
+	out := snapshotContent{snapshotHeader: snapshot.header}
+	for {
+		file, more, err := snapshot.next()
+		if err != nil || !more {
+			return out, err
+		}
+		if !file.remove {
+			add := addAction{Path: string(file.path), PartitionValues: file.partitionValues, Size: file.size,
+				ModificationTime: file.modificationTime, DataChange: file.dataChange}
+			if file.hasStats {
+				add.Stats = ptr(string(file.stats))
+			}
+			out.Adds = append(out.Adds, add)
+		} else {
+			remove := removeAction{Path: string(file.path), PartitionValues: file.partitionValues, DataChange: file.dataChange}
+			if file.hasDeletion {
+				remove.DeletionTimestamp = ptr(file.deletionTimestamp)
+			}
+			if file.hasExtended {
+				remove.ExtendedFileMetadata = ptr(file.extended)
+			}
+			if file.hasSize {
+				remove.Size = ptr(file.size)
+			}
+			out.Removes = append(out.Removes, remove)
+		}
+	}
+}
+
 // snapshotAt reads the snapshot file of version.
-func (pair *copied) snapshotAt(version int64) logSnapshot {
+func (pair *copied) snapshotAt(version int64) snapshotContent {
 	pair.test.Helper()
 	bucket, err := storage.Open(pair.test.Context(), pair.config.Location)
 	if err != nil {
 		pair.test.Fatal(err)
 	}
-	data, err := readObject(pair.test.Context(), bucket, snapshotKey(version))
+	snapshot, err := readSnapshot(pair.test.Context(), bucket, version)
 	if err != nil {
-		pair.test.Fatal(err)
-	}
-	var snapshot logSnapshot
-	if err := json.Unmarshal(data, &snapshot); err != nil {
 		pair.test.Fatal(err)
 	}
 	return snapshot
@@ -102,11 +143,7 @@ func (pair *copied) tryCommit(epoch uint64, changes ...zset.Change[row.Row]) err
 	return pair.sink.Commit(pair.test.Context(), epoch, dataflow.RowBatch{Schema: testSchema, Rows: changes})
 }
 
-func writeNestedForTest(out *bytes.Buffer, snapshot logSnapshot) (int64, error) {
-	return parquet.WriteNested(out, checkpointFields(), checkpointRecords(snapshot), parquet.GZIP)
-}
-
-func addPaths(snapshot logSnapshot) []string {
+func addPaths(snapshot snapshotContent) []string {
 	var out []string
 	for _, add := range snapshot.Adds {
 		out = append(out, add.Path)
@@ -201,15 +238,40 @@ func TestACheckpointEveryInterval(t *testing.T) {
 // replay that finds one written keeps it, and the bytes do not depend on
 // the order of maps.
 func TestTheCheckpointIsTheSameEveryRun(t *testing.T) {
-	snapshot := logSnapshot{Format: snapshotFormat, Version: 3,
+	header := snapshotHeader{Format: snapshotFormat, Version: 3,
 		Protocol: &protocolAction{MinReaderVersion: 1, MinWriterVersion: 2},
-		MetaData: &metaDataAction{TableID: "id", SchemaString: "{}", Configuration: map[string]string{"b": "2", "a": "1", "c": "3"}},
-		Adds:     []addAction{{Path: "part-1.parquet", PartitionValues: map[string]string{}, Size: 10}}}
+		MetaData: &metaDataAction{TableID: "id", SchemaString: "{}", Configuration: map[string]string{"b": "2", "a": "1", "c": "3"}}}
+	changed := map[string]*fileAction{}
+	for index := range 9 {
+		path := fmt.Sprintf("part-%d.parquet", index)
+		if index%3 == 0 {
+			changed[path] = removeFile(&removeAction{Path: path, Size: ptr(int64(index))})
+		} else {
+			changed[path] = addFile(&addAction{Path: path, PartitionValues: map[string]string{"y": "2", "x": "1"}, Size: 10})
+		}
+	}
+	var saved bytes.Buffer
+	if err := writeSnapshot(&saved, header, nil, changed, slices.Sorted(maps.Keys(changed)), 0); err != nil {
+		t.Fatal(err)
+	}
+	bucket := storage.NewMem()
+	if err := bucket.Put(t.Context(), snapshotKey(3), &saved); err != nil {
+		t.Fatal(err)
+	}
 	var first []byte
-	for range 5 {
-		var out bytes.Buffer
-		if _, err := writeNestedForTest(&out, snapshot); err != nil {
+	for run := range 5 {
+		snapshot, err := openSnapshot(t.Context(), bucket, 3, 0)
+		if err != nil {
 			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		stats, err := encodeCheckpoint(&out, snapshot, 2) // five row groups
+		snapshot.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.actions != 11 || stats.adds != 6 || stats.bytes != int64(out.Len()) {
+			t.Fatalf("run %d counted %+v", run, stats)
 		}
 		if first == nil {
 			first = out.Bytes()
@@ -218,6 +280,8 @@ func TestTheCheckpointIsTheSameEveryRun(t *testing.T) {
 		}
 	}
 }
+
+func ptr[Value any](value Value) *Value { return &value }
 
 // The clean-up deletes the data files that commits removed longer than
 // the file retention ago, and keeps every file of the latest version and
@@ -305,7 +369,12 @@ func TestTheCleanUpKeepsWhatAKeptVersionReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replay, _, err := rebuild(t.Context(), bucket, []int64{15}, 20)
+	// Build the snapshot of version 20 again, from the checkpoint's
+	// snapshot at 15 and the entries after it.
+	if _, err := buildSnapshot(t.Context(), bucket, []int64{15}, 20, math.MinInt64); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := readSnapshot(t.Context(), bucket, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +386,7 @@ func TestTheCleanUpKeepsWhatAKeptVersionReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := addPaths(replay.snapshot()), pathsOf(current.files); !slices.Equal(got, want) {
+	if got, want := addPaths(replay), pathsOf(current.files); !slices.Equal(got, want) {
 		t.Fatalf("the log from the checkpoint holds\n%v\nwant\n%v", got, want)
 	}
 	present = map[string]bool{}
@@ -387,7 +456,7 @@ func TestMaintenanceOf(t *testing.T) {
 	if err != nil || got != (Maintenance{CheckpointInterval: 25, FileRetention: 48 * time.Hour, LogRetention: 720 * time.Hour}) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	if got, err := MaintenanceOf(nil); err != nil || got.withDefaults() != (Maintenance{10, 7 * 24 * time.Hour, 30 * 24 * time.Hour}) {
+	if got, err := MaintenanceOf(nil); err != nil || got.withDefaults() != (Maintenance{10, 7 * 24 * time.Hour, 30 * 24 * time.Hour, 1 << 14}) {
 		t.Fatalf("defaults %+v, %v", got.withDefaults(), err)
 	}
 	for _, test := range []struct{ name, value, problem string }{

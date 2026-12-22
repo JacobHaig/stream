@@ -52,14 +52,20 @@ func (sink *Sink) maintain(ctx context.Context, bucket storage.Bucket, current c
 	if err != nil {
 		return err
 	}
-	replay, base, err := rebuild(ctx, bucket, snapshots, current.version)
+	cutoff := fileCutoff.UnixMilli()
+	base, err := buildSnapshot(ctx, bucket, snapshots, current.version, cutoff)
 	if err != nil {
 		return err
 	}
-	replay.expire(fileCutoff.UnixMilli())
-	snapshot := replay.snapshot()
-	if err := sink.writeCheckpoint(ctx, bucket, snapshot); err != nil {
+	stats, err := sink.writeCheckpoint(ctx, bucket, current.version, cutoff)
+	if err != nil {
 		return err
+	}
+	// The clean-up deletes what the snapshot does not name, so it must
+	// name every live file the copy holds. The checkpoint read all of it.
+	if stats.live != liveDigest(current) {
+		return fmt.Errorf("the replay of the log to version %d does not hold the %d live files the copy holds; nothing is deleted: delete the copy and stream writes it again",
+			current.version, len(current.files))
 	}
 	// Only what an earlier commit wrote counts: the checkpoint the hint
 	// named before this commit, and the snapshot this run started from.
@@ -78,7 +84,7 @@ func (sink *Sink) maintain(ctx context.Context, bucket storage.Bucket, current c
 			return fmt.Errorf("delete %s: %w", snapshotKey(version), err)
 		}
 	}
-	return deleteDataFiles(ctx, bucket, snapshot, current, fileCutoff.UnixMilli())
+	return deleteDataFiles(ctx, bucket, current.version, cutoff)
 }
 
 // expireLog deletes the log entries and checkpoints below the cut: the
@@ -144,34 +150,64 @@ func expireLog(ctx context.Context, bucket storage.Bucket, listed listedLog, lim
 
 // deleteDataFiles deletes the data files that no kept version reads: not
 // live in the latest version, not removed after cutoff (Unix
-// milliseconds), and written before it.
-func deleteDataFiles(ctx context.Context, bucket storage.Bucket, snapshot logSnapshot, current copyState, cutoff int64) error {
-	kept := make(map[string]bool, len(snapshot.Adds)+len(snapshot.Removes))
-	for _, add := range snapshot.Adds {
-		kept[add.Path] = true
+// milliseconds), and written before it. The snapshot of version names
+// the files that are kept, sorted by path, as the listing is sorted by
+// key, so the two are compared as they are read, and no list of files is
+// held: a file is deleted as soon as the listing yields it, in key order
+// as before. Every backend of the storage package yields objects it has
+// already read (a folder's entries, a page, a copy of a map), so
+// deleting what a listing has yielded does not disturb it.
+//
+// The checkpoint of the same maintenance read the same snapshot to its
+// end line just before, so it names every file the replay keeps, and the
+// live files in it are the ones the copy holds (maintain).
+func deleteDataFiles(ctx context.Context, bucket storage.Bucket, version, cutoff int64) error {
+	snapshot, err := openSnapshot(ctx, bucket, version, cutoff)
+	if err != nil {
+		return err
 	}
-	for _, file := range current.files {
-		kept[file.Path] = true
-	}
-	for _, remove := range snapshot.Removes {
-		kept[remove.Path] = true
-	}
-	var gone []string
+	defer snapshot.Close()
+	names := &keptNames{snapshot: snapshot, more: true}
 	for info, err := range bucket.List(ctx, dataPrefix) {
 		if err != nil {
 			return fmt.Errorf("list the data files: %w", err)
 		}
-		if !isDataFile(info.Key) || kept[info.Key] || info.ModTime.UnixMilli() >= cutoff {
+		if !isDataFile(info.Key) || info.ModTime.UnixMilli() >= cutoff {
 			continue
 		}
-		gone = append(gone, info.Key)
-	}
-	for _, key := range gone {
-		if err := bucket.Delete(ctx, key); err != nil {
-			return fmt.Errorf("delete %s: %w", key, err)
+		kept, err := names.has(info.Key)
+		if err != nil {
+			return err
+		}
+		if kept {
+			continue
+		}
+		if err := bucket.Delete(ctx, info.Key); err != nil {
+			return fmt.Errorf("delete %s: %w", info.Key, err)
 		}
 	}
 	return nil
+}
+
+// keptNames says which keys the snapshot names, asked in increasing
+// order of key.
+type keptNames struct {
+	snapshot *snapshotReader
+	named    []byte // the snapshot's path read last
+	more     bool   // whether the snapshot has paths after named
+}
+
+func (names *keptNames) has(key string) (bool, error) {
+	for names.more && string(names.named) < key {
+		file, more, err := names.snapshot.next()
+		if err != nil {
+			return false, err
+		}
+		if names.more = more; more {
+			names.named = append(names.named[:0], file.path...)
+		}
+	}
+	return names.more && string(names.named) == key, nil
 }
 
 // dataPrefix starts the name of every data file of the copy.
