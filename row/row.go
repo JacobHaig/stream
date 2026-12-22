@@ -349,21 +349,28 @@ type encoder struct {
 
 // newEncoder returns an encoder for a row built in arena, or in memory of
 // its own when arena is nil.
-func newEncoder(arena *Arena, n, plen int) encoder {
-	w := widthFor(n, plen)
-	size := 1 + w + n + n*w + plen
-	e := encoder{w: w, n: n}
+func newEncoder(arena *Arena, columns, payloadSize int) encoder {
+	return prefixedEncoder(arena, columns, payloadSize, nil)
+}
+
+// A nested payload has its count before the row. Keep both in one
+// allocation. The count does not affect the row's offset width.
+func prefixedEncoder(arena *Arena, columns, payloadSize int, prefix []byte) encoder {
+	width := widthFor(columns, payloadSize)
+	size := len(prefix) + 1 + width + columns + columns*width + payloadSize
+	result := encoder{w: width, n: columns}
 	if arena == nil {
-		e.buf = make([]byte, size)
+		result.buf = make([]byte, size)
 	} else {
-		e.buf = arena.take(size)
+		result.buf = arena.take(size)
 	}
-	e.buf[0] = byte(w)
-	putUint(e.buf[1:], w, n)
-	e.tags = 1 + w
-	e.offs = e.tags + n
-	e.dat = e.offs + n*w
-	return e
+	copy(result.buf, prefix)
+	result.buf[len(prefix)] = byte(width)
+	putUint(result.buf[len(prefix)+1:], width, columns)
+	result.tags = len(prefix) + 1 + width
+	result.offs = result.tags + columns
+	result.dat = result.offs + columns*width
+	return result
 }
 
 func (e *encoder) put(k Kind, p string) {

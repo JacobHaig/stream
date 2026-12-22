@@ -153,10 +153,25 @@ func collectionAccess(inner, key bexpr, text string, oneBased bool) (bexpr, erro
 		if key.kind != row.KindInt && key.kind != row.KindNull {
 			return bexpr{}, bindErr("%s: an array index must be a BIGINT, but %s is %s", text, key.text, key.typ())
 		}
+		readers := inner.arrayReaders
 		out.eval = func(input row.Row) row.Value {
-			value, index := evaluate(input), keyOf(input)
-			if value.Kind() != row.KindArray || index.Kind() != row.KindInt {
+			// Evaluate all elements before the index, even for a missing
+			// position. An unselected expression may still raise an error.
+			var value row.Value
+			var local [8]row.Value
+			var elements []row.Value
+			if readers != nil {
+				elements = readElements(local[:0], readers, input)
+			} else {
+				value = evaluate(input)
+			}
+			index := keyOf(input)
+			if index.Kind() != row.KindInt || (readers == nil && value.Kind() != row.KindArray) {
 				return vNull
+			}
+			count := len(elements)
+			if readers == nil {
+				count = value.Len()
 			}
 			position := index.Int()
 			if oneBased {
@@ -164,15 +179,18 @@ func collectionAccess(inner, key bexpr, text string, oneBased bool) (bexpr, erro
 				case position == 0:
 					dataflow.Raise(fmt.Errorf("%s: array indices start at 1", text))
 				case position < 0:
-					position += int64(value.Len())
+					position += int64(count)
 				default:
 					position--
 				}
 			}
-			if position >= 0 && position < int64(value.Len()) {
-				return value.Element(int(position))
+			if position < 0 || position >= int64(count) {
+				return vNull
 			}
-			return vNull
+			if readers != nil {
+				return elements[position]
+			}
+			return value.Element(int(position))
 		}
 	case row.KindMap:
 		if key.kind != row.KindString && key.kind != row.KindNull {
@@ -489,29 +507,57 @@ func bindCollection(call Call, args []bexpr, kind row.Kind) (bexpr, error) {
 	for index, value := range values {
 		readers[index] = widenTo(value, common)
 	}
-	return constructor(call, typ, func(input row.Row) row.Value {
-		elements := make([]row.Value, len(readers))
-		for index, read := range readers {
-			elements[index] = read(input)
+	// Each evaluator may run concurrently. Pool only scratch space, and
+	// drop references into the input before returning it to the pool.
+	type scratch struct {
+		builder         row.NestedBuilder
+		elements, names []row.Value
+		seen            map[row.Value]bool
+	}
+	pool := sync.Pool{New: func() any {
+		work := &scratch{elements: make([]row.Value, len(readers)), names: make([]row.Value, len(keys))}
+		if kind == row.KindMap {
+			work.seen = make(map[row.Value]bool, len(keys))
 		}
+		return work
+	}}
+	bound, err := constructor(call, typ, func(input row.Row) row.Value {
+		work := pool.Get().(*scratch)
+		elements := readElements(work.elements[:0], readers, input)
+		var result row.Value
 		if kind == row.KindArray {
-			return row.Array(elements...)
-		}
-		names := make([]row.Value, len(keys))
-		seen := make(map[row.Value]bool, len(keys))
-		for index, read := range keys {
-			key := read(input)
-			if key.IsNull() {
-				dataflow.Raise(fmt.Errorf("%s: map key cannot be NULL", call))
+			result = work.builder.Array(elements...)
+		} else {
+			for index, read := range keys {
+				key := read(input)
+				if key.IsNull() {
+					dataflow.Raise(fmt.Errorf("%s: map key cannot be NULL", call))
+				}
+				if work.seen[key] {
+					dataflow.Raise(fmt.Errorf("%s: repeated map key %s", call, key))
+				}
+				work.seen[key] = true
+				work.names[index] = key
 			}
-			if seen[key] {
-				dataflow.Raise(fmt.Errorf("%s: repeated map key %s", call, key))
-			}
-			seen[key] = true
-			names[index] = key
+			result = work.builder.Map(work.names, elements)
+			clear(work.names)
+			clear(work.seen)
 		}
-		return row.Map(names, elements)
+		clear(elements)
+		pool.Put(work)
+		return result
 	})
+	if kind == row.KindArray {
+		bound.arrayReaders = readers
+	}
+	return bound, err
+}
+
+func readElements(elements []row.Value, readers []func(row.Row) row.Value, input row.Row) []row.Value {
+	for _, read := range readers {
+		elements = append(elements, read(input))
+	}
+	return elements
 }
 
 func bindNamedStruct(call Call, args []bexpr) (bexpr, error) {
@@ -529,12 +575,22 @@ func bindNamedStruct(call Call, args []bexpr) (bexpr, error) {
 		}
 		typ.Fields = append(typ.Fields, row.FieldType{Name: name.Str(), Type: nestedPart(args[index+1].typ())})
 	}
+	type scratch struct {
+		builder row.NestedBuilder
+		fields  []row.Field
+	}
+	pool := sync.Pool{New: func() any {
+		return &scratch{fields: make([]row.Field, len(typ.Fields))}
+	}}
 	return constructor(call, typ, func(input row.Row) row.Value {
-		fields := make([]row.Field, len(typ.Fields))
+		work := pool.Get().(*scratch)
 		for index, field := range typ.Fields {
-			fields[index] = row.Field{Name: field.Name, Value: args[index*2+1].eval(input)}
+			work.fields[index] = row.Field{Name: field.Name, Value: args[index*2+1].eval(input)}
 		}
-		return row.Struct(fields...)
+		result := work.builder.Struct(work.fields...)
+		clear(work.fields)
+		pool.Put(work)
+		return result
 	})
 }
 

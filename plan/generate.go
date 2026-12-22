@@ -173,18 +173,32 @@ func generateOp(project Project, input *op, gen int) (*op, error) {
 	for index, bound := range exprs {
 		evals[index] = bound.eval
 	}
-	elements := source.eval
+	elements, readers := source.eval, source.arrayReaders
 	isMap := source.kind == row.KindMap
 	rows := func(batch zset.Batch[row.Row]) zset.Batch[row.Row] {
 		var builder row.Builder
 		var out zset.Batch[row.Row]
+		var direct []row.Value
+		if readers != nil {
+			direct = make([]row.Value, len(readers))
+			count := len(readers)
+			if kind.outer {
+				count = max(count, 1)
+			}
+			out = make(zset.Batch[row.Row], 0, len(batch)*count)
+		}
 		fixed := make([]row.Value, widthOut)
 		for _, change := range batch {
 			input := change.Row
-			value := elements(input)
-			count := 0
-			if !value.IsNull() {
-				count = value.Len()
+			var value row.Value
+			count := len(readers)
+			if readers != nil {
+				direct = readElements(direct[:0], readers, input)
+			} else {
+				value = elements(input)
+				if !value.IsNull() {
+					count = value.Len()
+				}
 			}
 			if count == 0 && !kind.outer {
 				continue
@@ -194,9 +208,13 @@ func generateOp(project Project, input *op, gen int) (*op, error) {
 					fixed[index] = evaluate(input)
 				}
 			}
-			var suffix row.Row
-			if extra := input.Len(); live && extra > widthIn {
-				suffix = row.Project(input, span(widthIn, extra))
+			// Keep references to the parent fields only for this input.
+			// The output batch holds contiguous, independently owned rows.
+			fixed = fixed[:widthOut]
+			if live {
+				for column := widthIn; column < input.Len(); column++ {
+					fixed = append(fixed, input.Get(column))
+				}
 			}
 			for index := range max(count, 1) {
 				for position, field := range fixed {
@@ -214,14 +232,13 @@ func generateOp(project Project, input *op, gen int) (*op, error) {
 						key, entry := value.EntryAt(index)
 						builder.Set(position, key)
 						builder.Set(position+1, entry)
+					} else if readers != nil {
+						builder.Set(position, direct[index])
 					} else {
 						builder.Set(position, value.Element(index))
 					}
 				}
 				result := builder.Row()
-				if suffix.Len() > 0 {
-					result = row.Concat(result, widthOut, suffix)
-				}
 				out = append(out, zset.Change[row.Row]{Row: result, Weight: change.Weight})
 			}
 		}

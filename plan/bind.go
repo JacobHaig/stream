@@ -317,15 +317,16 @@ func editDistance(a, b string) int {
 
 // bexpr is a bound, compiled expression.
 type bexpr struct {
-	kind     row.Kind
-	decimal  decimalType // the precision and scale of a decimal
-	nested   string      // the type of an array, struct or map (row.Type.String)
-	eval     func(row.Row) row.Value
-	konst    bool      // a constant; val holds it
-	val      row.Value // the constant
-	volatile bool      // not a function of its inputs (never folded)
-	col      int       // the input position when the expression is a plain column, else -1
-	text     string
+	arrayReaders []func(row.Row) row.Value // widened elements of a direct array constructor
+	kind         row.Kind
+	decimal      decimalType // the precision and scale of a decimal
+	nested       string      // the type of an array, struct or map (row.Type.String)
+	eval         func(row.Row) row.Value
+	konst        bool      // a constant; val holds it
+	val          row.Value // the constant
+	volatile     bool      // not a function of its inputs (never folded)
+	col          int       // the input position when the expression is a plain column, else -1
+	text         string
 }
 
 func constant(v row.Value, text string) bexpr {
