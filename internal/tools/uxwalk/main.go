@@ -92,7 +92,9 @@ func run(out, project, address string, devtools int, profile string, headful boo
 	)
 	serviceCtx, stopService := context.WithCancel(ctx)
 	defer stopService()
+	serviceDone := make(chan struct{})
 	go func() {
+		defer close(serviceDone)
 		if err := dashboard.RunService(serviceCtx); err != nil && serviceCtx.Err() == nil {
 			fmt.Printf("the dashboard's service stopped: %v\n", err)
 		}
@@ -140,8 +142,10 @@ func run(out, project, address string, devtools int, profile string, headful boo
 		return err
 	}
 
-	// The last check is not in the browser at all: the SQL the editor
-	// wrote has to load and run.
+	// Wait for the scheduler to release the checkpoint lease before the
+	// second engine loads and runs the SQL saved by the editor.
+	stopService()
+	<-serviceDone
 	report, err := runSaved(ctx, projectDir, lake)
 	if err != nil {
 		walker.writeIndex(projectDir, err)
@@ -355,14 +359,14 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.browser.ClickOn("#ed-save-btn"); err != nil {
 		return err
 	}
-	if err := walker.browser.WaitFor("/Saved to/.test(document.querySelector('#ed-status').textContent)", 20*time.Second); err != nil {
+	if err := walker.browser.WaitFor("document.querySelector('#ed-status').textContent.startsWith('Saved ')", 20*time.Second); err != nil {
 		return err
 	}
 	if err := walker.check("the save message gives the path inside the project",
-		"document.querySelector('#ed-status').textContent === 'Saved to shop/shop.sql'"); err != nil {
+		"document.querySelector('#ed-status').textContent === 'Saved shop/shop.sql'"); err != nil {
 		return err
 	}
-	walker.capture("19-saved", "Save writes the pipeline as SQL into the project folder, in the layout `stream run` and sqlproject.LoadDir expect. The message says where from the project folder: \"Saved to shop/shop.sql\".")
+	walker.capture("19-saved", "Save writes the pipeline SQL and shows its path in the project, shop/shop.sql.")
 
 	// ---- loading it back -------------------------------------------
 	// A reload, not a navigation: the address has not changed, so only a
@@ -381,7 +385,7 @@ func (walker *walk) steps(projectDir string) error {
 	if err := walker.browser.Navigate(walker.base + "/#/editor"); err != nil {
 		return err
 	}
-	if err := walker.browser.WaitFor("document.querySelector('.ed-index-item')", 20*time.Second); err != nil {
+	if err := walker.browser.WaitFor(`document.querySelector('#ed-index-list a[href="#/editor/shop"]')`, 20*time.Second); err != nil {
 		return err
 	}
 	walker.capture("21-in-the-project", "Back at the front door, the pipeline is in the project's list, because it is a folder of SQL on disk like any other.")
@@ -433,12 +437,6 @@ func (walker *walk) completeAfterBracket() error {
 	if err := walker.focusField("aggregates"); err != nil {
 		return err
 	}
-	if err := walker.browser.Key("a", 2); err != nil { // Ctrl+A
-		return err
-	}
-	if err := walker.browser.Key("Delete", 0); err != nil {
-		return err
-	}
 	if err := walker.browser.Type("count(*) AS orders, sum("); err != nil {
 		return err
 	}
@@ -471,6 +469,9 @@ func (walker *walk) joinHint() error {
 		return err
 	}
 	walker.capture("13a-join-second-input", "A join dropped next to the source wires its left input. Its ports are named beside them, the open right one is dashed, and the panel says where to drag the second input's line.")
+	if err := walker.reveal("#ed-delete-btn"); err != nil {
+		return err
+	}
 	if err := walker.browser.ClickOn("#ed-delete-btn"); err != nil {
 		return err
 	}
@@ -568,7 +569,7 @@ func (walker *walk) styleGuide() error {
 	if err := walker.browser.WaitFor("document.querySelector('#sg-typeahead-table')", 20*time.Second); err != nil {
 		return err
 	}
-	if err := walker.browser.Eval(`document.querySelector('#sg-typeahead-table').scrollIntoView({block: 'center'})`, nil); err != nil {
+	if err := walker.reveal("#sg-typeahead-table"); err != nil {
 		return err
 	}
 	if err := walker.browser.ClickOn("#sg-typeahead-table"); err != nil {
@@ -587,7 +588,7 @@ func (walker *walk) styleGuide() error {
 	if err := walker.check("every option of the style guide's segmented control has its own title", titled); err != nil {
 		return err
 	}
-	if err := walker.browser.Eval(`document.querySelector('.seg').scrollIntoView({block: 'center'})`, nil); err != nil {
+	if err := walker.reveal(".seg"); err != nil {
 		return err
 	}
 	walker.capture("24-styleguide-segmented", "segmented() takes { id, label, title } for each option, so a one-word option such as \"1h\" says what picking it shows.")
@@ -620,22 +621,35 @@ func (walker *walk) waitReady() error {
 	return walker.browser.WaitFor("document.querySelector('"+canvasSelector+" svg') && document.querySelector('.ed-tool')", 30*time.Second)
 }
 
-// waitValidated waits for a round trip to the validator to finish with
-// nothing wrong.
+const validSteps = `/^[1-9]\d* valid steps?$/.test(document.querySelector('#ed-health')?.textContent)`
+
 func (walker *walk) waitValidated() error {
-	return walker.browser.WaitFor(
-		"document.querySelector('#ed-health') && /check out/.test(document.querySelector('#ed-health').textContent)",
-		20*time.Second)
+	return walker.browser.WaitFor(validSteps, 20*time.Second)
 }
 
 func (walker *walk) waitProblem() error {
 	return walker.browser.WaitFor("document.querySelector('.ed-problem.ed-error .ed-span u')", 20*time.Second)
 }
 
+// CDP clicks and drags use screen coordinates. Reveal controls inside
+// scrollable panes before measuring their positions.
+func (walker *walk) reveal(selector string) error {
+	return walker.browser.Eval(`(() => {
+		const control = document.querySelector(`+quoteJS(selector)+`);
+		const section = control.closest('details');
+		if (section) section.open = true;
+		control.scrollIntoView({block: 'center'});
+	})()`, nil)
+}
+
 // dragTool drags a palette tool onto the canvas, at a fraction of the
 // canvas's width and height.
 func (walker *walk) dragTool(kind string, acrossShare, downShare float64) error {
-	fromX, fromY, err := walker.browser.Center(".ed-tool[data-kind=\"" + kind + "\"]")
+	selector := `.ed-tool[data-kind="` + kind + `"]`
+	if err := walker.reveal(selector); err != nil {
+		return err
+	}
+	fromX, fromY, err := walker.browser.Center(selector)
 	if err != nil {
 		return err
 	}
@@ -652,27 +666,22 @@ func (walker *walk) dragTool(kind string, acrossShare, downShare float64) error 
 	return walker.browser.WaitFor("document.querySelector('.ed-panel .field')", 10*time.Second)
 }
 
-// focusField clicks a field of the panel and selects what is in it.
+// Select the field's contents directly. The select-all shortcut differs
+// between macOS and other systems. Typing still sends each keystroke.
 func (walker *walk) focusField(name string) error {
-	selector := ".ed-panel [data-field=\"" + name + "\"] input, .ed-panel [data-field=\"" + name + "\"] select"
-	if err := walker.browser.WaitFor("document.querySelector("+quoteJS(selector)+")", 10*time.Second); err != nil {
+	selector := quoteJS("#ed-field-" + name)
+	if err := walker.browser.WaitFor("document.querySelector("+selector+")", 10*time.Second); err != nil {
 		return err
 	}
-	return walker.browser.Eval(`(() => { const el = document.querySelector(`+quoteJS(selector)+`);
-	   el.focus(); el.setSelectionRange && el.setSelectionRange(el.value.length, el.value.length); })()`, nil)
+	return walker.browser.Eval(`(() => {
+		const field = document.querySelector(`+selector+`);
+		field.focus();
+		field.select();
+	})()`, nil)
 }
 
-// setField types a value into a field the way a person does: click it,
-// clear it, type. It types with real key events so that every keystroke
-// reaches the page.
 func (walker *walk) setField(name, value string) error {
 	if err := walker.focusField(name); err != nil {
-		return err
-	}
-	if err := walker.browser.Key("a", 2); err != nil { // Ctrl+A
-		return err
-	}
-	if err := walker.browser.Key("Delete", 0); err != nil {
 		return err
 	}
 	if err := walker.browser.Type(value); err != nil {
@@ -704,7 +713,9 @@ func (walker *walk) undoBreak() error {
 		}
 		time.Sleep(250 * time.Millisecond)
 		var healthy bool
-		_ = walker.browser.Eval("/check out/.test((document.querySelector('#ed-health')||{}).textContent||'')", &healthy)
+		if err := walker.browser.Eval(validSteps, &healthy); err != nil {
+			return err
+		}
 		if healthy {
 			return nil
 		}
