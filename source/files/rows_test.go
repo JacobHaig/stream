@@ -296,3 +296,30 @@ func TestRowsBacklogSplitByBytes(t *testing.T) {
 		}
 	})
 }
+
+// A small preview must not retain all the changes of the last file in
+// the unused tail of its result slice.
+func TestJSONPreviewDropsUnusedRows(t *testing.T) {
+	dir := t.TempDir()
+	bucket, err := storage.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, bucket, "first.json", "{\"id\":1}\n")
+	put(t, bucket, "second.json", strings.Repeat("{\"id\":2}\n", 1000))
+	source := files.Rows("events", dir, files.JSON)
+	sample, err := source.SampleRead(t.Context(), 2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := sample.Batch.Rows
+	if !sample.Truncated || len(rows) != 2 || rows[1].Row.Get(0).Int() != 2 ||
+		len(sample.Spans) != 2 || sample.Spans[1].Start != 1 || sample.Spans[1].End != 2 {
+		t.Fatalf("unexpected preview: %+v", sample)
+	}
+	for _, change := range rows[len(rows):cap(rows)] {
+		if change.Row.Len() != 0 {
+			t.Fatal("preview retained a row past the limit")
+		}
+	}
+}

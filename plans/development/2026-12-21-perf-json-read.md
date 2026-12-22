@@ -100,3 +100,91 @@ Both loads used about 21% less median process CPU. Wall ranges overlap
 and the 600 ms target needs a quiet machine. Every row still needs a
 copy into immutable storage. Lines that change shape late can pay for
 a partial scan before the full decode.
+
+## Follow-up on rows that outlive an epoch
+
+The [earlier arena work](2026-12-17-key-encoding.md) protects computed
+keys. An operator can also keep an input row, a key that is the whole
+row or a string sliced out of it. On `ebc91461`, retaining just one
+row from each of 160 JSON files of 1,000 rows grew the live heap by
+2,671 KiB in DISTINCT and 2,843 KiB across the combined graph. The
+preview test also failed on that commit.
+
+Both the file source and the lazy read_files wrapper now report
+`SharesRows`. Graph construction follows this property through filters,
+unions, plain tables and projections. An expression projection that
+always builds fresh rows ends it. A simple projection can return its
+input unchanged. At the first stateful operator on each branch,
+`RowNode.Step` gives the operator an independent copy of each row
+from a shared input. This covers DISTINCT, join and lookup indexes,
+aggregates including grouped time windows, top-one, top-N, lag/lead
+and AUTO CDC history and merge stages, including stored events. Copying at entry
+also covers keys and values extracted inside the operator. It costs
+a batch slice and one copy per incoming row on that edge, including
+rows the operator ultimately discards. Custom source wrappers need
+to forward `SharesRows` if they forward rows from an arena.
+
+In a first version plain SCD1 copied the whole input too. With JSON
+events one of five runs reached 551.7 MiB. Now `scd1.finishShard`
+copies only the final winning event of each changed key once all
+chunks have been applied, including a winning tombstone. The shard
+already owns its keys. `TestSCD1CopiesOnlyWinners` covers late,
+superseded and delete events with an output projection.
+
+Expectations and admission leave their quarantined rows on the table
+until the next step. The table now clones those rows. Auditor holds
+are epoch-local, flushed per piece or encoded into fresh quarantine
+rows before commit. Previews copy the requested prefix out of the
+arena and never append the unused file tail.
+
+`TestSparseJSONState` reads one file per epoch and measures after two
+collections with the graph still live. DISTINCT held 109 KiB in the
+combined test run. The same 160 rows sent through a streaming table to
+DISTINCT, a self-join, MIN, both CDC modes, top-one, top-two, lag/lead
+and quarantine held 305 KiB including the saved quarantines.
+`TestJSONPreviewDropsUnusedRows` checks the clipped spans and unused
+slice capacity when the second file exceeds the preview limit.
+
+### Measurements after the retention fix
+
+Five alternating rounds under `bench.lock`, in the column order below,
+with the same Go settings. Scratch builds of `bench/cmd/targets` used
+Go overlays of the changed files for the two earlier revisions. Each
+step ran in a fresh process on its own copy of the generated input.
+The standard CDC target reads CSV. For the JSON variant I converted
+the same ten CSV files to JSON Lines with numeric id and sequence,
+kept the order and changed the reader to JSON. Both cover 1M users
+and 1.52M events. The load steps call GoPipeline and SQLPipeline
+respectively on 1M page views. Medians [min–max] follow. Wall times
+are under load, not a claim.
+
+| Metric | Base b2f7c43e | First JSON change ebc91461 | With retention fix |
+| --- | ---: | ---: | ---: |
+| CSV CDC peak MiB | 321.8 [301.4–328.3] | 321.2 [318.2–329.0] | 322.4 [320.5–330.1] |
+| JSON CDC peak MiB | 405.2 [346.0–452.3] | 388.7 [371.1–430.6] | 419.9 [343.8–424.8] |
+| CSV CDC CPU ms | 3,802 [3,530–3,847] | 3,584 [3,382–3,751] | 3,676 [3,500–3,797] |
+| JSON CDC CPU ms | 4,587 [4,541–4,796] | 2,767 [2,633–2,952] | 2,855 [2,763–2,921] |
+| Go CPU ms | 6,318 [6,183–6,746] | 5,281 [5,098–5,526] | 5,166 [5,072–5,250] |
+| SQL CPU ms | 6,296 [6,014–6,391] | 5,230 [4,994–5,322] | 5,117 [5,091–5,200] |
+| Go allocations | 6,194,409 [6,186,604–6,196,230] | 5,113,941 [5,105,710–5,115,275] | 5,114,179 [5,106,581–5,114,617] |
+| SQL allocations | 6,197,430 [6,197,003–6,197,835] | 5,115,833 [5,108,671–5,117,706] | 5,108,224 [5,107,774–5,115,523] |
+| CSV CDC wall ms | 9,076 [5,557–10,685] | 6,916 [5,784–7,226] | 7,839 [5,849–10,480] |
+| JSON CDC wall ms | 2,657 [2,505–3,189] | 1,912 [1,685–2,796] | 1,649 [1,367–7,584] |
+| Go wall ms | 7,297 [5,714–14,931] | 6,862 [5,253–8,813] | 6,889 [4,382–8,094] |
+| SQL wall ms | 3,471 [2,367–6,978] | 2,941 [2,357–4,092] | 3,483 [2,434–4,512] |
+
+Every final CDC peak was below 500 MiB. The heap ranges overlap,
+as do the CPU ranges before and after the retention fix. Compared
+with the original base the final load used 18% less median CPU on
+Go and 19% less on SQL. The CDC target is a sampled peak for this
+input, not a general bound on memory.
+
+After timing, all 60 results passed the generator and checksum
+comparisons. Both CDC inputs gave the same 980,000 surviving users
+(checksum `352853cce2303bc1`). The Go and SQL loads agreed on all
+five tables. Medium replay matched the golden file again.
+
+On the final revision the first `make check` timed out after 40 minutes
+in the engine package during `TestNeverHeldCrashMatrix`. All other
+packages passed. With `GOMAXPROCS=4` the isolated engine race suite
+passed in 1,607 s and the subsequent `make check` passed.

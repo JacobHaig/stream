@@ -262,7 +262,12 @@ func projectOp(p Project, in *op) (*op, error) {
 			// goroutine: it gives no repeatable result anyway.
 			mapper.Parallel(stage.fork)
 		}
-		return stage.node(g, o.explain, rowNode(mapper, []*op{stage.feed}, schema, stage.text))
+		node := rowNode(mapper, []*op{stage.feed}, schema, stage.text)
+		if !simple {
+			// Builder.Row always builds a new row. Project can return its input.
+			node.FreshRows()
+		}
+		return stage.node(g, o.explain, node)
 	}
 	return o, nil
 }
