@@ -21,6 +21,16 @@ The current roadmap, tying every plan together: [2026-12-14-roadmap.md](2026-12-
 - [Kafka options in the editor](2026-12-21-editor-kafka.md)
 - [The lease of a killed process on macOS](2026-12-21-lease-flake.md)
 - [Table history during clean-up and editor deployment](2026-12-21-server-flakes.md)
+- [Nested columns in the Delta copy](2026-12-21-delta-copy-nested.md)
+- [stream's Delta reader starts from the latest checkpoint](2026-12-21-delta-reader-checkpoint.md)
+- [Nested columns in stream's Delta reader](2026-12-21-delta-reader-nested.md)
+- [Delta copies on object storage](2026-12-21-delta-object-storage.md)
+- [Compacted and transactional Kafka topics](2026-12-21-kafka-topics.md)
+- [Sliding windows and tied ranks](2026-12-21-sql-windows.md)
+- [Neighbouring rows and scalar subqueries](2026-12-21-sql-lag-scalar.md)
+- [A watermark bounds every AUTO CDC table](2026-12-21-cdc-watermarks.md)
+- [Sequence watermarks in the typed API, and with a state TTL](2026-12-21-cdc-watermark-typed.md)
+- [Waiting to resume a failed backfill](2026-12-21-backfill-flake.md)
 
 ## December 20
 

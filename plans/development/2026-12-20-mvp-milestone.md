@@ -52,12 +52,12 @@ there (`0996228`).
 
 | # | PR | ADR | What is still open after it |
 | --- | --- | --- | --- |
-| E1 | #46 | 0042, 0050 | Nested columns are refused in a copy. Spark, Databricks and S3 not tested. Checkpoints and clean-up are done (2026-12-21), but `source/delta` replays from version 0, so it cannot read a copy after its first log entries expire; checkpoints have no column stats |
-| E2 | #48 | 0043 | Sliding windows, subqueries in the select list, other window functions; `NOT IN`, `LIMIT` in a subquery, correlated grouping and OR over a joined FROM (top N and subqueries under OR and in HAVING are done, 2026-12-21) |
-| E3 | #44 | 0044 | Map keys other than STRING; inference across differing nested types (constructors, `size`, `element_at`, CAST, column lists, contracts and `LATERAL VIEW` are done, 2026-12-21) |
-| E4 | #50 | 0045 | Compacted and transactional topics (the editor's Kafka fields are done, 2026-12-21) |
+| E1 | #46 | 0042, 0050, 0052, 0060 | Spark and Databricks not tested; live AWS S3 and Azure (hierarchical namespace, DFS listing, real SAS) not tested; V2 checkpoints and column mapping unsupported in `source/delta`; checkpoints have no column stats. Done 2026-12-21: checkpoints and clean-up, nested columns in the copy and in `source/delta`, reading from the latest checkpoint, MinIO and Azurite (ADLS writes opt in per account) |
+| E2 | #48 | 0043 | `NOT IN`, `LIMIT` in a subquery, correlated grouping beyond simple equality aggregates, OR over a joined FROM, more than one `lag`/`lead` window per SELECT. Done 2026-12-21: top N, subqueries under OR and in HAVING, sliding windows, `rank`/`dense_rank`, `lag`/`lead`, scalar subqueries |
+| E3 | #44 | 0044 | Map keys other than STRING; inference across differing nested types. Done 2026-12-21: constructors, `size`, `element_at`, CAST, column lists, contracts, `LATERAL VIEW` |
+| E4 | #50 | 0045, 0054 | Apache Kafka itself not tested (Redpanda only); compaction must keep planned records long enough for recovery. Done 2026-12-21: editor fields, transactional (read committed) and compacted topics; Kafka offsets v1 need one full refresh |
 | E5 | #49 | none | The nightly units are installed on no machine |
-| E6 | #47 | 0048, 0051 | A Windows run of the fast restart; a watermark on INT sequences, SCD type 2 merge tables and plain SCD type 1 (merge rules with deletes are bounded by a sequence watermark, 2026-12-21; every merge table needs one full refresh after it) |
+| E6 | #47 | 0048, 0051, 0056, 0061 | A Windows run of the fast restart; a quiet-machine rerun of the CDC sweep benchmark; typed tables have no quarantine or TTL; merge rules and SCD type 2 refuse a TTL with a watermark. Done 2026-12-21: sequence watermarks for TIMESTAMP, DATE and INT sequences on SCD type 1 and 2, with and without merge rules, in SQL and the typed API, and with a TTL on plain SCD type 1; a TTL tombstone dropped in a step with no events is now saved. Every merge, SCD type 2 and typed AUTO CDC table needs one full refresh |
 | E7 | #45 | 0046 | Repeat the replay and `bench/ab.py` on the tagged commit; `bench/targets.py` on a quiet machine |
 
 None of these blocks the MVP. They go to the roadmap after 1.0.
