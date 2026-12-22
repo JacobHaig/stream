@@ -175,6 +175,17 @@ func (g *Graph) stepped(n Node, inputs []any, out any) {
 	}
 }
 
+// movedState records that node n changed its state in a Step that may
+// have had empty inputs and no output: a time to live that passed, or a
+// tombstone whose clock came. Such a state must be saved too, or a
+// restore would bring back what the Step dropped, and the next epoch
+// would differ from the run that did not stop.
+func (graph *Graph) movedState(node Node, state StateStats) {
+	if state.Updated > 0 || state.Removed > 0 || state.Expired > 0 {
+		graph.changed[node.ID()] = true
+	}
+}
+
 // nonEmpty reports whether a boxed batch may hold changes. A value whose
 // size is unknown counts as not empty.
 func nonEmpty(v any) bool {
