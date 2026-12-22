@@ -43,6 +43,14 @@ func (node *OffsetNode) Step(_ context.Context, inputs []any) (any, error) {
 		lag = max(lag, -offset.Distance)
 	}
 	var out zset.Batch[row.Row]
+	// Every distinct run produces at least one result on initial load.
+	if len(node.trees) == 0 {
+		count := 0
+		for _, updates := range groups {
+			count += len(updates.delta)
+		}
+		out = make(zset.Batch[row.Row], 0, count)
+	}
 	cursors := make([]orderCursor, len(node.offsets)+1)
 	for _, updates := range groups {
 		tree := node.trees[updates.key]

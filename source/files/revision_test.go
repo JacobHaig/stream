@@ -64,15 +64,7 @@ func TestLatestSkipsTheListingWhileNothingArrives(t *testing.T) {
 	if w.listed() == 0 {
 		t.Fatal("catching up with a new file did not list the folder")
 	}
-	// The first check after that still lists: the source has not yet been
-	// told by a listing that the folder holds nothing else.
-	if got := latest(t, src, off); string(got) != string(off) {
-		t.Fatalf("offset moved with no new file")
-	}
-	if w.listed() == 0 {
-		t.Fatal("the first check after catching up did not list the folder")
-	}
-	// From here the revision stands for the listing.
+	// The complete listing already accounted for every file at off.
 	for range 3 {
 		if got := latest(t, src, off); string(got) != string(off) {
 			t.Fatalf("offset moved with no new file")

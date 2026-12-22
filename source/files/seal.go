@@ -138,7 +138,7 @@ func (cache *sealCache) start(ctx context.Context, bucket storage.Bucket, from [
 	// it. Take a token now, before the listing that will say whether the
 	// boundary still describes what has been read.
 	fresh, err := storage.RevisionBelow(ctx, bucket, boundary.after, "")
-	if err != nil {
+	if err != nil || fresh != "" && !trustDirectoryTime(bucket) {
 		fresh = ""
 	}
 	return sealStart{through: boundary.after, token: fresh, since: now}

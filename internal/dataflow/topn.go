@@ -2,6 +2,7 @@ package dataflow
 
 import (
 	"context"
+	"sort"
 
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/zset"
@@ -32,7 +33,7 @@ func (node *TopNNode) WithTies(peers func(row.Row, row.Row) bool, dense bool) *T
 	node.peers, node.dense = peers, dense
 	node.densePeers = nil
 	if dense {
-		node.densePeers = peers
+		node.densePeers = &denseGroups{peers, int64(node.limit)}
 	}
 	return node
 }
@@ -84,35 +85,43 @@ func (node *TopNNode) changes(out zset.Batch[row.Row], old, next []rankedRow) zs
 	return out
 }
 
-// boundary counts copies and dense groups preceding the first changed
-// order key. A peer group split across two subtrees counts only once.
-func (node *TopNNode) boundary(tree *orderTree, value row.Row) (before, groups int64) {
-	var previous *orderTree
-	for tree != nil {
-		if node.order(tree.Row, value) >= 0 || (node.peers != nil && node.peers(tree.Row, value)) {
-			tree = tree.left
+// boundary counts copies and groups before value, optionally including
+// its peers. Only the final partial block needs a search within a leaf.
+func (node *TopNNode) boundary(tree *orderTree, value row.Row, inclusive bool) (before, groups int64) {
+	if tree == nil {
+		return 0, 0
+	}
+	precedes := func(candidate row.Row) bool {
+		if node.peers != nil && node.peers(candidate, value) {
+			return inclusive
+		}
+		return node.order(candidate, value) < 0
+	}
+	var previous *zset.Change[row.Row]
+	for tree.rows == nil {
+		left := tree.left
+		if !precedes(left.last.Row) {
+			tree = left
 			continue
 		}
-		before += tree.left.copies() + tree.Weight
+		before += left.total
 		if node.dense {
-			first := tree
-			groups++
-			if left := tree.left; left != nil {
-				first = left.first
-				groups += left.groups
-				if node.peers(left.last.Row, tree.Row) {
-					groups--
-				}
-			}
-			if previous != nil && node.peers(previous.Row, first.Row) {
+			groups += left.groups
+			if previous != nil && node.peers(previous.Row, left.first.Row) {
 				groups--
 			}
-			previous = tree
+			previous = left.last
 		}
 		tree = tree.right
 	}
+	index := sort.Search(len(tree.rows), func(index int) bool { return !precedes(tree.rows[index].Row) })
+	before += runWeight(tree.rows[:index])
 	if !node.dense {
-		groups = before
+		return before, before
+	}
+	groups += node.densePeers.count(tree.rows[:index])
+	if index > 0 && previous != nil && node.peers(previous.Row, tree.first.Row) {
+		groups--
 	}
 	return before, groups
 }
@@ -156,26 +165,11 @@ func (node *TopNNode) suffix(tree *orderTree, before, rank int64) ([]rankedRow, 
 	return out, before
 }
 
-// The changed peer group keeps its own rank. Find the first copy
-// after it without enumerating all ties at the cutoff.
-func (node *TopNNode) afterPeers(tree *orderTree, value row.Row) int64 {
-	var after int64
-	for tree != nil {
-		if node.order(tree.Row, value) <= 0 || node.peers(tree.Row, value) {
-			after += tree.left.copies() + tree.Weight
-			tree = tree.right
-		} else {
-			tree = tree.left
-		}
-	}
-	return after
-}
-
 func (node *TopNNode) update(tree *orderTree, delta zset.Batch[row.Row], out zset.Batch[row.Row]) (*orderTree, zset.Batch[row.Row]) {
 	if len(delta) == 0 {
 		return tree, out
 	}
-	before, rank := node.boundary(tree, delta[0].Row)
+	before, rank := node.boundary(tree, delta[0].Row, false)
 	if rank >= int64(node.limit) {
 		if !node.onlyInserts {
 			tree = node.merge(tree, delta)
@@ -186,7 +180,7 @@ func (node *TopNNode) update(tree *orderTree, delta zset.Batch[row.Row], out zse
 	if node.peers != nil && node.peers(delta[0].Row, delta[len(delta)-1].Row) {
 		// Only a change in the number of preceding copies (or distinct
 		// groups for dense_rank) can renumber any later row.
-		after := node.afterPeers(tree, delta[0].Row)
+		after, _ := node.boundary(tree, delta[0].Row, true)
 		nextBefore = after
 		for _, change := range delta {
 			nextBefore += change.Weight

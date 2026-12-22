@@ -20,15 +20,13 @@ import (
 //
 // The offset it replaced listed every file ever read, so it grew without
 // bound and every epoch rewrote the whole list: an update cost time
-// proportional to the whole history. This one is the size of one or two
-// epochs, whatever the history.
+// proportional to the whole history. With a checkpoint area, the offset
+// holds the current epoch, at most a handful of other recent entries,
+// and the references to the compacted read set.
 //
 // Files are ordered by position: the backend's modification time first,
-// then the key. The watermark (Through) is a position, and the invariant is
-// that every matching file at or below it has been read. A file written now
-// has the modification time of now, so it sorts above the watermark and is
-// read -- including one whose key sorts before every file read so far,
-// which is why the order is by time and not by key.
+// then the key. This puts most new files above the watermark even if
+// their keys sort before every key already read.
 //
 // What the watermark cannot hold file by file, the summary holds in two
 // numbers: how many matching files a listing finds at or below the
@@ -43,8 +41,8 @@ import (
 // turns "something below the watermark changed" into "these files arrived
 // late, and this one changed", so a file that arrives with an old
 // modification time is read in this epoch instead of failing the pipeline.
-// It is read only when the summary disagrees with the listing, so the
-// common path never touches it. See walk.settle.
+// A complete, matching summary with no removals avoids loading the set.
+// See newWalk, walk.checkLimited and walk.settle.
 
 // position is where a file sorts for the watermark: the backend's
 // modification time, then the key. The zero position is below every real
@@ -80,8 +78,12 @@ type summary struct {
 
 // readState is a files source's offset: what it has read.
 type readState struct {
-	// Through is the watermark: every matching file at or below it has
-	// been read.
+	// Partial means a limit stopped the listing that compacted the
+	// offset. There may still be unread keys below Through. Consult
+	// the exact set until a complete listing restores the summary.
+	Partial bool `json:"partial,omitempty"`
+	// Through is the watermark. The summary or exact set distinguishes
+	// previously read files from late arrivals at or below it.
 	Through position `json:"through,omitzero"`
 	// Below summarises the files at or below Through.
 	Below summary `json:"below,omitzero"`
@@ -156,9 +158,8 @@ func (cover coverage) holds(key string) bool {
 // watermarkGuard is how far below the newest modification time a file's own
 // must be before the watermark may pass it.
 //
-// Without it the watermark could reach the moment the last listing ran, and
-// a file written in the same tick of the backend's clock, with a key that
-// sorts lower, would land below the watermark and never be read. S3 stamps
+// A second file written in the same tick with a lower key can land below
+// the watermark. A source without a read set cannot identify it there. S3 stamps
 // whole seconds, so that tick can be a whole second wide. Two seconds of
 // room means a file that ties with a swallowed one was already written when
 // the listing ran, so the listing saw it, so the watermark stopped below
@@ -272,6 +273,7 @@ type walk struct {
 	errorf func(string, ...any) error
 	now    time.Time
 
+	known  map[string]uint64 // exact coverage while draining a partial listing
 	recent []tracked
 	// recentBelow says the recent set names a file at or below the
 	// watermark, which happens only between the epoch that reads an
@@ -300,8 +302,7 @@ type walk struct {
 	hasUnread bool
 	held      bool
 	// complete says the loop reached the end of the listing. A listing cut
-	// short by a per-epoch limit has not seen every file, so it can neither
-	// check the summary nor move the watermark.
+	// short by a per-epoch limit cannot check the summary.
 	complete bool
 
 	// seals works out where the next listing may start (see seal.go).
@@ -312,7 +313,7 @@ type walk struct {
 	agreed bool
 }
 
-func newWalk(cfg config, state readState, set *readSet, sealed seal, errorf func(string, ...any) error, now time.Time) *walk {
+func newWalk(ctx context.Context, cfg config, state readState, set *readSet, sealed seal, errorf func(string, ...any) error, now time.Time) (*walk, error) {
 	scan := &walk{cfg: cfg, state: state, set: set, errorf: errorf, now: now,
 		belowCount: sealed.Count, belowDigest: sealed.Digest, seals: sealRunFrom(sealed),
 		recent: make([]tracked, len(state.Recent))}
@@ -322,7 +323,17 @@ func newWalk(cfg config, state readState, set *readSet, sealed seal, errorf func
 			scan.recentBelow = true
 		}
 	}
-	return scan
+	// If a file disappeared in a previous epoch, its name remains
+	// reserved even if it comes back above the watermark.
+	removed := state.Read-int64(len(state.Recent)) > state.Below.Count
+	if state.Partial || removed && len(state.Segments) > 0 && set.ready() {
+		known, err := set.keys(ctx, state.Segments)
+		if err != nil {
+			return nil, errorf("offset needs its read set: %w. Run a full refresh (engine.FullRefresh)", err)
+		}
+		scan.known = known
+	}
+	return scan, nil
 }
 
 // sealOf is the boundary this listing leaves for the next one. A listing
@@ -377,7 +388,19 @@ func (scan *walk) consider(info storage.ObjectInfo) (take bool, err error) {
 	if sortsAt.ModTime.After(scan.newest) {
 		scan.newest = sortsAt.ModTime
 	}
-	if sortsAt.atOrBelow(scan.state.Through) {
+	if scan.known != nil {
+		// The listing can stop at the next epoch limit, so classify each
+		// file here instead of waiting to compare summaries in settle.
+		if was, read := scan.known[info.Key]; read {
+			if was != digestOf(entryOf(info)) {
+				return false, scan.changedBelow(info.Key)
+			}
+			scan.seals.follow(info, true)
+			scan.belowCount++
+			scan.belowDigest += was
+			return false, nil
+		}
+	} else if sortsAt.atOrBelow(scan.state.Through) {
 		// A file the recent set names has been read, so it is none of the
 		// summary of what lies below the watermark. Only an arrival read
 		// in the last epoch can be both, so when none is the lookup is
@@ -405,14 +428,29 @@ func (scan *walk) consider(info storage.ObjectInfo) (take bool, err error) {
 	return true, nil
 }
 
-// leaveUnread states that the epoch does not read every file this listing
-// found, which is what a per-epoch limit and a chunked read both do. An
-// incomplete listing neither moves the watermark nor restates the summary
-// of what lies below it, so the files left over are found again.
-func (scan *walk) leaveUnread() { scan.complete = false }
+// checkLimited catches an overwritten file whose new timestamp put it
+// above the watermark. A short listing cannot rely on settle to notice
+// the missing original. If the covered prefix was all present, or we
+// already checked each key, no segment read is needed.
+func (scan *walk) checkLimited(ctx context.Context, added []fileEntry) error {
+	if scan.known != nil || len(scan.state.Segments) == 0 || !scan.set.ready() ||
+		scan.belowCount == scan.state.Below.Count && scan.belowDigest == scan.state.Below.Digest {
+		return nil
+	}
+	known, err := scan.set.keys(ctx, scan.state.Segments)
+	if err != nil {
+		return scan.errorf("%w", err)
+	}
+	for _, entry := range added {
+		if _, read := known[entry.Key]; read {
+			return scan.changedBelow(entry.Key)
+		}
+	}
+	return nil
+}
 
 // leftUnread records a matching file this listing does not read. The
-// watermark must stop below it, or it would be counted as read.
+// watermark must stop below it unless we can look up the exact keys.
 func (scan *walk) leftUnread(sortsAt position) {
 	if !scan.hasUnread || sortsAt.compare(scan.lowest) < 0 {
 		scan.lowest, scan.hasUnread = sortsAt, true
@@ -446,11 +484,17 @@ func (scan *walk) settle(ctx context.Context, bucket storage.Bucket) error {
 		return nil
 	}
 	scan.agreed = scan.belowCount == scan.state.Below.Count && scan.belowDigest == scan.state.Below.Digest
+	if scan.known != nil {
+		// Exact membership has already accounted for every file. As
+		// usual, a seal must also describe the starting offset.
+		scan.agreed = scan.agreed && !scan.state.Partial
+		return nil
+	}
 	if scan.agreed {
 		if scan.state.readSetCovers() || !scan.set.ready() || scan.belowCount == 0 {
 			return nil
 		}
-		return scan.belowWatermark(ctx, bucket, func(entry fileEntry) error {
+		return scan.belowWatermark(ctx, bucket, nil, func(entry fileEntry) error {
 			scan.adopt = append(scan.adopt, entry)
 			return nil
 		})
@@ -468,7 +512,7 @@ func (scan *walk) settle(ctx context.Context, bucket storage.Bucket) error {
 	// Count again from this pass. The first one may have started at a seal,
 	// and what it took for the part it skipped may be what is wrong.
 	scan.belowCount, scan.belowDigest = 0, 0
-	err = scan.belowWatermark(ctx, bucket, func(entry fileEntry) error {
+	err = scan.belowWatermark(ctx, bucket, known, func(entry fileEntry) error {
 		was, read := known[entry.Key]
 		switch {
 		case !read:
@@ -484,7 +528,7 @@ func (scan *walk) settle(ctx context.Context, bucket storage.Bucket) error {
 			}
 			scan.arrivals = append(scan.arrivals, entry)
 		case was != digestOf(entry):
-			return scan.errorf("file %s, at or below the read watermark, changed after it was read: files must be immutable once visible. Rebuild the pipeline from the start of its sources (engine.FullRefresh) once the file is right", entry.Key)
+			return scan.changedBelow(entry.Key)
 		default:
 			scan.belowCount++
 			scan.belowDigest += was
@@ -498,10 +542,14 @@ func (scan *walk) settle(ctx context.Context, bucket storage.Bucket) error {
 	return nil
 }
 
+func (scan *walk) changedBelow(key string) error {
+	return scan.errorf("file %s, at or below the read watermark, changed after it was read: files must be immutable once visible. Run a full refresh (engine.FullRefresh) once the file is right", key)
+}
+
 // belowWatermark lists the folder again and calls visit for every matching
 // file at or below the watermark that the offset's recent set does not
 // name. It is the second pass settle takes, and only settle takes it.
-func (scan *walk) belowWatermark(ctx context.Context, bucket storage.Bucket, visit func(fileEntry) error) error {
+func (scan *walk) belowWatermark(ctx context.Context, bucket storage.Bucket, known map[string]uint64, visit func(fileEntry) error) error {
 	timings, started := filetiming.Start()
 	var seen int64
 	for info, err := range bucket.List(ctx, "") {
@@ -515,6 +563,12 @@ func (scan *walk) belowWatermark(ctx context.Context, bucket storage.Bucket, vis
 		}
 		entry := entryOf(info)
 		if !entry.position().atOrBelow(scan.state.Through) {
+			// Replacing a read file can move its timestamp above Through.
+			// It must not become new input just because its position moved.
+			if _, read := known[entry.Key]; read {
+				timings.AddList(started, seen)
+				return scan.changedBelow(entry.Key)
+			}
 			continue
 		}
 		if err := visit(entry); err != nil {
@@ -537,6 +591,10 @@ func (scan *walk) belowError() error {
 		scan.state.Through.ModTime.Format(time.RFC3339Nano), scan.state.Through.Key)
 }
 
+// Batch rapid writes into a segment instead of writing a segment for
+// every file or keeping two seconds of arbitrary throughput in JSON.
+const recentLimit = 8
+
 // next returns the offset that follows this listing, with added read, and
 // the files the read set has to take in: the ones the watermark passed in
 // this listing, plus the ones an offset with no read set is adopting.
@@ -549,11 +607,16 @@ func (scan *walk) belowError() error {
 func (scan *walk) next(added []fileEntry) (readState, []readSetEntry) {
 	after := readState{Through: scan.state.Through, Read: scan.state.Read + int64(len(added)),
 		Segments: scan.state.Segments}
-	if !scan.complete {
+	// An exact read set can distinguish even a same-tick arrival
+	// below the watermark. Without one keep the clock guard.
+	compact := len(scan.recent) > 0 && len(scan.recent)+len(added) > recentLimit && scan.state.readSetCovers() && scan.set.ready()
+	if !scan.complete && !compact {
+		after.Partial = scan.state.Partial
 		after.Below = scan.state.Below
 		after.Recent = merge(scan.state.Recent, added)
 		return after, nil
 	}
+	after.Partial = !scan.complete
 	after.Below = summary{Count: scan.belowCount, Digest: scan.belowDigest}
 	order := make([]int, len(scan.recent))
 	for i := range order {
@@ -566,7 +629,7 @@ func (scan *walk) next(added []fileEntry) (readState, []readSetEntry) {
 	swallowed := 0
 	for _, index := range order {
 		entry := scan.recent[index]
-		if !scan.canSwallow(entry.sortsAt) {
+		if !compact && !scan.canSwallow(entry.sortsAt) {
 			break
 		}
 		if entry.sortsAt.compare(after.Through) > 0 {
@@ -582,6 +645,9 @@ func (scan *walk) next(added []fileEntry) (readState, []readSetEntry) {
 	kept := make([]fileEntry, 0, len(scan.recent)-swallowed+len(added))
 	for _, index := range order[swallowed:] {
 		kept = append(kept, scan.recent[index].entry)
+	}
+	if after.Partial {
+		after.Below = summary{} // A prefix count must never stand for the whole listing.
 	}
 	after.Recent = merge(kept, added)
 	for _, entry := range scan.adopt {
@@ -678,6 +744,9 @@ func replayFiles(ctx context.Context, bucket storage.Bucket, cfg config, set *re
 			fromCover.known = known
 		}
 	}
+	if from.Partial && fromCover.known == nil || upto.Partial && uptoCover.known == nil {
+		return nil, errorf("offset needs its read set: run a full refresh (engine.FullRefresh)")
+	}
 	timings, started := filetiming.Start()
 	var seen, count int64
 	var digest uint64
@@ -756,8 +825,12 @@ func replayFiles(ctx context.Context, bucket storage.Bucket, cfg config, set *re
 	return out, nil
 }
 
+const offsetVersion = 1
+
 // offsetDoc is the JSON of an offset.
 type offsetDoc struct {
+	Version  int          `json:"version"`
+	Partial  bool         `json:"partial,omitempty"`
 	Through  position     `json:"through,omitzero"`
 	Below    summary      `json:"below,omitzero"`
 	Read     int64        `json:"read,omitempty"`
@@ -774,7 +847,7 @@ type offsetDoc struct {
 }
 
 func docOf(state readState) offsetDoc {
-	return offsetDoc{Through: state.Through, Below: state.Below, Read: state.Read,
+	return offsetDoc{Version: offsetVersion, Partial: state.Partial, Through: state.Through, Below: state.Below, Read: state.Read,
 		Recent: state.Recent, Segments: state.Segments}
 }
 
@@ -783,12 +856,20 @@ func (doc offsetDoc) state() (readState, error) {
 	if len(doc.Files) > 0 {
 		return readState{}, errors.New(
 			"invalid offset: this is the layout from before the read watermark, which this release does not read; " +
-				"delete the pipeline's offsets to read the source again from the start")
+				"run a full refresh (engine.FullRefresh) to delete the pipeline's offsets and read the source again from the start")
+	}
+	// The unversioned watermark has identical fields and always
+	// described a complete summary. The next advance writes version 1.
+	if doc.Version != offsetVersion && doc.Version != 0 {
+		return readState{}, fmt.Errorf("invalid offset version %d: run a full refresh (engine.FullRefresh)", doc.Version)
+	}
+	if doc.Partial && (doc.Version == 0 || len(doc.Segments) == 0) {
+		return readState{}, fmt.Errorf("invalid offset version %d or missing partial read set: run a full refresh (engine.FullRefresh)", doc.Version)
 	}
 	if err := sortedByKey(doc.Recent); err != nil {
 		return readState{}, err
 	}
-	return readState{Through: doc.Through, Below: doc.Below, Read: doc.Read,
+	return readState{Partial: doc.Partial, Through: doc.Through, Below: doc.Below, Read: doc.Read,
 		Recent: doc.Recent, Segments: doc.Segments}, nil
 }
 
