@@ -26,6 +26,7 @@ type Graph struct {
 	nodes       []Node
 	sources     []Source
 	tables      []Table
+	shared      []bool // by node: output rows may share source storage
 	changed     []bool // by node: state may differ from the last snapshot
 	spined      bool   // the operators keep their keyed state in spines
 	saveEpoch   uint64 // the epoch the next SnapshotNode writes for
@@ -71,6 +72,7 @@ func (g *Graph) Add(n Node) NodeID {
 		}
 	}
 	nb.setID(id)
+	g.shared = append(g.shared, g.sharedOutput(n))
 	g.nodes = append(g.nodes, n)
 	g.changed = append(g.changed, true)
 	if s, ok := n.(Source); ok && n.Kind() == KindSource {
