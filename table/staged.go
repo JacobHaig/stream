@@ -456,6 +456,12 @@ func (staged *Staged) Contents(ctx context.Context, count int, visit func(schema
 	visited := false
 	var part zset.Batch[row.Row]
 	var size int64
+	// The most changes there can still be, and the most a part can hold.
+	var left int64
+	for _, file := range files {
+		left += file.Rows
+	}
+	most := min(int64(count), staged.holdLimit()/changeOverhead+1)
 	flush := func() error {
 		rows := part
 		part, size, visited = nil, 0, true
@@ -466,7 +472,11 @@ func (staged *Staged) Contents(ctx context.Context, count int, visit func(schema
 			if change.Weight < 0 {
 				return tableStore.errorf("version %d: row %v has negative total weight %d (corrupt table)", latest, change.Row, change.Weight)
 			}
+			if part == nil {
+				part = make(zset.Batch[row.Row], 0, max(min(left, most), 1))
+			}
 			part = append(part, change)
+			left--
 			size += int64(len(change.Row.Encoding())) + changeOverhead
 			if len(part) >= count || size >= staged.holdLimit() {
 				if err := flush(); err != nil {

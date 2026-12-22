@@ -309,7 +309,8 @@ func (merge *merger) finish(ctx context.Context, emit func(zset.Batch[row.Row]) 
 }
 
 // eachFileBatch calls use with the changes of one data file, a block at a
-// time, read against schema as readRowFiles does.
+// time, read against schema as readRowFiles does. use may keep the rows, but
+// not the batch: the next one is read into it.
 func (store *store) eachFileBatch(ctx context.Context, addFile AddFile, schema *row.Schema, use func(zset.Batch[row.Row]) error) error {
 	file, err := store.b.Open(ctx, addFile.Path)
 	if err != nil {

@@ -32,7 +32,8 @@ import (
 // then read the contents the kept ones will have after the epoch, again a
 // piece at a time.
 //
-// What is held in memory is what a large epoch holds (see split.go), two
+// The next piece of an input is read while the graph runs over the one before
+// it. What is held in memory is what a large epoch holds (see split.go), two
 // pieces of each input instead of one, and for each table the share of the
 // node's memory bound that comparing it may take.
 
@@ -452,8 +453,8 @@ func (epoch *recomputing) runPart(ctx context.Context, given map[dataflow.NodeID
 	batches := map[dataflow.NodeID]any{}
 	for index, input := range inputs {
 		next, stop := iter.Pull2(input.pieces(ctx))
-		defer stop()
-		reader := &pieceReader{next: next}
+		reader := &pieceReader{next: next, stop: stop}
+		defer reader.close()
 		readers[index] = reader
 		// Whether an input comes in pieces decides how the nodes below it
 		// run, and one that does not is held to the first round. The only
@@ -491,6 +492,7 @@ func (epoch *recomputing) runPart(ctx context.Context, given map[dataflow.NodeID
 				break
 			}
 			batches[input.node] = piece
+			readers[index].readAhead()
 			if err := epoch.round(ctx, batches, false); err != nil {
 				return err
 			}
@@ -507,10 +509,43 @@ type partInput struct {
 	pieces func(ctx context.Context) iter.Seq2[any, error]
 }
 
-// pieceReader takes an input's pieces one at a time.
+// pieceReader takes an input's pieces one at a time. It is for one goroutine.
 type pieceReader struct {
 	next  func() (any, error, bool)
+	stop  func()
 	ahead []any // pieces already read
+	// reading gives the piece that is being read ahead, nil if none is.
+	reading chan readPiece
+}
+
+type readPiece struct {
+	piece any
+	some  bool
+	err   error
+}
+
+// readAhead starts to read the piece that the next take returns, unless one
+// is there already. The input's own code then runs beside the caller, until
+// the next take or close.
+func (reader *pieceReader) readAhead() {
+	if len(reader.ahead) > 0 || reader.reading != nil {
+		return
+	}
+	reading := make(chan readPiece, 1)
+	reader.reading = reading
+	go func() {
+		piece, err, some := reader.next()
+		reading <- readPiece{piece: piece, some: some, err: err}
+	}()
+}
+
+// close stops the input, once it is done with the piece it reads.
+func (reader *pieceReader) close() {
+	if reader.reading != nil {
+		<-reader.reading
+		reader.reading = nil
+	}
+	reader.stop()
 }
 
 func (reader *pieceReader) take() (piece any, some bool, err error) {
@@ -519,6 +554,11 @@ func (reader *pieceReader) take() (piece any, some bool, err error) {
 		reader.ahead[0] = nil
 		reader.ahead = reader.ahead[1:]
 		return piece, true, nil
+	}
+	if reader.reading != nil {
+		read := <-reader.reading
+		reader.reading = nil
+		return read.piece, read.some, read.err
 	}
 	piece, err, some = reader.next()
 	return piece, some, err

@@ -27,8 +27,9 @@ const firstBlockSize = 64 << 10
 var errStopEarly = errors.New("table: enough changes read")
 
 // eachRowBlock reads the changes of the data file reading and calls use
-// with them, in file order, a piece at a time. use may keep the batch. A
-// piece is whole blocks, so use never sees half a change.
+// with them, in file order, a piece at a time. use may keep the rows but not
+// the batch, which is used again. A piece is whole blocks, so use never sees
+// half a change.
 //
 // The file must start with the header of table/internal/rowblock. Anything else,
 // such as the JSON Lines that builds before protocol version 4 wrote, is
@@ -67,6 +68,7 @@ func eachRowBlock(ctx context.Context, reading io.Reader, use func(zset.Batch[ro
 	order := make(chan *job, 2*workers) // bounds how far reading runs ahead
 	jobs := make(chan *job)
 	free := make(chan []byte, 2*workers+2)
+	spare := make(chan zset.Batch[row.Row], 2*workers+2) // batches use is done with
 	var wg sync.WaitGroup
 	defer func() {
 		close(stop)
@@ -78,7 +80,12 @@ func eachRowBlock(ctx context.Context, reading io.Reader, use func(zset.Batch[ro
 		wg.Go(func() {
 			decode := newBlockDecoder()
 			for next := range jobs {
-				next.rows, next.err = decode(next.blk.data, nil)
+				var into zset.Batch[row.Row]
+				select {
+				case into = <-spare:
+				default:
+				}
+				next.rows, next.err = decode(next.blk.data, into[:0])
 				select {
 				case free <- next.blk.buf:
 				default:
@@ -138,6 +145,11 @@ func eachRowBlock(ctx context.Context, reading io.Reader, use func(zset.Batch[ro
 				return err
 			}
 		}
+		select {
+		case spare <- next.rows:
+		default:
+		}
+		next.rows = nil
 	}
 	return nil
 }
@@ -169,7 +181,6 @@ func eachBlockSerial(reading io.Reader, blk block, use func(zset.Batch[row.Row])
 			if err := use(rows); err != nil {
 				return err
 			}
-			rows = nil // use may keep it
 		}
 		if blk.last {
 			return nil
