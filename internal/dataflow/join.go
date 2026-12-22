@@ -160,7 +160,8 @@ func (lg *joinLog[K, L, R]) addLeft(ix keyIndex[K, L], cnt *stateCount, copyKey 
 }
 
 // addLeftKeyed is addLeft with the keys of d's rows already computed. A
-// long batch is applied on several cores, with the same result.
+// long batch is applied on several cores, with the same result. The log
+// may keep keys: the caller must not change them after.
 func (lg *joinLog[K, L, R]) addLeftKeyed(ix keyIndex[K, L], cnt *stateCount, copyKey func(K) K, keys []K, d zset.Batch[L]) {
 	if len(d) == 0 {
 		return
@@ -169,12 +170,13 @@ func (lg *joinLog[K, L, R]) addLeftKeyed(ix keyIndex[K, L], cnt *stateCount, cop
 	if lg.unkept {
 		return
 	}
-	lg.lkeys = append(lg.lkeys, keys...)
+	lg.lkeys = appendKeys(lg.lkeys, keys)
 	lg.left = append(lg.left, d)
 }
 
 // addRightKeyed is addRight with the keys of d's rows already computed. A
-// long batch is applied on several cores, with the same result.
+// long batch is applied on several cores, with the same result. The log
+// may keep keys: the caller must not change them after.
 func (lg *joinLog[K, L, R]) addRightKeyed(ix keyIndex[K, R], cnt *stateCount, copyKey func(K) K, keys []K, d zset.Batch[R]) {
 	if len(d) == 0 {
 		return
@@ -183,8 +185,20 @@ func (lg *joinLog[K, L, R]) addRightKeyed(ix keyIndex[K, R], cnt *stateCount, co
 	if lg.unkept {
 		return
 	}
-	lg.rkeys = append(lg.rkeys, keys...)
+	lg.rkeys = appendKeys(lg.rkeys, keys)
 	lg.right = append(lg.right, d)
+}
+
+// appendKeys adds the keys of a batch to a log's keys. A log with none yet
+// (the first step since the state was saved, which is most often the only
+// one) takes the batch's keys as they are instead of copying them: the
+// caller does not use them again. Their capacity is cut to their length,
+// so a later append copies them instead of writing past them.
+func appendKeys[K any](logged, keys []K) []K {
+	if len(logged) == 0 {
+		return keys[:len(keys):len(keys)]
+	}
+	return append(logged, keys...)
 }
 
 // addRight integrates a right delta into ix and records it. What it did to

@@ -40,9 +40,9 @@ func TestTopNStateBound(t *testing.T) {
 			if node.StateSize() != 3 {
 				t.Fatalf("got %d keys", node.StateSize())
 			}
-			for groupKey, group := range node.state {
-				if len(group.rows.rows) != want || group.rows.total != int64(want) {
-					t.Fatalf("key %v: %d distinct rows and %d copies, want %d of each", groupKey, len(group.rows.rows), group.rows.total, want)
+			for groupKey, group := range node.trees {
+				if group.size != want || group.total != int64(want) {
+					t.Fatalf("key %v: %d distinct rows and %d copies, want %d of each", groupKey, group.size, group.total, want)
 				}
 			}
 		}
@@ -81,19 +81,19 @@ func TestTopNStateBound(t *testing.T) {
 		if err := replay.restoreDelta(&delta); err != nil {
 			t.Fatal(err)
 		}
-		group := replay.state[row.Make(row.Int(0))]
-		if len(replay.state) != 1 || group == nil {
+		group := replay.trees[row.Make(row.Int(0))]
+		if len(replay.trees) != 1 || group == nil {
 			t.Fatal("delta must hold just the changed key")
 		}
 		if appendOnly {
-			if len(group.rows.rows) != 1 || group.rows.total != limit {
+			if group.size != 1 || group.total != limit {
 				t.Fatal("duplicate copies exceeded the bound")
 			}
 			removal := zset.Batch[row.Row]{{Row: changes[0].Row, Weight: -1}}
 			if _, err := node.Step(t.Context(), []any{removal}); err == nil {
 				t.Fatal("accepted removal on insert-only input")
 			}
-		} else if len(group.rows.rows) != 500-limit || group.rows.rows[0].Row.Get(1).Int() != limit+1 {
+		} else if group.size != 500-limit || group.first.Row.Get(1).Int() != limit+1 {
 			t.Fatal("unexpected candidates after promotion")
 		}
 	}
@@ -114,13 +114,13 @@ func TestTopNPeerStateBound(t *testing.T) {
 			if _, err := node.Step(t.Context(), []any{batch}); err != nil {
 				t.Fatal(err)
 			}
-			group := node.state[row.Row{}]
+			group := node.trees[row.Row{}]
 			want := 1
 			if dense {
 				want = 2 + min(epoch, 1)
 			}
-			if len(group.rows.rows) != want || group.rows.total != int64(want)*10000 {
-				t.Fatalf("dense %v epoch %d: got %d entries, weight %d, want %d entries of weight 10000", dense, epoch, len(group.rows.rows), group.rows.total, want)
+			if group.size != want || group.total != int64(want)*10000 {
+				t.Fatalf("dense %v epoch %d: got %d entries, weight %d, want %d entries of weight 10000", dense, epoch, group.size, group.total, want)
 			}
 		}
 	}

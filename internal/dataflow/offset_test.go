@@ -30,7 +30,7 @@ func TestOffsetWeightedRuns(t *testing.T) {
 	other := row.Make(row.Int(2), row.Int(3))
 	node := newNode()
 	got := step(node, zset.Batch[row.Row]{{Row: first, Weight: copies}, {Row: other, Weight: 1}})
-	if len(got) != 3 || len(node.state[key(first)].rows.rows) != 1 {
+	if len(got) != 3 || node.trees[key(first)].size != 1 {
 		t.Fatal("expected three runs across two bags")
 	}
 	var full, delta bytes.Buffer

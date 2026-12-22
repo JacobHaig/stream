@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"unsafe"
 
 	"github.com/uhstray-io/stream/row"
@@ -110,8 +111,33 @@ type stateWriter struct {
 
 const stateChunk = 64 << 10
 
+// stateBuffers keeps the chunk buffers of state writers. A running
+// pipeline writes the state of its changed nodes after every epoch, and a
+// buffer grown to a chunk for each of them would be most of what saving
+// costs in allocations. A sync.Pool does not fit: a buffer put back once
+// an epoch sits in the private slot of one processor, where the next
+// epoch's writers, on other processors, do not find it. At most
+// keptStateBuffers are kept, and a buffer that one long string grew far
+// past a chunk is dropped instead.
+var stateBuffers struct {
+	sync.Mutex
+	free [][]byte
+}
+
+const keptStateBuffers = 16
+
 func newStateWriter(dst io.Writer) *stateWriter {
-	return &stateWriter{b: append(make([]byte, 0, 4096), stateMagic, stateVersion), dst: dst}
+	stateBuffers.Lock()
+	var buffer []byte
+	if last := len(stateBuffers.free) - 1; last >= 0 {
+		buffer = stateBuffers.free[last]
+		stateBuffers.free = stateBuffers.free[:last]
+	}
+	stateBuffers.Unlock()
+	if buffer == nil {
+		buffer = make([]byte, 0, stateChunk+stateChunk/4)
+	}
+	return &stateWriter{b: append(buffer[:0], stateMagic, stateVersion), dst: dst}
 }
 
 // spill writes the buffer out once it holds a chunk.
@@ -148,8 +174,17 @@ func (w *stateWriter) bool(v bool) {
 }
 
 // close writes what is still buffered and returns the first write error.
+// The writer cannot be used after it.
 func (w *stateWriter) close() error {
 	w.write()
+	if cap(w.b) >= stateChunk && cap(w.b) <= 2*stateChunk {
+		stateBuffers.Lock()
+		if len(stateBuffers.free) < keptStateBuffers {
+			stateBuffers.free = append(stateBuffers.free, w.b[:0])
+		}
+		stateBuffers.Unlock()
+	}
+	w.b = nil
 	return w.err
 }
 

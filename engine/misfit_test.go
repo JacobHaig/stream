@@ -59,9 +59,13 @@ func TestARecomputeWhoseStateDoesNotFit(t *testing.T) {
 		return func(t *testing.T, testLake *lake) {
 			editCommit(t, testLake, "misfit", func(manifest *stateManifest) {
 				index := slices.IndexFunc(manifest.Nodes, func(node nodeManifest) bool { return node.Table == table })
-				node := manifest.Nodes[index]
-				key := nodeKey(node.Files[0].Epoch, node.ID)
+				node := &manifest.Nodes[index]
 				content := bytes.Repeat([]byte{0xff}, node.Files[0].Size)
+				if node.Files[0].Data != nil { // a small snapshot rides in the manifest
+					node.Files[0].Data = content
+					return
+				}
+				key := nodeKey(node.Files[0].Epoch, node.ID)
 				if err := ckptBucket(t, testLake.ckpt, "misfit").Put(t.Context(), key, bytes.NewReader(content)); err != nil {
 					t.Fatal(err)
 				}
