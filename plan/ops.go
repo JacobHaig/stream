@@ -8,6 +8,7 @@ import (
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // op is a bound, compiled plan node. Compilation is pure; add builds the
@@ -163,7 +164,7 @@ const absent = 1 << 30
 // narrowOp returns an op that sets the columns of in that are not in keep
 // to NULL, so that state built on the rows (join indexes) holds less. The
 // schema does not change.
-func narrowOp(in *op, keep []bool) *op {
+func narrowOp(in *op, keep []bool, combine bool) *op {
 	pos := make([]int, len(keep))
 	var names []string
 	for i, k := range keep {
@@ -182,6 +183,10 @@ func narrowOp(in *op, keep []bool) *op {
 	o.rel.live = false
 	o.explain = newExplain("narrow", detail, in.schema, in)
 	o.add = func(g *gctx, ids []dataflow.NodeID) dataflow.NodeID {
+		if combine {
+			node := dataflow.NewExpand(ids[0], func(batch zset.Batch[row.Row]) zset.Batch[row.Row] { return narrowChanges(batch, pos) })
+			return g.node(o.explain, rowNode(node, o.inputs, fixed(o.schema), detail))
+		}
 		narrow := func(r row.Row) row.Row { return row.Project(r, pos) }
 		m := dataflow.NewMap(ids[0], narrow).Parallel(func() func(row.Row) row.Row { return narrow })
 		return g.node(o.explain, rowNode(m, o.inputs, fixed(o.schema), detail))

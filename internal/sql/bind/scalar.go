@@ -76,6 +76,7 @@ func (set *scalarJoins) bind(queryBinder *binder, scalar *ast.Subquery, from ast
 			return null
 		}
 	}
+	join.Scalar = true
 	set.joins = append(set.joins, join)
 	set.hidden = append(set.hidden, name)
 	value := plan.Col{Name: name, Pos: queryBinder.pos(scalar.Pos())}

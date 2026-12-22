@@ -83,6 +83,9 @@ func writeNode(b *strings.Builder, n Node) {
 		if n.On != nil {
 			b.WriteString(" ON " + str(n.On))
 		}
+		if n.PassIf != nil {
+			b.WriteString(" OR KEEP LEFT IF " + str(n.PassIf))
+		}
 		b.WriteString(")")
 	case *Join:
 		writeNode(b, *n)

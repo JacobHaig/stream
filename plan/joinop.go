@@ -7,6 +7,7 @@ import (
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/lineage"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // side is where the columns of an expression come from.
@@ -48,6 +49,9 @@ func shift(cols []int, by int) []int {
 type joinPlan struct {
 	kind         JoinKind
 	lookup       bool
+	scalar       bool
+	passIf       Expr
+	pass         func(row.Row) bool
 	l, r         *op
 	lw, rw       int
 	lkeys, rkeys []bexpr // pairs, bound against l and r
@@ -88,6 +92,20 @@ func (c *compiler) joinOp(j Join, above []Expr) (*op, error) {
 	jp.comb = rel{cols: append(append([]relCol(nil), l.rel.cols...), r.rel.cols...)}.withEmpty(l.rel, r.rel)
 	semi := jp.kind == SemiJoin || jp.kind == AntiJoin
 
+	jp.scalar = j.Scalar
+	if j.PassIf != nil {
+		if !semi {
+			return nil, bindErr("only a semi or anti join can pass rows independently of matches")
+		}
+		bound, err := bindExpr(j.PassIf, l.rel)
+		if err != nil {
+			return nil, err
+		}
+		if bound.kind != row.KindBool && bound.kind != row.KindNull {
+			return nil, bindErr("WHERE %s: the condition is %s, want boolean", j.PassIf, sqlType(bound.kind))
+		}
+		jp.passIf, jp.pass = j.PassIf, bound.pred()
+	}
 	var pushL, pushR, rest []Expr
 	// ON: equi-key pairs, pushdown, residual.
 	for _, e := range conjuncts(j.On) {
@@ -99,7 +117,7 @@ func (c *compiler) joinOp(j Join, above []Expr) (*op, error) {
 			continue
 		}
 		switch s := sideOf(cols, jp.lw); {
-		case s == sideLeft && (jp.kind == InnerJoin || jp.kind == RightJoin || jp.kind == SemiJoin) && !jp.lookup:
+		case s == sideLeft && (jp.kind == InnerJoin || jp.kind == RightJoin || jp.kind == SemiJoin && jp.pass == nil) && !jp.lookup:
 			pushL = append(pushL, e)
 		case s == sideRight && (jp.kind == InnerJoin || jp.kind == LeftJoin || semi):
 			pushR = append(pushR, e)
@@ -253,6 +271,9 @@ func (jp *joinPlan) detail() string {
 	if len(jp.keyText) == 0 {
 		b.WriteString(" (no equality keys: every pair is compared)")
 	}
+	if jp.passIf != nil {
+		b.WriteString(" OR KEEP LEFT IF " + str(jp.passIf))
+	}
 	return b.String()
 }
 
@@ -301,6 +322,10 @@ func (jp *joinPlan) op(out rel) *op {
 	lw, rw := jp.lw, jp.rw
 	lk, rk := jp.lcols, jp.rcols
 	var resL, resR []int
+	if jp.passIf != nil {
+		resL = exprCols(jp.passIf, jp.l.rel)
+		o.indirect = append(o.indirect, condDeps(jp.passIf, jp.l.rel, 0, lineage.Filter)...)
+	}
 	for _, e := range jp.resid {
 		for _, c := range exprCols(e, jp.comb) {
 			if c < lw {
@@ -322,11 +347,11 @@ func (jp *joinPlan) op(out rel) *op {
 			rn = needOf(rw, rk, resR)
 		}
 		if ln != nil && !needAll(ln) && !jp.lookup {
-			o.inputs[0] = narrowOp(o.inputs[0], ln)
+			o.inputs[0] = narrowOp(o.inputs[0], ln, jp.scalar || jp.pass != nil)
 			o.explain.Children[0] = o.inputs[0].explain
 		}
 		if rn != nil && !needAll(rn) {
-			o.inputs[1] = narrowOp(o.inputs[1], rn)
+			o.inputs[1] = narrowOp(o.inputs[1], rn, false)
 			o.explain.Children[1] = o.inputs[1].explain
 		}
 		return [][]bool{ln, rn}
@@ -420,6 +445,7 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID, expire func() (func(row.Row) bo
 	case SemiJoin, AntiJoin:
 		n := dataflow.NewSemiJoin(jp.kind == AntiJoin, li, ri, lk, rk)
 		n.SharedKeys()
+		n.PassIf(jp.pass)
 		switch {
 		case resid != nil:
 			n.WithMatch(match)
@@ -473,6 +499,9 @@ func (jp *joinPlan) node(li, ri dataflow.NodeID, expire func() (func(row.Row) bo
 	mode := map[JoinKind]dataflow.JoinMode{InnerJoin: dataflow.InnerJoin, LeftJoin: dataflow.LeftJoin, FullJoin: dataflow.FullJoin}[jp.kind]
 	n := dataflow.NewJoin(mode, li, ri, lk, rk, pair, leftOnly, rightOnly)
 	n.SharedKeys()
+	if jp.scalar && jp.kind == LeftJoin && resid == nil {
+		n.ScalarRight()
+	}
 	if expire != nil {
 		n.ExpireWith(expire)
 	}
@@ -522,4 +551,30 @@ func joinRows(pick []int, truncLeft, truncRight func(row.Row) row.Row, leftWidth
 	return build,
 		func(left row.Row) row.Row { return build(left, row.Row{}) },
 		func(right row.Row) row.Row { return build(row.Row{}, right) }
+}
+
+// Dropping unused columns can make many outer rows equal. Combine their
+// weights before probing and logging them. Cap the scratch index so a
+// batch of distinct rows never needs another index as large as the join.
+// Output order is first occurrence within each group of distinct rows.
+func narrowChanges(batch zset.Batch[row.Row], positions []int) zset.Batch[row.Row] {
+	const limit = 4096
+	out := make(zset.Batch[row.Row], 0, len(batch))
+	seen := make(map[row.Row]int, min(len(batch), limit))
+	var arena row.Arena
+	for _, change := range batch {
+		projected := arena.Key(change.Row, positions)
+		if index, ok := seen[projected]; ok {
+			out[index].Weight += change.Weight
+			continue
+		}
+		if len(seen) == limit {
+			clear(seen)
+		}
+		// A stored row must not pin the arena of temporary lookup keys.
+		change.Row = projected.Clone()
+		seen[change.Row] = len(out)
+		out = append(out, change)
+	}
+	return slices.DeleteFunc(out, func(change zset.Change[row.Row]) bool { return change.Weight == 0 })
 }

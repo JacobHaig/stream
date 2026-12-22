@@ -3,6 +3,7 @@ package dataflow
 import (
 	"context"
 	"io"
+	"slices"
 
 	"github.com/uhstray-io/stream/zset"
 )
@@ -15,6 +16,7 @@ type SemiJoinNode[T, U, K comparable] struct {
 	nodeBase
 	keySharing[K]
 	anti  bool
+	pass  func(T) bool
 	lk    func(T) K
 	rk    func(U) K
 	left  index[K, T]
@@ -25,6 +27,10 @@ type SemiJoinNode[T, U, K comparable] struct {
 	counts    stateCount      // what the last Step did to the three maps
 	expiry    joinExpiry[T, U]
 }
+
+// PassIf accepts left rows independently of the join. These rows never
+// enter the index, so later membership changes cannot emit them again.
+func (join *SemiJoinNode[T, U, K]) PassIf(pass func(T) bool) { join.pass = pass }
 
 // WithMatch sets a residual predicate: a left row matches a right row with
 // the same key only when match returns true. The right rows are then kept,
@@ -75,10 +81,15 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 		return nil, err
 	}
 	if n.match != nil {
-		out := n.stepResidual(dl, dr)
+		kept, pending := n.partition(nil, dl)
+		out := n.stepResidual(pending, dr)
+		if len(kept) > 0 {
+			out = append(kept, out...)
+		}
 		n.dropExpired()
 		return out, nil
 	}
+	var out zset.Batch[T]
 	var keys keyOrder[K]
 	dR := map[K]int64{}
 	for _, c := range dr {
@@ -86,12 +97,6 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 		dR[k] += c.Weight
 		keys.add(k)
 	}
-	// The key of a left row is wanted twice, to test it and to index it.
-	leftKeys := make([]K, len(dl))
-	for i, c := range dl {
-		leftKeys[i] = n.lk(c.Row)
-	}
-	var out zset.Batch[T]
 	// Keys whose match status flips emit or retract all their old left rows.
 	for _, k := range keys.keys {
 		old, now := n.right[k] > 0, n.right[k]+dR[k] > 0
@@ -106,6 +111,14 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 			out = append(out, zset.Change[T]{Row: l.Row, Weight: sign * l.Weight})
 		}
 	}
+	out, dl = n.partition(out, dl)
+	// The key of a left row is wanted twice, to test it and to index it.
+	leftKeys := make([]K, len(dl))
+	for i, c := range dl {
+		leftKeys[i] = n.lk(c.Row)
+	}
+	// Integrate before writing into the space occupied by pending rows.
+	addBatchKeyed(n.left, &n.counts, n.copyKey, leftKeys, dl)
 	// New left rows pass when their key matches (semi) or does not (anti)
 	// in the new state.
 	for i, c := range dl {
@@ -114,7 +127,6 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 			out = append(out, c)
 		}
 	}
-	addBatchKeyed(n.left, &n.counts, n.copyKey, leftKeys, dl)
 	// A weight in right is never 0, so an old of 0 means the key was not
 	// there, and t != old means this Step wrote a new weight. Assigning
 	// replaces the key in the map, so it takes a key to keep each time.
@@ -131,6 +143,31 @@ func (n *SemiJoinNode[T, U, K]) Step(_ context.Context, inputs []any) (any, erro
 		}
 	}
 	return out, nil
+}
+
+// partition keeps rows that already pass at the front of the output
+// buffer. The remaining rows occupy its spare capacity in input order.
+// Once indexed, each pending row can produce at most one output, so
+// writing those outputs in order cannot overwrite an unread row.
+func (join *SemiJoinNode[T, U, K]) partition(out, left zset.Batch[T]) (zset.Batch[T], zset.Batch[T]) {
+	if join.pass == nil || len(left) == 0 {
+		return out, left
+	}
+	out = slices.Grow(out, len(left))
+	end := len(out) + len(left)
+	scratch := out[:end]
+	start := end
+	for _, change := range left {
+		if join.pass(change.Row) {
+			out = append(out, change)
+		} else {
+			start--
+			scratch[start] = change
+		}
+	}
+	pending := scratch[start:]
+	slices.Reverse(pending)
+	return out, pending
 }
 
 // stepResidual is Step with a residual predicate.

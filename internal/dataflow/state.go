@@ -459,16 +459,18 @@ func putBatches[T any](w *stateWriter, bs []zset.Batch[T], tc codec[T]) {
 }
 
 // putKeyedBatches writes batches as one list of changes, each with its
-// key: keys[i] is the key of the i-th change of the batches in order.
-func putKeyedBatches[K, T any](w *stateWriter, bs []zset.Batch[T], keys []K, kc codec[K], tc codec[T]) {
-	w.count(len(keys))
-	i := 0
-	for _, b := range bs {
-		for j := range b {
-			kc.put(w, &keys[i])
-			tc.put(w, &b[j].Row)
-			w.varint(b[j].Weight)
-			i++
+// key. Keeping keys by batch avoids copying prior epochs on append.
+func putKeyedBatches[K, T any](w *stateWriter, bs []zset.Batch[T], keys [][]K, kc codec[K], tc codec[T]) {
+	count := 0
+	for _, batch := range bs {
+		count += len(batch)
+	}
+	w.count(count)
+	for index, batch := range bs {
+		for j := range batch {
+			kc.put(w, &keys[index][j])
+			tc.put(w, &batch[j].Row)
+			w.varint(batch[j].Weight)
 		}
 	}
 }

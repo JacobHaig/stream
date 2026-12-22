@@ -290,6 +290,11 @@ type Join struct {
 	Kind        JoinKind
 	On          Expr
 	Lookup      bool
+	// Scalar selects the probe order for a left join against a scalar subquery.
+	Scalar bool
+	// PassIf keeps a left row when this condition is true, regardless
+	// of the membership test. Only for semi and anti joins.
+	PassIf Expr
 }
 
 // Union is UNION ALL. Inputs must have the same number of columns, with

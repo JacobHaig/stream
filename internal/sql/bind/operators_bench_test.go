@@ -56,6 +56,10 @@ func BenchmarkOperators(b *testing.B) {
 					name = "Update1pct"
 				}
 				b.Run(name, func(b *testing.B) {
+					switch query.name {
+					case "Scalar", "Correlated", "OrIn", "OrExists":
+						defer sampleHeap(b)()
+					}
 					count := size
 					if count == 0 {
 						count = 1010000
