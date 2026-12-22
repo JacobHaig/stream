@@ -41,19 +41,39 @@ type Field struct {
 	Value Value
 }
 
+// NestedBuilder reuses scratch space for arrays, structs and maps. Each
+// result owns its payload. The zero value is ready for use. Like Builder,
+// a NestedBuilder is for use by one goroutine at a time.
+type NestedBuilder struct {
+	items Builder
+	order []int
+}
+
 // Array returns an Array value holding the elements, in order.
 func Array(elements ...Value) Value {
-	var builder Builder
+	var builder NestedBuilder
+	return builder.Array(elements...)
+}
+
+// Array is like Array and reuses the builder's scratch space.
+func (builder *NestedBuilder) Array(elements ...Value) Value {
+	builder.items.Reset()
 	for _, element := range elements {
-		builder.Append(element)
+		builder.items.Append(element)
 	}
-	return nestedValue(KindArray, len(elements), builder.Row())
+	return builder.value(KindArray, len(elements))
 }
 
 // Struct returns a Struct value holding the fields, in order. It panics
 // when a name is empty or repeated.
 func Struct(fields ...Field) Value {
-	var builder Builder
+	var builder NestedBuilder
+	return builder.Struct(fields...)
+}
+
+// Struct is like Struct and reuses the builder's scratch space.
+func (builder *NestedBuilder) Struct(fields ...Field) Value {
+	builder.items.Reset()
 	for index, field := range fields {
 		if field.Name == "" {
 			panic("row: a struct field has no name")
@@ -63,20 +83,28 @@ func Struct(fields ...Field) Value {
 				panic("row: struct field " + field.Name + " is repeated")
 			}
 		}
-		builder.Append(String(field.Name))
-		builder.Append(field.Value)
+		builder.items.Append(String(field.Name))
+		builder.items.Append(field.Value)
 	}
-	return nestedValue(KindStruct, len(fields), builder.Row())
+	return builder.value(KindStruct, len(fields))
 }
 
 // Map returns a Map value of the entries keys[i] to values[i], sorted by
 // key. It panics when the lengths differ, or when a key is NULL or the
 // same as another key (Compare).
 func Map(keys, values []Value) Value {
+	var builder NestedBuilder
+	return builder.Map(keys, values)
+}
+
+// Map is like Map and reuses the builder's scratch space.
+func (builder *NestedBuilder) Map(keys, values []Value) Value {
+	builder.items.Reset()
 	if len(keys) != len(values) {
 		panic("row: Map needs as many values as keys")
 	}
-	order := make([]int, len(keys))
+	builder.order = slices.Grow(builder.order[:0], len(keys))[:len(keys)]
+	order := builder.order
 	for index := range order {
 		if keys[index].IsNull() {
 			panic("row: a map key is NULL")
@@ -84,21 +112,20 @@ func Map(keys, values []Value) Value {
 		order[index] = index
 	}
 	slices.SortFunc(order, func(left, right int) int { return Compare(keys[left], keys[right]) })
-	var builder Builder
 	for place, index := range order {
 		if place > 0 && Compare(keys[order[place-1]], keys[index]) == 0 {
 			panic("row: map key " + keys[index].String() + " is repeated")
 		}
-		builder.Append(keys[index])
-		builder.Append(values[index])
+		builder.items.Append(keys[index])
+		builder.items.Append(values[index])
 	}
-	return nestedValue(KindMap, len(keys), builder.Row())
+	return builder.value(KindMap, len(keys))
 }
 
-// nestedValue returns a value of kind holding count items as items.
-func nestedValue(kind Kind, count int, items Row) Value {
-	payload := binary.AppendUvarint(make([]byte, 0, binary.MaxVarintLen64+len(items.enc)), uint64(count))
-	return Value{kind: kind, s: string(append(payload, items.enc...))}
+func (builder *NestedBuilder) value(kind Kind, count int) Value {
+	var prefix [binary.MaxVarintLen64]byte
+	size := binary.PutUvarint(prefix[:], uint64(count))
+	return Value{kind: kind, s: builder.items.encode(nil, prefix[:size])}
 }
 
 // parts splits a nested payload into its count and its items. The payload
