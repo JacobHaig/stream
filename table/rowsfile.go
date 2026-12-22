@@ -161,7 +161,7 @@ func (b *rowsBody) encode(encoder *partEncoder, i int) (p encodedPart) {
 	if i == 0 {
 		data = rowblock.AppendHeader(data)
 	}
-	encoder.keep = encoder.keep[:0]
+	encoder.keep = slices.Grow(encoder.keep[:0], len(part))
 	for _, c := range part {
 		if c.Weight == 0 {
 			continue
