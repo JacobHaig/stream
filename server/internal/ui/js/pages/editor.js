@@ -280,6 +280,11 @@ export async function mount(ctx) {
     onField,
     onPreview: preview,
     onOutput: canvas.changeOutput,
+    onFind: () => openCommands('find'),
+    onPick(id) {
+      canvas.focus(id);
+      if (narrow.matches) editSelection();
+    },
     onDelete(id) { canvas.select(id); canvas.deleteSelected(); },
     onEscape: returnToStep,
     onConnect(port) { openCommands('input', port); },

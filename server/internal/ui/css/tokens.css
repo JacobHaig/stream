@@ -44,7 +44,7 @@
   --weight-semibold: 600;
   --weight-bold: 700;
 
-  --tracking-tight: -.015em;
+  --tracking-tight: -.025em;
   --tracking-normal: 0;
   --tracking-wide: .06em;
 
@@ -100,7 +100,7 @@
 
   /* ---- surfaces --------------------------------------------------------- */
 
-  --surface-page: light-dark(#f4f6f9, #0b0e13);
+  --surface-page: light-dark(#f2f5f9, #0b1019);
   --surface-sunken: light-dark(#eceff4, #080b0f);
   --surface-panel: light-dark(#ffffff, #121820);
   --surface-raised: light-dark(#f7f9fb, #182029);
@@ -112,20 +112,20 @@
   /* ---- borders ---------------------------------------------------------- */
 
   --border-subtle: light-dark(#edf0f4, #1a222c);
-  --border: light-dark(#dde2e9, #26313d);
+  --border: light-dark(#d6dee9, #303d50);
   --border-strong: light-dark(#c3ccd7, #3a4858);
   /* A line that carries meaning rather than decorating: the only edge a
      button or an input has, and a chart's zero axis. WCAG 1.4.11 asks 3:1
      of it, which a hairline between two table rows does not owe. */
-  --border-control: light-dark(#818a9b, #5e6b7d);
+  --border-control: light-dark(#758196, #72839c);
 
   /* ---- text ------------------------------------------------------------- */
 
   /* Every one of these clears 4.5:1 on --surface-page and --surface-panel. */
   --text-primary: light-dark(#111823, #e8edf4);
   --text-secondary: light-dark(#3a4653, #b6c2d1);
-  --text-muted: light-dark(#596577, #8d9cb0);
-  --text-faint: light-dark(#606d7c, #8d9cb0);
+  --text-muted: light-dark(#506079, #a1b0c5);
+  --text-faint: light-dark(#566780, #98a9c1);
   --text-inverse: light-dark(#ffffff, #0b0e13);
   /* A filled button is bright in dark and deep in light, so its label flips
      with it: white on the light theme's blue, near-black on the dark
@@ -134,10 +134,10 @@
 
   /* ---- accent ----------------------------------------------------------- */
 
-  --accent: light-dark(#1f58d0, #6aa8ff);
-  --accent-solid: light-dark(#2563eb, #3d85f5);
+  --accent: light-dark(#184cbd, #88b8ff);
+  --accent-solid: light-dark(#1956d4, #72aaff);
   --accent-hover: light-dark(#1b4cb8, #85b8ff);
-  --accent-soft: light-dark(#e8effd, #16233a);
+  --accent-soft: light-dark(#e3edff, #192d4c);
   --accent-border: light-dark(#bcd0f6, #2d4874);
 
   /* ---- focus ------------------------------------------------------------ */
@@ -179,7 +179,7 @@
   --status-ok-border: light-dark(#a9dec6, #1d4a36);
 
   --status-running-fg: light-dark(#1b55cc, #6aa8ff);
-  --status-running-solid: light-dark(#2563eb, #3d85f5);
+  --status-running-solid: light-dark(#1956d4, #72aaff);
   --status-running-soft: light-dark(#e6eefd, #11213a);
   --status-running-border: light-dark(#b6cdf7, #1e3c66);
 

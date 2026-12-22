@@ -3,7 +3,7 @@
 // ?column=NAME opens the column panel beside the Schema tab: the column's
 // type and where its values come from and go to.
 
-import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, toMs, esc, clear, sum, plural, KIND_LABEL, pipelineHref, tableHref, updateHref } from '../util.js';
+import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, toMs, esc, clear, sum, plural, pipelineHref, tableHref, updateHref } from '../util.js';
 import * as api from '../api.js';
 import { lineChart, barChart, meter } from '../charts.js';
 import { renderDAG, framePipelines } from '../dag.js';
@@ -123,16 +123,18 @@ export async function mount(ctx) {
     const st = t.stats || {};
     const versions = t.versions || [];
     const lastDec = (t.decisions || [])[0];
+    const issues = (t.quality || []).filter(entry => ['warn', 'breach'].includes(entry.status));
     const head = h('div', { class: 'page-head' },
       h('div', null,
-        eyebrow('table', [KIND_LABEL[t.kind] || t.kind, t.kind ? ' · ' : null, 'in pipeline ', pipelineLink(pname)]),
-        h('h1', null, t.name, kindChip(t.kind), layerChip(t.layer)),
+        eyebrow('table', [kindChip(t.kind), ' in pipeline ', pipelineLink(pname)]),
+        h('h1', null, t.name, layerChip(t.layer)),
         h('div', { class: 'sub' },
-          h('span', null, st.last_commit ? `last commit ${fmtAgo(st.last_commit)}` : 'never committed'),
+          issues.map(entry => h('span', { class: 'badge ' + QUALITY_BADGE[entry.status], title: entry.detail || null },
+            entry.name + ' · ' + entry.status)),
           (t.upstream || []).length ? h('span', null, 'reads ', (t.upstream || []).map((u) => u.replace(/^source:/, '')).join(', ')) : null)));
 
     const kpis = h('div', { class: 'kpis' },
-      kpi('Rows', fmtNum(st.rows), { d: st.rows != null ? plural(st.rows, 'row') : '' }),
+      kpi('Rows', fmtNum(st.rows), { d: st.rows == null ? 'No count recorded' : h('a', { href: tableHref(pname, tname, { tab: 'preview' }) }, 'Preview rows') }),
       kpi('Size on disk', fmtBytes(st.bytes), { d: plural(st.files || 0, 'file') }),
       kpi('Versions', fmtNum(st.versions ?? versions.length), { d: versions[0] ? `latest v${versions[0].version} · ${versions[0].operation || ''}` : '' }),
       kpi('Last commit', st.last_commit ? fmtAgo(st.last_commit) : '—', { d: st.last_commit ? fmtTime(st.last_commit, true) : '' }),
@@ -390,9 +392,9 @@ function qualityCard(dimensions) {
   return card('Quality', table([
     { label: 'Dimension', render: (d) => h('span', { class: 'name' }, d.name) },
     { label: 'Status', render: (d) => h('span', { class: 'badge ' + (QUALITY_BADGE[d.status] || 'outline'), title: d.detail || null }, d.status) },
-    { label: 'Declared by', render: (d) => (d.rules.length ? h('div', null, d.rules.map((rule) => h('div', { class: 'mono', title: rule.source }, ruleText(rule)))) : h('span', { class: 'muted' }, 'nothing declared')) },
-    { label: 'Last measured', render: (d) => (d.detail ? d.detail : h('span', { class: 'muted' }, '—')) },
-  ], dimensions, { compact: true }), { flush: true, hint: 'from the contract, expectations, gates and freshness bound' });
+    { label: 'Declared by', wide: true, render: (d) => (d.rules.length ? h('div', null, d.rules.map((rule) => h('div', { class: 'mono', title: rule.source }, ruleText(rule)))) : h('span', { class: 'muted' }, 'nothing declared')) },
+    { label: 'Last measured', wide: true, render: (d) => (d.detail ? d.detail : h('span', { class: 'muted' }, '—')) },
+  ], dimensions, { records: true, compact: true }), { flush: true, hint: 'from the contract, expectations, gates and freshness bound' });
 }
 
 function schemaTimeline(t) {

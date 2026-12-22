@@ -52,7 +52,7 @@ async function checkStyles() {
       { id: 'customers', name: 'customers', kind: 'auto_cdc', layer: 'silver', status: 'completed', rows: 4 },
     ],
     edges: [{ from: 'raw', to: 'orders', rows: 10 }, { from: 'orders', to: 'customers', rows: 4 }],
-  }, { pipeline: 'ingest' });
+  }, { pipeline: 'ingest', selected: 'orders' });
   check(tables.classList.contains('dag-tables'), 'The table style is not the default');
   const tableNodes = [...tables.querySelectorAll('.nodes > .node')];
   check(tableNodes.length === 3, 'Missing table nodes');
@@ -69,6 +69,13 @@ async function checkStyles() {
   check(tableLegend.textContent.includes('Streaming table') && tableLegend.textContent.includes('Source'), 'The table legend misses kinds or the source');
   check(!tableLegend.querySelector('.lg-shape-pipeline'), 'The table legend shows the pipeline shape');
   check(pipelineLegend !== tableLegend.textContent, 'The two legends are the same');
+
+  tables.style.width = '280px';
+  await frame();
+  const selected = table.getBoundingClientRect();
+  const graph = tables.getBoundingClientRect();
+  check(selected.left >= graph.left && selected.right < graph.right - 48,
+    'The selected table must start in view beside the zoom controls');
 }
 
 // ---- frames --------------------------------------------------------------------------

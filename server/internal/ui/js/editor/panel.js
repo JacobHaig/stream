@@ -8,7 +8,7 @@
 import { h, clear } from '../util.js';
 import * as api from '../api.js';
 import { field as fieldRowOf, exprInput, emptyState, typeTag, icon } from '../components.js';
-import { kindOf, editable, projectRoot, expectationRules } from './model.js';
+import { kindOf, editable, projectRoot, expectationRules, summary } from './model.js';
 import { attachCompletion, columnName } from './completion.js';
 import { expandField, inputColumns, sideName } from './expanded.js';
 
@@ -31,6 +31,8 @@ export function createPanel(host, handlers) {
   });
 
   function draw(refresh = false) {
+    // A validation response must not remove a focused step shortcut.
+    if (refresh && !node && host.contains(document.activeElement)) return;
     const typing = whereTheCaretIs();
     const kind = node && kindOf(node.kind);
     // Keep expression editors and fieldless steps' actions connected
@@ -45,8 +47,24 @@ export function createPanel(host, handlers) {
       clear(host);
     }
     if (!node) {
-      host.append(emptyState('Step settings',
-        'Select a step to edit its fields and preview its rows.'));
+      const steps = handlers.getDocument().nodes || [];
+      if (!steps.length) {
+        host.append(emptyState('Step settings', 'Add a source to start building your pipeline.'));
+        return;
+      }
+      // Keep this list bounded even when most of the graph is off screen.
+      const limit = 6;
+      host.append(h('div', { class: 'ed-panel-head' },
+        h('h2', null, 'Select a step'),
+        h('p', null, 'Edit its settings and preview its rows.')),
+        h('div', { class: 'ed-shortcuts' }, steps.slice(0, limit).map(step => {
+          const spec = kindOf(step.kind);
+          return h('button', { type: 'button', class: 'ed-shortcut', onclick: () => handlers.onPick(step.id) },
+            h('b', null, spec?.label || step.kind),
+            h('span', { class: 'mono' }, handlers.tableLabel(step) ?? summary(step)));
+        })),
+        h('button', { type: 'button', class: 'btn', onclick: handlers.onFind },
+          steps.length > limit ? 'Search all ' + steps.length + ' steps' : 'Find a step'));
       return;
     }
     const found = result && result.nodes[node.id];

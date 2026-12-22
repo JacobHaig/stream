@@ -4,7 +4,7 @@
 // Everything but the sample comes from one request; the sample is read only
 // when its tab is opened, because it reads the table's files.
 
-import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, plural, typeFamily, KIND_LABEL, pipelineHref, tableHref } from '../util.js';
+import { h, fill, fmtNum, fmtBytes, fmtTime, fmtAgo, plural, typeFamily, pipelineHref, tableHref } from '../util.js';
 import * as api from '../api.js';
 import { renderDAG } from '../dag.js';
 import { kpi, card, table, tabs, kindChip, typeTag, pipelineLink, eyebrow, errorBox, skeleton } from '../components.js';
@@ -49,11 +49,10 @@ export async function mount(ctx) {
     const st = d.stats;
     const head = h('div', { class: 'page-head' },
       h('div', null,
-        eyebrow('table', [KIND_LABEL[d.type] || d.type, d.type ? ' · ' : null, 'in catalog ', `${d.catalog}.${d.schema}`]),
-        h('h1', null, h('span', null, h('span', { class: 'muted' }, `${d.catalog}.${d.schema}.`), d.name), kindChip(d.type)),
+        eyebrow('table', [kindChip(d.type), ' in catalog']),
+        h('h1', null, h('span', null, h('span', { class: 'muted' }, `${d.catalog}.${d.schema}.`), d.name)),
         h('div', { class: 'sub' },
           d.pipeline ? h('span', null, 'Pipeline ', pipelineLink(d.pipeline)) : h('span', null, 'No owning pipeline'),
-          h('span', null, st.last_commit ? `last commit ${fmtAgo(st.last_commit)}` : 'never committed'),
           d.format ? h('span', null, 'format ', d.format) : null,
           d.comment ? h('span', { class: 'muted' }, d.comment) : null)),
       h('div', { class: 'actions' },
@@ -63,7 +62,8 @@ export async function mount(ctx) {
         d.pipeline ? h('a', { class: 'btn', href: tableHref(d.pipeline, d.name) }, 'Pipeline view') : null));
 
     const kpis = h('div', { class: 'kpis' },
-      kpi('Rows', fmtNum(st.rows), { d: st.rows != null ? plural(st.rows, 'row') : 'the log does not say' }),
+      kpi('Rows', fmtNum(st.rows), { d: st.rows == null ? 'No count recorded' :
+        h('a', { href: `#/catalog/${enc(d.catalog)}/${enc(d.schema)}/${enc(d.name)}?tab=sample` }, 'Sample rows') }),
       kpi('Size on disk', fmtBytes(st.bytes), { d: plural(st.files || 0, 'file') }),
       kpi('Versions', fmtNum(st.versions ?? d.versions.length), { d: d.versions[0] ? `latest v${d.versions[0].version} · ${d.versions[0].operation || ''}` : 'no commit yet' }),
       kpi('Last commit', st.last_commit ? fmtAgo(st.last_commit) : '—', { d: st.last_commit ? fmtTime(st.last_commit, true) : '' }),

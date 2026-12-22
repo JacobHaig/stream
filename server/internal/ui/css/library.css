@@ -108,7 +108,7 @@
 }
 
 @media (max-width: 1050px) {
-  .ed-library-list { max-height: clamp(144px, 28dvh, 240px); }
+  .ed-library-list { max-height: clamp(132px, 18dvh, 180px); }
   .ed-library-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); }
   .ed-library-bar .input { height: 44px; font-size: var(--text-lg); }
   .ed-library-bar .btn { width: 44px; }

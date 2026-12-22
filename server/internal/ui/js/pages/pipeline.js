@@ -115,7 +115,7 @@ export async function mount(ctx) {
         h('span', null, triggerText(p.trigger)),
         p.compute ? h('span', null, 'compute ', h('b', null, p.compute)) : null,
         h('span', null, cur ? `update #${cur.id} running` : p.next_check ? 'next check ' + fmtIn(p.next_check) : 'no check scheduled'),
-        h('span', null, p.origin === 'sql' ? p.path || 'SQL pipeline' : 'Go pipeline'),
+        h('span', null, p.origin === 'sql' ? (p.path === '.' ? 'Project root' : p.path || 'SQL pipeline') : 'Go pipeline'),
         p.upstreams.length ? h('span', null, 'reads from ', p.upstreams.flatMap((u, i) => [i ? ', ' : '', pipelineLink(u)])) : null,
         downstreams.length ? h('span', null, 'read by ', downstreams.flatMap((u, i) => [i ? ', ' : '', pipelineLink(u)])) : null],
       actions: [
@@ -126,7 +126,12 @@ export async function mount(ctx) {
     });
 
     const alerts = [];
-    if (p.state === 'failed' && (p.error || last?.error)) alerts.push(errorBox(`Update #${last?.id ?? ''} failed`, p.error || last.error));
+    if (p.state === 'failed') {
+      const title = last?.state === 'failed'
+        ? [updateLink(name, last.id, 'Update #' + last.id), ' failed']
+        : 'Pipeline failed';
+      alerts.push(errorBox(title, p.error || last?.error));
+    }
     if (p.run_override) alerts.push(h('div', { class: 'warn-box' }, h('b', null, 'Running with its own settings. '),
       `Update #${p.run_override.update_id} runs with ${p.run_override.reason.replace(/^run with /, '')}. The saved settings come back when it ends.`,
       ' ', h('a', { href: pipelineHref(name, 'settings') }, 'Settings')));
@@ -156,12 +161,12 @@ export async function mount(ctx) {
 
     const tables = p.graph.nodes.filter(isTable);
     const kpis = h('div', { class: 'kpis' },
-      kpi(cur ? 'Running for' : 'Last duration', cur ? fmtDur(now() - cur.started) : fmtDur(last?.duration_ms), { accent: cur ? 'running' : null, d: lu ? `update #${lu.id} · ${fmtAgo(lu.started)}` : 'no updates yet' }),
+      kpi(cur ? 'Running for' : 'Last duration', cur ? fmtDur(now() - cur.started) : fmtDur(last?.duration_ms), { accent: cur ? 'running' : null, d: lu ? [updateLink(name, lu.id, 'Update #' + lu.id), ' · ', fmtAgo(lu.started)] : 'no updates yet' }),
       kpi('Rows changed', last ? fmtNum(last.rows_added + last.rows_removed) : '—', { d: last ? `+${fmtNum(last.rows_added)}  −${fmtNum(last.rows_removed)} in #${last.id}` : '' }),
       kpi('Tables', String(tables.length), { d: `${p.sources.length} source${p.sources.length === 1 ? '' : 's'}` }),
       kpi('Backlog', fmtNum(p.backlog), { d: p.backlog ? 'waiting to be read' : 'caught up', accent: p.backlog > 5 ? 'failed' : null }),
       last && last.exp_passed + last.exp_failed ? kpi('Expectations', fmtNum(last.exp_failed) + ' failed', { d: `${plural(last.exp_passed, 'row')} passed`, accent: last.exp_failed ? 'failed' : null }) : kpi('Expectations', '—', { d: 'none checked' }),
-      kpi('Success rate', okRate == null ? '—' : (okRate * 100).toFixed(0) + '%', { d: done.length ? `last ${plural(done.length, 'finished update')}` : 'no finished updates' }),
+      kpi('Success rate', okRate == null ? '—' : (okRate * 100).toFixed(0) + '%', { accent: okRate === 1 ? 'ok' : null, d: done.length ? `last ${plural(done.length, 'finished update')}` : 'no finished updates' }),
       budgetKPI(p.budget));
     fill(top, head, alerts.length ? h('div', { class: 'stack', style: { marginBottom: 'var(--space-6)' } }, alerts) : null, kpis);
     strip.count('tables', tables.length);

@@ -22,14 +22,14 @@
 .dag-legend .lg b { font-size: var(--text-2xs); font-weight: var(--weight-bold); padding: 1px 4px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--kind-color) 10%, var(--surface-panel)); color: var(--kind-color); }
 .dag-legend .lg-sep { width: 1px; background: var(--border); align-self: stretch; }
 
-.edge { fill: none; stroke: var(--border-strong); stroke-width: 1.6; transition: opacity var(--duration-fast); }
+.edge { fill: none; stroke: var(--border-control); stroke-width: 1.6; transition: opacity var(--duration-fast); }
 .edge-active { stroke: var(--status-running-solid); stroke-dasharray: 6 5; animation: flow .9s linear infinite; }
 .edge-failed { stroke: color-mix(in srgb, var(--status-error-solid) 60%, var(--border-strong)); }
 .edge-cross { stroke: var(--text-muted); stroke-dasharray: 2 4; }
 .edge.hl { stroke: var(--accent-solid); stroke-width: 2.2; }
 .edge.dim { opacity: .28; }
 @keyframes flow { to { stroke-dashoffset: -22; } }
-.arrow { fill: var(--border-strong); }
+.arrow { fill: var(--border-control); }
 .arrow-active { fill: var(--status-running-solid); }
 .arrow-failed { fill: var(--status-error-solid); }
 .arrow-cross { fill: var(--text-muted); }
@@ -80,7 +80,6 @@
 .dag-recorded { background: var(--surface-sunken); }
 .dag-pipelines .edge { stroke-width: 2; }
 .dag-pipelines .edge.hl { stroke-width: 2.8; }
-.dag-tables .edge { stroke-width: 1.25; }
 .dag-tables .edge.hl { stroke-width: 2; }
 
 /* a pipeline: two outlines behind the card */

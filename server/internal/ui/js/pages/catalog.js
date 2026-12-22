@@ -5,7 +5,7 @@
 // text, and what is selected (?c= and ?s= in the hash). Selecting repaints
 // the two panes in place, so the filter box keeps its focus and its text.
 
-import { h, s, fill, fmtNum, fmtBytes, fmtAgo, fmtTime, plural, sum } from '../util.js';
+import { h, s, fill, fmtNum, fmtBytes, fmtAgo, fmtTime, plural, sum, KIND_LABEL, KIND_SHORT } from '../util.js';
 import * as api from '../api.js';
 import { kpi, card, emptyState, table, kindChip, pipelineLink, eyebrow } from '../components.js';
 import { liveReloader, repaint } from './live.js';
@@ -111,7 +111,8 @@ export async function mount(ctx) {
     }, caret(), h('span', { class: 'ct-name' }, x.sc.name), h('span', { class: 'ct-count' }, x.sc.tables.length));
     return h('li', null, row, openNow ? h('ul', { class: 'ct-list' }, x.tables.length
       ? x.tables.map((t) => h('li', null, h('a', { class: ['ct-row', 'ct-tbl', sel.table === t.name && sel.schema === t.schema && 'on'], href: tableHref(t), title: `${t.catalog}.${t.schema}.${t.name}` },
-        h('span', { class: ['ct-dot', 'kind-' + t.type] }), h('span', { class: 'ct-name' }, t.name))))
+        h('span', { class: ['chip kind ct-kind', 'kind-' + t.type], title: KIND_LABEL[t.type] || t.type,
+          'aria-label': KIND_LABEL[t.type] || t.type }, KIND_SHORT[t.type] || 'TBL'), h('span', { class: 'ct-name' }, t.name))))
       : h('li', null, h('div', { class: 'ct-row ct-empty' }, 'no tables'))) : null);
   }
 
@@ -120,21 +121,26 @@ export async function mount(ctx) {
   function paintMain() {
     if (filter) {
       const matches = visible().flatMap((group) => group.schemas.flatMap((schema) => schema.tables));
-      fill(mainHost, card('Matching tables', table([
+      fill(mainHost, tableList(matches, 'Matching tables'));
+      return;
+    }
+    const cat = tree.catalogs.find((entry) => entry.name === sel.catalog);
+    const sch = cat?.schemas.find((entry) => entry.name === sel.schema);
+    fill(mainHost, sch ? schemaPane(cat, sch) : summaryPane());
+  }
+
+  const summaryLimit = 8;
+  function tableList(matches, title) {
+    return card(title, table([
         { label: 'Table', render: (entry) => h('a', { class: 'name', href: tableHref(entry) }, entry.name) },
         { label: 'Schema', render: (entry) => h('a', { href: schemaHref(entry.catalog, entry.schema) }, entry.catalog + '.' + entry.schema) },
         { label: 'Type', render: (entry) => kindChip(entry.type) },
         { label: 'Rows', num: true, render: (entry) => fmtNum(entry.stats.rows) },
         { label: 'Size', num: true, render: (entry) => fmtBytes(entry.stats.bytes) },
-      ], matches, { records: true, compact: true, zebra: true, empty: 'No tables match. Try a different name or type.' }), {
-        flush: true, hint: plural(matches.length, 'table'),
-        tools: h('button', { class: 'btn sm', onclick: () => { search.value = ''; search.dispatchEvent(new Event('input')); search.focus(); } }, 'Clear filter'),
-      }));
-      return;
-    }
-    const cat = tree.catalogs.find((c) => c.name === sel.catalog);
-    const sch = cat && cat.schemas.find((x) => x.name === sel.schema);
-    fill(mainHost, sch ? schemaPane(cat, sch) : summaryPane());
+      ], filter ? matches : matches.slice(0, summaryLimit), { records: true, compact: true, zebra: true, empty: 'No tables match. Try a different name or type.' }), {
+        flush: true, hint: !filter && matches.length > summaryLimit ? `First ${summaryLimit} of ${plural(matches.length, 'table')}` : plural(matches.length, 'table'),
+        tools: filter && h('button', { class: 'btn sm', onclick: () => { search.value = ''; search.dispatchEvent(new Event('input')); search.focus(); } }, 'Clear filter'),
+      });
   }
 
   function schemaPane(cat, sch) {
@@ -196,7 +202,8 @@ export async function mount(ctx) {
         { label: 'Rows', num: true, render: (x) => fmtNum(x.tables.some((t) => t.stats.rows != null) ? sum(x.tables, (t) => t.stats.rows || 0) : null) },
         { label: 'Size', num: true, render: (x) => fmtBytes(sum(x.tables, (t) => t.stats.bytes || 0)) },
         schemas.some(entry => entry.comment) && { label: 'Comment', wide: true, render: (x) => h('span', { class: 'muted truncate' }, x.comment || '') },
-      ].filter(Boolean), schemas, { compact: true, zebra: true, empty: 'This lake holds no tables yet.' }), { flush: true, hint: 'pick one to see its tables' }));
+      ].filter(Boolean), schemas, { records: true, compact: true, zebra: true, empty: 'This lake holds no tables yet.' }), { flush: true, hint: 'Select a schema for storage and commit details' }),
+      tables.length ? tableList(tables, 'Tables') : null);
   }
 
   // ---- load and paint ------------------------------------------------------

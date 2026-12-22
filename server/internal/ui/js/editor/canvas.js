@@ -35,7 +35,7 @@ export function createCanvas(host, doc, handlers) {
   const defs = s('defs', null,
     s('marker', { id: 'ed-arrow', viewBox: '0 0 8 8', refX: '7', refY: '4',
       markerWidth: '8', markerHeight: '8', orient: 'auto-start-reverse' },
-      s('path', { d: 'M0 0 L8 4 L0 8 z', fill: 'var(--border-strong)' })));
+      s('path', { d: 'M0 0 L8 4 L0 8 z', fill: 'var(--border-control)' })));
   const world = s('g', null);
   const edgeLayer = s('g', { class: 'ed-edges' });
   const nodeLayer = s('g', { class: 'ed-nodes' });

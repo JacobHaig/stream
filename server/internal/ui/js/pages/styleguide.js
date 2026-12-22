@@ -285,7 +285,7 @@ export async function mount(ctx) {
         h('div', { class: 'sg-specimen' }, h('code', null, '--font-sans'), h('span', null, 'The system sans: labels, prose, headings. No web font is loaded.')),
         h('div', { class: 'sg-specimen' }, h('code', null, '--font-mono'), h('span', { class: 'mono' }, 'The system mono: identifiers, SQL, values. page_views · v18 · 9,591')))),
       card('Tabular numerals', h('div', null,
-        h('p', { class: 'muted' }, 'Every number in the dashboard is tabular, so a column of them lines up on the decimal rather than wandering.'),
+        h('p', { class: 'muted' }, 'Compact tables use 12px headings and 13px body text. Every number in the dashboard is tabular, so a column of them lines up on the decimal rather than wandering.'),
         table([
           { label: 'Table', render: (row) => h('span', { class: 'mono' }, row.name) },
           { label: 'Rows', num: true, render: (row) => fmtNum(row.rows) },
@@ -432,6 +432,24 @@ export async function mount(ctx) {
     const broken = exprInput({ label: 'Expression that does not parse', sigil: 'SQL', value: 'amount > ', error: "expected a value after '>'" });
 
     return h('div', { class: 'stack' },
+      card('Workspace navigation', h('div', { class: 'stack' },
+        h('p', null, 'The active sidebar link has a leading bar. The selected tab has a tinted background and an underline. Both use the accent colour. Page titles scale with the viewport.'),
+        h('p', null, 'The overview highlights populated health groups. Zero counts stay available as filters. Error and warning messages have a solid leading edge.'),
+        h('nav', { class: 'kpis health-tiles', 'aria-label': 'Example health filters' },
+          h('a', { class: 'kpi health-tile accent-running', href: '#/pipelines?state=running' },
+            h('span', { class: 'k' }, 'Running'), h('span', { class: 'v' }, '1'), h('span', { class: 'd' }, 'ingest')),
+          h('a', { class: 'kpi health-tile health-empty', href: '#/pipelines?state=failed' },
+            h('span', { class: 'k' }, 'Failed'), h('span', { class: 'v' }, '0'))),
+        h('div', { class: 'ov-clear' }, h('b', null, 'Nothing needs attention.'), ' No failures, late tables or holds.'))),
+      card('Reading a pipeline', h('div', { class: 'stack' },
+        h('p', null, 'Catalog entries use the same abbreviations as graph nodes. Table headings call out quality warnings and breaches.'),
+        row('Catalog and quality', h('span', { class: 'chip kind ct-kind kind-streaming_table' }, 'ST'),
+          h('span', { class: 'chip kind ct-kind kind-materialized_view' }, 'MV'),
+          h('span', { class: 'badge sem-warning' }, 'validity · warn')),
+        h('p', null, 'Graph arrows and editor ports use --border-control. On narrow screens lineage centres on the selected table and the palette scrolls above the canvas. The palette and step panel have attached headings. With no selection, the first six steps link to settings and row previews.'),
+        h('div', { class: 'ed-shortcuts' },
+          h('button', { type: 'button', class: 'ed-shortcut', onclick: () => toast('Selected Read files') },
+            h('b', null, 'Read files'), h('span', { class: 'mono' }, 'landing/orders/'))))),
       card('Buttons', h('div', { class: 'stack' },
         row('.btn', h('button', { class: 'btn' }, 'Default'), h('button', { class: 'btn primary' }, 'Primary'), h('button', { class: 'btn danger' }, 'Danger'), h('button', { class: 'btn danger primary' }, 'Danger, filled'), h('button', { class: 'btn ghost' }, 'Ghost'), h('button', { class: 'btn', disabled: true }, 'Disabled')),
         row('.btn.sm', h('button', { class: 'btn sm' }, 'Small'), h('button', { class: 'btn sm primary' }, 'Small primary')),
@@ -554,7 +572,7 @@ export async function mount(ctx) {
         kpi('Rows changed', '679k', { d: '53 updates in the last hour' }),
         kpi('Update success', '96.1%', { d: 'over recent updates', accent: 'ok' }),
         kpi('Source backlog', '10', { d: 'files or versions waiting', accent: 'waiting' })),
-        { hint: 'kpi(label, value, {d, accent, unit, spark})' }),
+        { hint: 'Values scale with the available width. Use the detail line for context or a link to the update.' }),
 
       card('Data table', table([
         { label: 'Table', render: (row) => h('span', { class: 'name mono' }, row.table) },

@@ -481,7 +481,14 @@ export function renderDAG(graph, o = {}) {
     const H = Math.max(156, Math.min(maxH, L.height * initial + 24));
     svg.setAttribute('width', W); svg.setAttribute('height', H);
     const over = L.width * scale > room + 1;
-    tx = over ? 4 : (room - L.width * scale) / 2; ty = Math.max(0, (H - L.height * scale) / 2);
+    tx = over ? 4 : (room - L.width * scale) / 2;
+    ty = Math.max(0, (H - L.height * scale) / 2);
+    // A narrow lineage view should open on the table the reader came for.
+    const selected = byId.get(o.selected);
+    if (!overview && selected) {
+      if (over) tx = room / 2 - (selected.x + selected.w / 2) * scale;
+      if (L.height * scale > H) ty = H / 2 - (selected.y + selected.h / 2) * scale;
+    }
     apply();
   };
   const zoomAt = (f, cx, cy) => {

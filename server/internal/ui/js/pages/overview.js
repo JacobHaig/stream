@@ -50,15 +50,11 @@ export async function mount(ctx) {
         h('a', { class: 'btn primary', href: '#/editor' }, icon('arrow'), 'Open editor'))));
       return;
     }
-    fill(el, head,
-      healthTiles(pipelines),
-      h('div', { class: 'grid g2 overview-grid' },
-        attention(pipelines, drift),
-        activity(work),
-        comingUp(work),
-        recentUpdates(work),
-        lastHour(pipelines, hour),
-        pools(compute)));
+    const active = work.running?.length || work.queued?.length || work.waiting?.length;
+    fill(el, head, healthTiles(pipelines),
+      h('div', { class: 'grid overview-grid' },
+        h('div', { class: 'stack' }, attention(pipelines, drift), active ? activity(work) : null, recentUpdates(work), lastHour(pipelines, hour)),
+        h('div', { class: 'stack' }, active ? null : activity(work), comingUp(work), pools(compute))));
   }
 
   // healthTiles is one tile per health group. A tile opens the Pipelines
@@ -69,11 +65,11 @@ export async function mount(ctx) {
         const count = group.pipelines.length;
         const names = group.pipelines.slice(0, 3).map((pipeline) => pipeline.name).join(', ') + (count > 3 ? ` and ${count - 3} more` : '');
         return h('a', {
-          class: ['kpi', 'health-tile', count && group.tone && 'accent-' + group.tone],
+          class: ['kpi', 'health-tile', !count && 'health-empty', count && group.tone && 'accent-' + group.tone],
           href: '#/pipelines?state=' + group.id, 'data-health': group.id, title: group.title || null,
           'aria-label': `${group.label}: ${plural(count, 'pipeline')}${names ? ', ' + names : ''}`,
         }, h('div', { class: 'k' }, group.label), h('div', { class: 'v' }, String(count)),
-        h('div', { class: 'd' }, names || (group.id === 'healthy' ? 'none' : '—')));
+        names ? h('div', { class: 'd' }, names) : null);
       }));
   }
 
@@ -122,13 +118,13 @@ export async function mount(ctx) {
       }
     }
     items.sort((first, second) => first.rank - second.rank);
-    const body = items.length
-      ? h('ul', { class: 'attention-list' }, items.map((item) => h('li', { class: 'attention-item' },
+    if (!items.length) return h('div', { class: 'ov-clear' },
+      h('b', null, 'Nothing needs attention.'), ' No failures, late tables or holds.');
+    const body = h('ul', { class: 'attention-list' }, items.map((item) => h('li', { class: 'attention-item' },
         h('div', { class: 'attention-top' }, item.badge, h('span', { class: 'name' }, pipelineLink(item.pipeline.name)), h('span', null, item.text),
           h('a', { class: 'btn sm attention-open', href: pipelineHref(item.pipeline.name), 'aria-label': 'Open pipeline ' + item.pipeline.name }, 'Open')),
-        item.detail ? h('div', { class: 'sub attention-detail', title: item.detail }, item.detail) : null)))
-      : h('div', { class: 'empty-state small' }, 'Nothing needs attention. No pipeline failed, is late or is held.');
-    return card('Needs attention', body, { flush: true, hint: items.length ? plural(items.length, 'item') : null });
+        item.detail ? h('div', { class: 'sub attention-detail', title: item.detail }, item.detail) : null)));
+    return card('Needs attention', body, { flush: true, hint: plural(items.length, 'item') });
   }
 
   // driftCount is the number of pipelines whose saved settings differ from
@@ -161,10 +157,12 @@ export async function mount(ctx) {
     const waits = (list, word) => list.map((entry) => h('li', null, h('span', { class: 'name' }, pipelineLink(entry.pipeline)),
       h('span', { class: 'muted' }, entry.reason || word), entry.since ? h('span', { class: 'muted' }, ' · ', clock(() => fmtAgo(entry.since))) : null));
     const body = h('div', { class: 'ov-activity' },
-      runs.length ? runs : h('div', { class: 'empty-state small' }, 'Nothing is running.'),
+      runs,
       queued.length ? [h('div', { class: 'section-title' }, 'Queued'), h('ul', { class: 'ov-waits' }, waits(queued, 'queued'))] : null,
       waiting.length ? [h('div', { class: 'section-title' }, 'Waiting for input'), h('ul', { class: 'ov-waits' }, waits(waiting, 'waiting'))] : null);
-    return card('Running and queued', body, { flush: true, hint: `${running.length} running · ${queued.length} queued · ${waiting.length} waiting`,
+    const busy = running.length || queued.length || waiting.length;
+    return card('Running and queued', busy ? body : null, { flush: true,
+      hint: busy ? `${running.length} running · ${queued.length} queued · ${waiting.length} waiting` : 'No active or waiting updates',
       tools: h('a', { href: '#/updates' }, 'Updates') });
   }
 
@@ -185,7 +183,7 @@ export async function mount(ctx) {
       { label: 'Cause', render: (update) => causeText(update.cause) },
       { label: 'Duration', num: true, render: (update) => fmtDur(update.duration_ms) },
       { label: 'Started', num: true, render: (update) => clock(() => fmtAgo(update.started)) },
-    ], recent, { records: true, compact: true, empty: 'No finished updates yet.' }), { flush: true, hint: 'all pipelines',
+    ], recent, { records: true, compact: true, empty: 'No finished updates yet.' }), { flush: true, hint: 'newest first',
       tools: h('a', { href: '#/updates' }, 'All updates →') });
   }
 

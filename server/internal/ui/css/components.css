@@ -110,12 +110,12 @@ button { font: inherit; color: inherit; }
   min-width: 0;
 }
 .panel-head, .card-head {
-  display: flex; align-items: center; gap: var(--space-5);
+  display: flex; align-items: center; gap: var(--space-2) var(--space-5);
   padding: var(--space-5) var(--space-6); min-height: 46px; flex-wrap: wrap; overflow-wrap: anywhere;
   border-bottom: 1px solid var(--border);
 }
 .panel-head h2, .panel-head h3, .card-head h2, .card-head h3 {
-  font-size: var(--text-md); font-weight: var(--weight-semibold); letter-spacing: var(--tracking-tight);
+  font-size: var(--text-lg); font-weight: var(--weight-semibold); letter-spacing: var(--tracking-tight);
 }
 .panel-head .hint, .card-head .hint { color: var(--text-muted); font-size: var(--text-sm); }
 .panel-head .tools, .card-head .tools { margin-left: auto; display: flex; flex-wrap: wrap; min-width: 0; gap: var(--space-4); align-items: center; }
@@ -330,9 +330,9 @@ select.sel, .select { padding-right: var(--space-5); cursor: pointer; }
 .measure-medium { max-width: 1120px; }
 /* min-width: max-content makes a table that does not fit scroll sideways
    instead of squeezing every column until the words wrap. */
-table.tbl { width: 100%; min-width: max-content; border-collapse: separate; border-spacing: 0; font-size: var(--text-sm); }
+table.tbl { width: 100%; min-width: max-content; border-collapse: separate; border-spacing: 0; font-size: var(--text-base); }
 .tbl th {
-  text-align: left; font-weight: var(--weight-semibold); font-size: var(--text-xs);
+  text-align: left; font-weight: var(--weight-semibold); font-size: var(--text-sm);
   color: var(--text-muted); padding: var(--space-4) var(--space-5);
   background: var(--surface-raised); position: sticky; top: 0; z-index: var(--z-sticky);
   white-space: nowrap; border-bottom: 1px solid var(--border);
@@ -358,7 +358,7 @@ table.tbl { width: 100%; min-width: max-content; border-collapse: separate; bord
 .tbl .name a:hover, .tbl .name a:focus-visible { color: var(--accent); text-decoration-color: currentColor; }
 .tbl .sub { color: var(--text-muted); font-size: var(--text-xs); }
 .tbl td.mono, .tbl .mono { font-family: var(--font-mono); font-size: var(--text-xs); }
-.tbl.compact td, .tbl.compact th { padding: var(--space-2) var(--space-4); }
+.tbl.compact td, .tbl.compact th { padding: var(--space-3) var(--space-5); }
 .tbl.zebra tbody tr:nth-child(even) { background: color-mix(in srgb, var(--surface-raised) 60%, transparent); }
 .tbl.zebra tbody tr:hover { background: var(--surface-hover); }
 /* A grid of values: every cell is data, so it is monospace and never wraps. */
@@ -390,13 +390,13 @@ table.tbl { width: 100%; min-width: max-content; border-collapse: separate; bord
 .tabs button, .tabs a {
   border: 0; background: none; padding: var(--space-4) var(--space-5); cursor: pointer; text-decoration: none;
   color: var(--text-muted); font-weight: var(--weight-medium); font-size: var(--text-base);
-  border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
+  border-bottom: 3px solid transparent; border-radius: var(--radius-sm) var(--radius-sm) 0 0; white-space: nowrap;
 }
 .tabs button:focus-visible, .tabs a:focus-visible, .seg button:focus-visible, .tbl tr:focus-visible {
   outline-offset: calc(-1 * var(--focus-ring-width));
 }
-.tabs button:hover, .tabs a:hover { color: var(--text-primary); }
-.tabs button.on, .tabs a.on { color: var(--accent); border-bottom-color: var(--accent-solid); font-weight: var(--weight-semibold); }
+.tabs button:hover, .tabs a:hover { color: var(--text-primary); background: var(--surface-hover); }
+.tabs button.on, .tabs a.on { background: var(--accent-soft); color: var(--accent); border-bottom-color: var(--accent-solid); font-weight: var(--weight-semibold); }
 .count {
   font-size: var(--text-xs); color: var(--text-muted); background: var(--surface-raised);
   border: 1px solid var(--border); border-radius: var(--radius-pill); padding: 0 var(--space-3); margin-left: var(--space-3);
@@ -456,14 +456,14 @@ table.tbl { width: 100%; min-width: max-content; border-collapse: separate; bord
 @container (675px <= width < 1390px) {
   .kpis:has(> :nth-child(10):last-child) > .kpi { flex-basis: 19%; }
 }
-.kpi .k { font-size: var(--text-sm); color: var(--text-secondary); font-weight: var(--weight-medium); }
+.kpi .k { font-size: var(--text-sm); color: var(--text-secondary); font-weight: var(--weight-semibold); }
 .kpi .v {
-  font-size: var(--text-2xl); font-weight: var(--weight-semibold); letter-spacing: var(--tracking-tight);
+  font-size: clamp(var(--text-xl), 2.1cqi, var(--text-2xl)); font-weight: var(--weight-semibold); letter-spacing: var(--tracking-tight);
   margin-top: var(--space-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   font-variant-numeric: tabular-nums; line-height: var(--leading-tight);
 }
 .kpi .v small { font-size: var(--text-sm); color: var(--text-muted); font-weight: var(--weight-medium); margin-left: var(--space-2); letter-spacing: 0; }
-.kpi .d { font-size: var(--text-xs); color: var(--text-muted); margin-top: var(--space-2); overflow-wrap: anywhere; }
+.kpi .d { font-size: var(--text-sm); color: var(--text-muted); margin-top: var(--space-2); overflow-wrap: anywhere; }
 .kpi .spark { position: absolute; right: var(--space-5); bottom: var(--space-5); opacity: .9; }
 .kpi.accent-failed .v { color: var(--status-error-fg); }
 .kpi.accent-ok .v { color: var(--status-ok-fg); }
@@ -508,10 +508,10 @@ pre.code .p-br { color: var(--text-muted); }
   border-radius: var(--radius-sm); padding: var(--space-4) var(--space-5);
   display: flex; gap: var(--space-5); align-items: flex-start; color: var(--text-primary); overflow-wrap: anywhere;
 }
-.error-box { --note-border: var(--status-error-border); --note-soft: var(--status-error-soft); }
+.error-box { border-inline-start: 4px solid var(--status-error-solid); --note-border: var(--status-error-border); --note-soft: var(--status-error-soft); }
 .note-box > b, .error-box > b, .warn-box > b { flex: none; max-width: 45%; }
 .error-box b { color: var(--status-error-fg); }
-.warn-box { --note-border: var(--status-warning-border); --note-soft: var(--status-warning-soft); }
+.warn-box { border-inline-start: 4px solid var(--status-warning-solid); --note-border: var(--status-warning-border); --note-soft: var(--status-warning-soft); }
 .warn-box b { color: var(--status-warning-fg); }
 .note-box.info { --note-border: var(--status-running-border); --note-soft: var(--status-running-soft); }
 .note-box.info b { color: var(--status-running-fg); }

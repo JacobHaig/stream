@@ -51,7 +51,10 @@ async function run() {
   find('main').replaceChildren(page.el);
   await until(() => find('#ed-tab-sql'));
   find('#ed-fit-btn').click();
-  select('source');
+  const shortcut = find('#ed-panel .ed-shortcut');
+  assert(shortcut.textContent.includes('Source'), 'Offer the source before a step is selected');
+  shortcut.click();
+  assert(!find('#ed-panel .ed-shortcut'), 'Replace shortcuts with step settings');
   await until(() => requests.length === 1);
   const first = requests[0];
   assert(first.node === 'source' && first.view === 'report' && first.limit === 10 && first.auto, 'Default automatic sample');

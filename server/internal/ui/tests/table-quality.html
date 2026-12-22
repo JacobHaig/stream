@@ -63,6 +63,7 @@ async function run() {
         rules: [{ name: 'known_page', source: 'expectation', rule: "page IN ('/', '/blog')", enforced: false }] }) };
   const warned = await open();
   await until(() => qualityCard(), 'the Quality card again');
+  check(findAll('.page-head .sem-warning').some(badge => badge.textContent.includes('validity')), 'Show the validity warning above the graph');
   const validity = findAll('tbody tr', qualityCard()).find((row) => row.cells[0].textContent === 'validity');
   check(validity.cells[2].textContent === "known_page: page IN ('/', '/blog') (warns only)", 'the warning rule: ' + validity.cells[2].textContent);
   warned.destroy();
