@@ -23,6 +23,15 @@ and ranged listings still need their storage tokens. The process allows
 lists. Changes to a flat folder still cost a full listing and in-place
 changes can still take 30 seconds to surface.
 
+A remote writer can change a directory without sending this host an
+event. The watch requires a local or memory drive according to
+`internal/drive.KindAt`, which reads the macOS file system name or Linux
+type number from `statfs`. Network shares and unknown drives get no
+watch. Storage withholds revisions on network shares but can give one
+on FUSE, which it classifies as unknown. The file source now rejects
+such FUSE tokens for both idle polls and partition seals. It asks storage
+to list on every poll. Storage and the mount can still cache entries.
+
 The two-second watermark guard kept every rapid arrival in JSON. With
 checkpoint storage the source now folds earlier files into the existing
 exact read set when the recent list would pass eight entries. The list
@@ -82,3 +91,15 @@ rows and poll every 5 ms. The separate source step follows the first
   separate coverage. The randomized seal test checks against full scans.
 - `make replay-medium` matched all seven tables across 104 batches
   and 567,378 input rows. Linux and Windows are cross-checked only.
+- `TestRemoteLandingListsEveryPoll` fakes NFS, SMB, CIFS, AFP, Ceph,
+  FUSE and macFUSE. It counts listings on fresh and settled folders and
+  checks the first poll after an arrival with the old directory time.
+  Before the fix both FUSE cases missed that arrival. The local watch
+  test still passes. `TestFusePartitionIsNeverSealed` also covers the
+  ranged listing path.
+- On December 22 one full race run failed at
+  `e2e/serve_mixed_test.go:102` in `TestServeMixedGoAndSQL`. The first
+  pipeline list after startup showed empty upstreams for reports and
+  empty downstreams for medallion. Medallion still woke one reports
+  update on each of days 1 and 2. An immediate isolated rerun and then
+  the full check passed without changes. The cause is unknown.

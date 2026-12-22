@@ -44,6 +44,8 @@ func watchFlat(bucket storage.Bucket) *folderWatch {
 }
 
 func openWatch(path string) *folderWatch {
+	// Only a confirmed local drive can report all directory events.
+	// Network shares and unknown drives (including FUSE) cannot.
 	_, kind, err := drive.KindAt(path)
 	if err != nil || kind != drive.Local && kind != drive.Memory {
 		return nil

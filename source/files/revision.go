@@ -3,9 +3,11 @@ package files
 import (
 	"bytes"
 	"context"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/uhstray-io/stream/internal/drive"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -53,6 +55,19 @@ type revision struct {
 	watch *folderWatch
 }
 
+// Storage rejects network revisions but accepts an unknown drive.
+// FUSE is unknown because the same driver can serve a local disk or a
+// remote share. A writer on another host may leave our directory time
+// unchanged. Check each new token before caching it for the source.
+func trustDirectoryTime(bucket storage.Bucket) bool {
+	local, ok := bucket.(*storage.Local)
+	if !ok {
+		return true
+	}
+	name, kind, err := drive.KindAt(local.Root())
+	return err == nil && kind != drive.Network && !strings.Contains(strings.ToLower(name), "fuse")
+}
+
 // unchanged returns the revision to record with the listing that follows,
 // and whether the folder is already known to hold exactly the files in
 // from. When it reports true the caller can skip the listing and report
@@ -76,7 +91,13 @@ func (c *idleCache) unchanged(ctx context.Context, b storage.Bucket, from []byte
 	if token == "" {
 		return revision{watch: watchFlat(b)}, false
 	}
-	return revision{token: token}, token == prev.token && bytes.Equal(from, prevFrom)
+	if token == prev.token {
+		return prev, bytes.Equal(from, prevFrom)
+	}
+	if !trustDirectoryTime(b) {
+		return revision{}, false
+	}
+	return revision{token: token}, false
 }
 
 // listed ties the revision taken before the listing to the offset it

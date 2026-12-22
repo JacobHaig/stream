@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/uhstray-io/stream/internal/drive"
+	"github.com/uhstray-io/stream/internal/filetiming"
 	"github.com/uhstray-io/stream/storage"
 )
 
@@ -103,5 +104,86 @@ func TestWatchExpiresAndOffsetsArePrivate(t *testing.T) {
 	now = now.Add(fullListEvery)
 	if _, err := reader.Latest(t.Context(), original); err == nil {
 		t.Fatal("watch hid a changed file after expiry")
+	}
+}
+
+// A writer on another machine can add a file without sending this
+// machine an event or changing the directory timestamp we see.
+func TestRemoteLandingListsEveryPoll(t *testing.T) {
+	for _, mount := range []struct {
+		name string
+		kind drive.Kind
+	}{
+		{"nfs", drive.Network}, {"smbfs", drive.Network}, {"cifs", drive.Network},
+		{"afpfs", drive.Network}, {"ceph", drive.Network}, {"fuse", drive.Unknown}, {"macfuse", drive.Unknown},
+	} {
+		t.Run(mount.name, func(t *testing.T) {
+			dir := t.TempDir()
+			actual := drive.KindAt
+			drive.KindAt = func(string) (string, drive.Kind, error) { return mount.name, mount.kind, nil }
+			t.Cleanup(func() { drive.KindAt = actual })
+			reader := Rows("landing", dir, JSON)
+			land := func(key string, stamp time.Time) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, key), []byte("{\"id\":1}\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(dir, stamp, stamp); err != nil {
+					t.Fatal(err)
+				}
+			}
+			land("z", time.Now())
+			offset, err := reader.Latest(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reader.idle.rev.watch != nil {
+				t.Fatal("armed a watch on a remote mount")
+			}
+			var meter filetiming.Timings
+			filetiming.MeasureInto(&meter)
+			defer filetiming.MeasureInto(nil)
+			old := time.Now().Add(-time.Hour)
+			for _, stamp := range []time.Time{time.Now(), old} {
+				if err := os.Chtimes(dir, stamp, stamp); err != nil {
+					t.Fatal(err)
+				}
+				meter.Reset()
+				next, err := reader.Latest(t.Context(), offset)
+				if err != nil || !bytes.Equal(next, offset) {
+					t.Fatalf("idle offset moved: %v", err)
+				}
+				if count, _, _, err := reader.Backlog(t.Context(), offset); err != nil || count != 0 {
+					t.Fatalf("backlog %d: %v", count, err)
+				}
+				if _, calls, _ := meter.List(); calls != 2 {
+					t.Errorf("got %d listings in two polls with timestamp %v", calls, stamp)
+				}
+			}
+			land("a", old)
+			if count, _, _, err := reader.Backlog(t.Context(), offset); err != nil || count != 1 {
+				t.Fatalf("first poll missed remote arrival: %d, %v", count, err)
+			}
+		})
+	}
+}
+
+func TestFusePartitionIsNeverSealed(t *testing.T) {
+	bucket, err := storage.NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := drive.KindAt
+	drive.KindAt = func(string) (string, drive.Kind, error) { return "fuse", drive.Unknown, nil }
+	t.Cleanup(func() { drive.KindAt = actual })
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(bucket.Root(), old, old); err != nil {
+		t.Fatal(err)
+	}
+	// A complete listing has proposed a boundary. The next listing
+	// must not obtain a token for skipping the old partition.
+	cache := sealCache{boundary: seal{after: "day=01/a"}}
+	if start := cache.start(t.Context(), bucket, nil); start.token != "" || start.after != "" {
+		t.Fatalf("trusted a FUSE partition: %+v", start)
 	}
 }
