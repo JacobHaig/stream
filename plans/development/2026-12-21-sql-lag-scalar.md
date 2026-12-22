@@ -67,3 +67,11 @@ now walk through both nodes. `TestLineageWindowSources` and
 A follow-up could expose the compiler's read-only plan walk for source
 discovery, lineage, validation and the dashboard. The editor benchmark
 rewrites nodes and would still need a separate traversal.
+
+## Editor
+
+A scalar subquery or window function needs a SQL query step so the
+canvas does not hide an input or separate a window from its filter.
+`TestProjectionRejectsExtraSQL` and `TestFilterRejectsQueryStepExpressions`
+check field errors. `TestThePortedSQLOpens` validates full queries and
+checks plan fingerprints after a round trip.
