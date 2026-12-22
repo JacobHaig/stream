@@ -16,7 +16,7 @@ import (
 type orderedNode struct {
 	*DistinctNode[row.Row, row.Row]
 	trees      map[row.Row]*orderTree
-	densePeers peerTest
+	densePeers *denseGroups
 }
 
 func newOrdered(input NodeID, key func(row.Row) row.Row, order func(row.Row, row.Row) int, label string) *orderedNode {
@@ -31,7 +31,7 @@ func (node *orderedNode) stateMemory() int64 {
 	total := node.DistinctNode.stateMemory() + mapSlots(len(node.trees), int64(unsafe.Sizeof(row.Row{})+unsafe.Sizeof((*orderTree)(nil))))
 	var used, looked int64
 	for _, tree := range node.trees {
-		used += int64(tree.size) * (allocated(int64(unsafe.Sizeof(*tree))) + referredBytes(reflect.ValueOf(tree.Row), 0))
+		used += tree.storage + int64(tree.size)*referredBytes(reflect.ValueOf(tree.first.Row), 0)
 		if looked++; looked == memorySample {
 			break
 		}
@@ -43,6 +43,7 @@ type orderedChanges struct {
 	key   row.Row
 	delta zset.Batch[row.Row]
 	best  *orderTree
+	count int
 }
 
 // Partition in first-touch order. Combine identical rows before checking
@@ -55,7 +56,13 @@ func (node *orderedNode) partitionChanges(batch zset.Batch[row.Row], bound int64
 	}
 	positions := map[row.Row]int{}
 	var groups []orderedChanges
-	for _, change := range batch {
+	// Count first so each partition needs just one allocation. Keep the
+	// destination indexes to avoid evaluating partition expressions twice.
+	var destinations []int
+	if bound == 0 {
+		destinations = make([]int, len(batch))
+	}
+	for position, change := range batch {
 		if change.Weight == 0 {
 			continue
 		}
@@ -71,7 +78,8 @@ func (node *orderedNode) partitionChanges(batch zset.Batch[row.Row], bound int64
 		}
 		group := &groups[index]
 		if bound == 0 {
-			group.delta = append(group.delta, change)
+			group.count++
+			destinations[position] = index
 			continue
 		}
 		// Keep the incoming row_number candidates bounded even during a large load.
@@ -82,12 +90,23 @@ func (node *orderedNode) partitionChanges(batch zset.Batch[row.Row], bound int64
 		change.Weight = min(bound, change.Weight)
 		group.best = node.trim(group.best.adjust(change, node.order, nil), bound)
 	}
+	for position, index := range destinations {
+		change := batch[position]
+		if change.Weight == 0 {
+			continue
+		}
+		group := &groups[index]
+		if group.delta == nil {
+			group.delta = make(zset.Batch[row.Row], 0, group.count)
+		}
+		group.delta = append(group.delta, change)
+	}
 	for index := range groups {
 		group := &groups[index]
 		if bound > 0 {
 			var cursor orderCursor
 			for cursor.seek(group.best, 0); cursor.current != nil; cursor.advance(cursor.remaining) {
-				group.delta = append(group.delta, cursor.current.Change)
+				group.delta = append(group.delta, *cursor.current)
 			}
 			continue
 		}
@@ -102,6 +121,7 @@ func (node *orderedNode) partitionChanges(batch zset.Batch[row.Row], bound int64
 				used++
 			}
 		}
+		clear(delta[used:])
 		group.delta = slices.DeleteFunc(delta[:used], func(change zset.Change[row.Row]) bool { return change.Weight == 0 })
 		tree := node.trees[group.key]
 		for _, change := range group.delta {
@@ -120,8 +140,8 @@ func (node *orderedNode) merge(tree *orderTree, delta zset.Batch[row.Row]) *orde
 	if tree == nil {
 		return buildOrder(delta, node.densePeers)
 	}
-	if len(delta) > 1 && node.order(tree.last.Row, delta[0].Row) < 0 {
-		return joinOrder(tree, delta[0], buildOrder(delta[1:], node.densePeers), node.densePeers)
+	if len(delta) > 0 && node.order(tree.last.Row, delta[0].Row) < 0 {
+		return tree.appendRuns(delta, node.densePeers)
 	}
 	for _, change := range delta {
 		tree = tree.adjust(change, node.order, node.densePeers)
@@ -189,7 +209,7 @@ func (node *orderedNode) snapshot(writer io.Writer, delta bool) error {
 		tree := node.trees[key]
 		rows := make(zset.Batch[row.Row], 0, tree.size)
 		for cursor.seek(tree, 0); cursor.current != nil; cursor.advance(cursor.remaining) {
-			rows = append(rows, cursor.current.Change)
+			rows = append(rows, *cursor.current)
 		}
 		node.state[key].rows.rows = rows
 	}
