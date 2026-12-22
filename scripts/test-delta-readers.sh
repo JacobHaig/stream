@@ -6,6 +6,9 @@
 #   bash scripts/test-delta-readers.sh            # a throwaway Python venv under /tmp (needs uv)
 #   bash scripts/test-delta-readers.sh --podman   # the same in a python container
 #
+#   STREAM_SERVICES=minio STREAM_DELTA_MINIO_READERS=1 bash scripts/test-services.sh
+#     calls this script with --minio while the service is still running.
+#
 # It runs the example's pipeline one day of input at a time (inserts, then
 # updates and deletes, then more), then a full refresh, and checks every
 # copy after each run. Then it runs the Go crash tests of the copy and of
@@ -26,6 +29,8 @@ root=$(pwd)
 mode=venv
 if [[ ${1:-} == --podman ]]; then
   mode=podman
+elif [[ ${1:-} == --minio ]]; then
+  : "${STREAM_DELTA_MINIO_CASE:?run through scripts/test-services.sh with STREAM_DELTA_MINIO_READERS=1}"
 elif [[ -n ${1:-} ]]; then
   echo "usage: $0 [--podman]" >&2
   exit 2
@@ -47,8 +52,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "== building stream"
-CGO_ENABLED=0 go build -o "$bin/stream" ./cmd/stream
 cp scripts/delta-readers.py source/delta/nested_copy_test.py source/delta/testdata/nested_delta_rs.py "$work/"
 reader=delta-readers.py
 
@@ -78,6 +81,16 @@ else
 fi
 mkdir -p "$work/home"
 
+if [[ ${1:-} == --minio ]]; then
+  echo "== reading the nested MinIO copy over S3"
+  reader=minio.py
+  cp source/delta/testdata/minio.py "$work/"
+  check
+  exit 0
+fi
+
+echo "== building stream"
+CGO_ENABLED=0 go build -o "$bin/stream" ./cmd/stream
 tables=(order_events orders order_history revenue_per_day statuses status_counts)
 project="$work/project"
 mkdir -p "$project/landing"

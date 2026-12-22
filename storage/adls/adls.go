@@ -1,7 +1,8 @@
-// Package adls is a read-only storage.Bucket for Azure Data Lake Storage
-// Gen2, written on net/http with no third-party dependencies. It reads source
-// files, such as CSV and JSON, and cannot write: Put, PutIfAbsent and Delete
-// fail with fs.ErrPermission and send nothing.
+// Package adls implements storage.Bucket for Azure Data Lake Storage
+// Gen2, written on net/http with no third-party dependencies. By default it
+// reads source files through DFS and refuses writes with fs.ErrPermission.
+// STREAM_ADLS_BLOB_WRITES_MYLAKE=1 enables writes for account mylake and
+// uses its Blob endpoint for all operations.
 //
 // Importing the package registers the "abfss" URL scheme with storage.Open:
 //
@@ -17,9 +18,9 @@
 //
 //	abfss://CONTAINER@ACCOUNT.dfs.core.windows.net/PATH
 //
-// where PATH is optional. Requests go to that host over HTTPS and nowhere
-// else: another host, a port, a query or a fragment is refused, and a
-// redirect is an error.
+// where PATH is optional. Requests use HTTPS on that host or, with writes
+// enabled, ACCOUNT.blob.core.windows.net. The URL parser refuses
+// other hosts, ports, queries and fragments. A redirect is an error.
 //
 // # Credentials
 //

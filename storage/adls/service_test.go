@@ -1,131 +1,27 @@
 //go:build integration
 
-// These tests run the package against Azurite, Microsoft's storage
-// emulator. They need the integration build tag and STREAM_AZURITE_ENDPOINT,
-// such as http://127.0.0.1:19010, which scripts/test-services.sh sets.
-// Without it they are skipped.
-//
-// Azurite serves the Blob API only. It has no hierarchical namespace and no
-// DFS endpoint, so the List Paths call that List sends cannot be tested on
-// it; TestServiceListNeedsADataLake records what it answers. Read and Get
-// Properties have the same form on the Blob and the DFS endpoint, so Stat,
-// Open and OpenRange are tested here, signed with an account key.
-
 package adls
 
 import (
-	"bytes"
-	"context"
 	"errors"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/uhstray-io/stream/storage"
+	"github.com/uhstray-io/stream/storage/storagetest"
 )
 
-// The account and key that every Azurite has. They are public.
-const (
-	azuriteAccount = "devstoreaccount1"
-	azuriteKey     = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
-)
-
-// toAzurite sends a request meant for ACCOUNT.dfs.core.windows.net to
-// Azurite, over plain HTTP. The request keeps its host, so Azurite reads
-// the account from it (a "production-style" URL) and checks the signature
-// against the path that was signed.
-func toAzurite(address string) http.RoundTripper {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		var dialer net.Dialer
-		return dialer.DialContext(ctx, network, address)
-	}
-	return plainHTTP{transport}
-}
-
-// plainHTTP sends an https request as http.
-type plainHTTP struct{ next http.RoundTripper }
-
-func (route plainHTTP) RoundTrip(req *http.Request) (*http.Response, error) {
-	moved := req.Clone(req.Context())
-	moved.URL.Scheme = "http"
-	return route.next.RoundTrip(moved)
-}
-
-// azurite returns a context whose opener reaches Azurite, and the client of
-// the account, or skips.
-func azurite(t *testing.T) (context.Context, *client) {
-	t.Helper()
-	endpoint := os.Getenv("STREAM_AZURITE_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("STREAM_AZURITE_ENDPOINT is not set; scripts/test-services.sh sets it")
-	}
-	t.Setenv("STREAM_ADLS_KEY_"+strings.ToUpper(azuriteAccount), azuriteKey)
-	t.Setenv("STREAM_ADLS_SAS_"+strings.ToUpper(azuriteAccount), "")
-	address, err := url.Parse(endpoint)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := Config{HTTPClient: &http.Client{Transport: toAzurite(address.Host)}, RetryBaseDelay: time.Millisecond}
-	creds, err := credentialFor(azuriteAccount)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return storage.WithOpener(t.Context(), Opener(cfg)), newClient(azuriteAccount, creds, cfg)
-}
-
-// write sends a signed Blob API request with a body: it makes a container
-// or puts a blob. The package itself never writes.
-func write(t *testing.T, cli *client, path string, query string, header http.Header, body []byte) {
-	t.Helper()
-	target := "https://" + cli.host + "/" + escapePath(path)
-	if query != "" {
-		target += "?" + query
-	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, target, bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, values := range header {
-		req.Header[name] = values
-	}
-	req.Header.Set("x-ms-version", apiVersion)
-	if len(body) > 0 {
-		req.Header.Set("Content-Length", strconv.Itoa(len(body))) // signed, so it must be a header
-	}
-	cli.creds.authorize(req, time.Now())
-	resp, err := cli.http.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		answer, _ := io.ReadAll(resp.Body)
-		t.Fatalf("PUT %s: %d %s", path, resp.StatusCode, answer)
-	}
-}
-
-// container makes a container with a name no other run uses, puts files
-// into it and returns the container's name.
-func container(t *testing.T, cli *client, files map[string]string) string {
-	t.Helper()
-	name := fmt.Sprintf("it%d", time.Now().UnixNano())
-	write(t, cli, name, "restype=container", nil, nil)
-	for key, body := range files {
-		write(t, cli, name+"/"+key, "", http.Header{"X-Ms-Blob-Type": {"BlockBlob"}}, []byte(body))
-	}
-	return name
-}
-
-func location(name, path string) string {
-	return "abfss://" + name + "@" + azuriteAccount + endpointSuffix + "/" + path
+func TestServiceBlobContract(t *testing.T) {
+	storagetest.Run(t, func(t *testing.T) storage.Bucket {
+		ctx, location := AzuriteContainer(t)
+		bucket, err := storage.Open(ctx, location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bucket
+	})
 }
 
 func TestServiceReads(t *testing.T) {

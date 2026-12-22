@@ -1,6 +1,7 @@
 package adls
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -10,6 +11,8 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +39,7 @@ var sharedTransport = func() *http.Transport {
 // client sends requests to one storage account.
 type client struct {
 	host      string
+	blob      bool
 	creds     *credential
 	http      http.Client
 	baseDelay time.Duration
@@ -48,6 +52,10 @@ func newClient(account string, creds *credential, cfg Config) *client {
 		http:      http.Client{Transport: sharedTransport},
 		baseDelay: cmp.Or(max(cfg.RetryBaseDelay, 0), 100*time.Millisecond),
 	}
+	if os.Getenv("STREAM_ADLS_BLOB_WRITES_"+strings.ToUpper(account)) == "1" {
+		result.blob = true
+		result.host = account + ".blob.core.windows.net"
+	}
 	if cfg.HTTPClient != nil {
 		result.http = *cfg.HTTPClient
 	}
@@ -56,8 +64,7 @@ func newClient(account string, creds *credential, cfg Config) *client {
 	return result
 }
 
-// request is one call to the service. They are all reads, so any of them can
-// be sent again.
+// request is one call to the service. A retry sends the same bytes and conditions.
 type request struct {
 	operation string // for errors, such as "Read"
 	method    string
@@ -65,6 +72,8 @@ type request struct {
 	key       string // empty for a call about the container
 	query     url.Values
 	byteRange string
+	body      []byte
+	header    http.Header
 }
 
 func (call *request) resource() string {
@@ -141,9 +150,16 @@ func (cli *client) attempt(ctx context.Context, call *request) (*http.Response, 
 	if call.query != nil {
 		target += "?" + encodeQuery(call.query)
 	}
-	req, err := http.NewRequestWithContext(ctx, call.method, target, nil)
+	req, err := http.NewRequestWithContext(ctx, call.method, target, bytes.NewReader(call.body))
 	if err != nil {
 		return nil, fmt.Errorf("adls: %s %s: %w", call.operation, call.resource(), err)
+	}
+	for name, values := range call.header {
+		req.Header[name] = values
+	}
+	// Shared Key signs a positive length, and an empty string for zero.
+	if len(call.body) > 0 {
+		req.Header.Set("Content-Length", strconv.Itoa(len(call.body)))
 	}
 	req.Header.Set("x-ms-version", apiVersion)
 	req.Header.Set("User-Agent", "stream-adls/1")
