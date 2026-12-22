@@ -55,9 +55,9 @@ func checkFits(schema *row.Schema, r row.Row) error {
 	if r.Len() > schema.Len() {
 		return fmt.Errorf("row %v has %d values, but the schema has %d columns", r, r.Len(), schema.Len())
 	}
-	for i, v := range r.All() {
-		if col := schema.Column(i); !row.Fits(col.Kind, v.Kind()) {
-			return fmt.Errorf("row %v: %s value in %s column %q", r, v.Kind(), col.Kind, col.Name)
+	for index, kind := range r.Kinds() {
+		if col := schema.Column(index); !row.Fits(col.Kind, kind) {
+			return fmt.Errorf("row %v: %s value in %s column %q", r, kind, col.Kind, col.Name)
 		}
 	}
 	return nil

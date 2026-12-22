@@ -15,13 +15,16 @@ import (
 func AppendBlocks(dst []byte, encoder *Encoder, changes zset.Batch[row.Row]) ([]byte, error) {
 	for start := 0; start < len(changes); start += BlockChanges {
 		piece := changes[start:min(start+BlockChanges, len(changes))]
-		body, err := encoder.AppendBlock(encoder.scratch[:0], piece)
-		encoder.scratch = body
+		// Reserve the largest length prefix, then close the gap in place.
+		// The body grows in the output buffer instead of a second block.
+		start := len(dst)
+		bodyStart := start + binary.MaxVarintLen64
+		block, err := encoder.AppendBlock(append(dst, make([]byte, binary.MaxVarintLen64)...), piece)
 		if err != nil {
 			return dst, err
 		}
-		dst = binary.AppendUvarint(dst, uint64(len(body)))
-		dst = append(dst, body...)
+		dst = binary.AppendUvarint(block[:start], uint64(len(block)-bodyStart))
+		dst = append(dst, block[bodyStart:]...)
 	}
 	return dst, nil
 }

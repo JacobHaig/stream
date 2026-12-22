@@ -170,6 +170,22 @@ func appendInt(dst []byte, x int64) []byte {
 	return dst
 }
 
+// Kinds yields each stored position and its kind without decoding payloads.
+func (stored Row) Kinds() iter.Seq2[int, Kind] {
+	return func(yield func(int, Kind) bool) {
+		if stored.enc == "" {
+			return
+		}
+		width, count := header(stored.enc)
+		tags := stored.enc[1+width : 1+width+count]
+		for index := range count {
+			if !yield(index, Kind(tags[index])) {
+				return
+			}
+		}
+	}
+}
+
 // All yields each stored position and its value, for positions 0..Len()-1.
 func (r Row) All() iter.Seq2[int, Value] {
 	return func(yield func(int, Value) bool) {
