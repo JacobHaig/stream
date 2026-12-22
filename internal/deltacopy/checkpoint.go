@@ -174,7 +174,7 @@ type logReplay struct {
 
 func newReplay(base logSnapshot) *logReplay {
 	replay := &logReplay{version: base.Version, protocol: base.Protocol, metaData: base.MetaData,
-		txns: map[string]txnAction{}, adds: map[string]addAction{}, removes: map[string]removeAction{}}
+		txns: make(map[string]txnAction, len(base.Txns)), adds: make(map[string]addAction, len(base.Adds)), removes: make(map[string]removeAction, len(base.Removes))}
 	for _, txn := range base.Txns {
 		replay.txns[txn.AppID] = txn
 	}
@@ -232,7 +232,7 @@ func (replay *logReplay) expire(cutoff int64) {
 // same log gives the same snapshot and the same checkpoint.
 func (replay *logReplay) snapshot() logSnapshot {
 	out := logSnapshot{Format: snapshotFormat, Version: replay.version, Protocol: replay.protocol, MetaData: replay.metaData,
-		Txns: []txnAction{}, Adds: []addAction{}, Removes: []removeAction{}}
+		Txns: make([]txnAction, 0, len(replay.txns)), Adds: make([]addAction, 0, len(replay.adds)), Removes: make([]removeAction, 0, len(replay.removes))}
 	for _, appID := range slices.Sorted(maps.Keys(replay.txns)) {
 		out.Txns = append(out.Txns, replay.txns[appID])
 	}
@@ -403,9 +403,14 @@ func checkpointRecords(snapshot logSnapshot) [][]any {
 		protocolField
 		fieldCount
 	)
-	var records [][]any
+	count := len(snapshot.Txns) + len(snapshot.Adds) + len(snapshot.Removes) + 2
+	records := make([][]any, 0, count)
+	// All records live until WriteNested returns. Share one backing
+	// array and cap each record at its own fields.
+	fields := make([]any, count*fieldCount)
 	record := func(field int, value []any) {
-		out := make([]any, fieldCount)
+		out := fields[:fieldCount:fieldCount]
+		fields = fields[fieldCount:]
 		out[field] = value
 		records = append(records, out)
 	}

@@ -146,7 +146,7 @@ func expireLog(ctx context.Context, bucket storage.Bucket, listed listedLog, lim
 // live in the latest version, not removed after cutoff (Unix
 // milliseconds), and written before it.
 func deleteDataFiles(ctx context.Context, bucket storage.Bucket, snapshot logSnapshot, current copyState, cutoff int64) error {
-	kept := map[string]bool{}
+	kept := make(map[string]bool, len(snapshot.Adds)+len(snapshot.Removes))
 	for _, add := range snapshot.Adds {
 		kept[add.Path] = true
 	}

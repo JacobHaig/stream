@@ -135,8 +135,19 @@ func TestTheNumberOfGatesCanChange(t *testing.T) {
 // the files they have.
 func TestTheFilesOfAChangedGateCount(t *testing.T) {
 	testLake := newLake(t)
+	// Enough users that the AUTO CDC tables keep deltas: a state small
+	// enough to ride in the manifest is written in full. They stay under
+	// the gate row_count() <= 900.
+	var filler []string
+	for index := range 800 {
+		filler = append(filler, fmt.Sprintf(`{"id":%d,"user":"filler-%d","amount":1}`, 1000+index, index))
+	}
 	for day, rules := range countedRules {
-		testLake.drop(countedLines(day)...)
+		lines := countedLines(day)
+		if day == 0 {
+			lines = append(lines, filler...)
+		}
+		testLake.drop(lines...)
 		testLake.mustRun(countedPipeline(testLake, rules))
 		nodes := savedNodes(t, testLake, "counted")
 		changed := day > 0 && len(countedRules[day-1]) != len(rules)

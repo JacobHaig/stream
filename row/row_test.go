@@ -97,6 +97,26 @@ func TestRowRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRowKinds(t *testing.T) {
+	for _, stored := range []Row{
+		{},
+		Make(Int(1), Null(), Bool(true), Null()),
+		Make(String(strings.Repeat("x", 256)), Date(-1)),
+		Make(Null(), Bytes(make([]byte, 65536)), Float(2)),
+	} {
+		count := 0
+		for index, kind := range stored.Kinds() {
+			if index != count || kind != stored.Get(index).Kind() {
+				t.Fatalf("position %d gave (%d, %v), want (%d, %v)", count, index, kind, count, stored.Get(count).Kind())
+			}
+			count++
+		}
+		if count != stored.Len() {
+			t.Fatalf("got %d kinds, want %d", count, stored.Len())
+		}
+	}
+}
+
 func TestRowWideAndLong(t *testing.T) {
 	// Force offset widths 2 and 4.
 	var b Builder

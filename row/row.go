@@ -170,6 +170,22 @@ func appendInt(dst []byte, x int64) []byte {
 	return dst
 }
 
+// Kinds yields each stored position and its kind without decoding payloads.
+func (stored Row) Kinds() iter.Seq2[int, Kind] {
+	return func(yield func(int, Kind) bool) {
+		if stored.enc == "" {
+			return
+		}
+		width, count := header(stored.enc)
+		tags := stored.enc[1+width : 1+width+count]
+		for index := range count {
+			if !yield(index, Kind(tags[index])) {
+				return
+			}
+		}
+	}
+}
+
 // All yields each stored position and its value, for positions 0..Len()-1.
 func (r Row) All() iter.Seq2[int, Value] {
 	return func(yield func(int, Value) bool) {
@@ -333,21 +349,28 @@ type encoder struct {
 
 // newEncoder returns an encoder for a row built in arena, or in memory of
 // its own when arena is nil.
-func newEncoder(arena *Arena, n, plen int) encoder {
-	w := widthFor(n, plen)
-	size := 1 + w + n + n*w + plen
-	e := encoder{w: w, n: n}
+func newEncoder(arena *Arena, columns, payloadSize int) encoder {
+	return prefixedEncoder(arena, columns, payloadSize, nil)
+}
+
+// A nested payload has its count before the row. Keep both in one
+// allocation. The count does not affect the row's offset width.
+func prefixedEncoder(arena *Arena, columns, payloadSize int, prefix []byte) encoder {
+	width := widthFor(columns, payloadSize)
+	size := len(prefix) + 1 + width + columns + columns*width + payloadSize
+	result := encoder{w: width, n: columns}
 	if arena == nil {
-		e.buf = make([]byte, size)
+		result.buf = make([]byte, size)
 	} else {
-		e.buf = arena.take(size)
+		result.buf = arena.take(size)
 	}
-	e.buf[0] = byte(w)
-	putUint(e.buf[1:], w, n)
-	e.tags = 1 + w
-	e.offs = e.tags + n
-	e.dat = e.offs + n*w
-	return e
+	copy(result.buf, prefix)
+	result.buf[len(prefix)] = byte(width)
+	putUint(result.buf[len(prefix)+1:], width, columns)
+	result.tags = len(prefix) + 1 + width
+	result.offs = result.tags + columns
+	result.dat = result.offs + columns*width
+	return result
 }
 
 func (e *encoder) put(k Kind, p string) {
