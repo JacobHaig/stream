@@ -22,7 +22,7 @@ import (
 // the number of files.
 type idleCache struct {
 	mu   sync.Mutex
-	rev  string    // the revision when the last listing ran
+	rev  revision  // the revision when the last listing ran
 	from []byte    // the offset that listing found complete
 	at   time.Time // when the source last began to look at every file
 	// clock is time.Now unless a test says otherwise.
@@ -48,37 +48,50 @@ func (cache *idleCache) now() time.Time {
 // is found by the next full listing and not before.
 const fullListEvery = 30 * time.Second
 
+type revision struct {
+	token string
+	watch *folderWatch
+}
+
 // unchanged returns the revision to record with the listing that follows,
 // and whether the folder is already known to hold exactly the files in
 // from. When it reports true the caller can skip the listing and report
 // that there is nothing new.
-func (c *idleCache) unchanged(ctx context.Context, b storage.Bucket, from []byte) (rev string, same bool) {
+func (c *idleCache) unchanged(ctx context.Context, b storage.Bucket, from []byte) (rev revision, same bool) {
 	c.mu.Lock()
 	prev, prevFrom, at := c.rev, c.from, c.at
 	c.mu.Unlock()
-	if prev != "" && c.now().Sub(at) >= fullListEvery {
-		prev = "" // list again now and then, whatever the file system says
+	if ctx.Err() != nil {
+		return revision{}, false
 	}
-	rev, err := storage.Revision(ctx, b, "", prev)
-	if err != nil || rev == "" {
-		return "", false
+	if c.now().Sub(at) >= fullListEvery {
+		prev = revision{}
+	} else if prev.watch != nil && prev.watch.unchanged() {
+		return prev, bytes.Equal(from, prevFrom)
 	}
-	return rev, rev == prev && bytes.Equal(from, prevFrom)
+	token, err := storage.Revision(ctx, b, "", prev.token)
+	if err != nil {
+		return revision{}, false
+	}
+	if token == "" {
+		return revision{watch: watchFlat(b)}, false
+	}
+	return revision{token: token}, token == prev.token && bytes.Equal(from, prevFrom)
 }
 
-// listed records what a listing found: empty says it found no file outside
-// from, so from is the whole folder as of rev. A listing that found files,
-// or one with no revision to go with it, drops the cache.
+// listed ties the revision taken before the listing to the offset it
+// reached. If a limit or settle window left files waiting, there is no
+// proof that the offset covers the folder.
 //
 // looked is when the source last began to look at every file. That is
 // before this listing for one that started at a seal, which did not look at
 // the files it skipped: taking its own time would let the seal's interval
 // and this one add up (see sealStart.since).
-func (c *idleCache) listed(rev string, from []byte, empty bool, looked time.Time) {
+func (c *idleCache) listed(rev revision, from []byte, complete bool, looked time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if rev == "" || !empty {
-		c.rev, c.from, c.at = "", nil, time.Time{}
+	if rev == (revision{}) || !complete {
+		c.rev, c.from, c.at = revision{}, nil, time.Time{}
 		return
 	}
 	c.rev, c.from, c.at = rev, bytes.Clone(from), looked

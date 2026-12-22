@@ -45,16 +45,13 @@ import (
 //     compacts its runs. The number of segments stays near the logarithm
 //     of the files read, and a key is rewritten that many times over the
 //     whole history, not once per epoch;
-//   - the offset keeps only the segment names, a few hundred bytes that do
-//     not grow with the history.
+//   - the offset keeps one reference per live segment, at most three per
+//     level after compaction.
 //
-// The set is loaded only when a complete listing's count and digest of the
-// files below the watermark differ from what the offset recorded, which is
-// to say only when something below the watermark was added, changed or
-// removed. The common path never reads a segment. The one pass that is
-// not bounded by the epoch is the first for an offset written before the
-// set existed: it holds the keys below the watermark while it writes
-// them, once, where the offset it replaces held them always.
+// The common path checks the summary. A mismatch, a removal or a
+// listing stopped by a limit can require loading the exact set. A first
+// listing that adopts an offset written without the set holds the keys
+// below the watermark while it writes them.
 //
 // Nothing here is silent. A segment that cannot be read, or does not
 // decode, fails the listing as a changed file does; and what a lost
