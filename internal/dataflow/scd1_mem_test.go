@@ -123,12 +123,12 @@ func TestSCD1StateChanges(t *testing.T) {
 	for _, chunk := range []int{1, 7, 1000, scd1Chunk, 1 << 30} {
 		state := newSCD1(userKey, userSeq, userDel, nil)
 		for i, batch := range cdcBatches() {
-			before := state.all()
+			before := state.all().Keys
 			if _, err := state.apply(batch, chunk); err != nil {
 				t.Fatal(err)
 			}
 			var want int64
-			for key, entry := range state.all() {
+			for key, entry := range state.all().Keys {
 				if old, had := before[key]; !had || changedEntry(entry, old) {
 					want++
 				}

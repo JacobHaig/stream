@@ -68,6 +68,52 @@ func groupEvents[T any, K comparable](in zset.Batch[T], key func(T) K) ([]K, map
 	return keys, events
 }
 
+// cdcGobVersion is the version of the gob layout of the AUTO CDC stages,
+// which the tables of a typed pipeline use (their rows have no binary
+// codec). Version 7 holds the version, whether a watermark on the
+// sequence bounded the state, and the state of each key. Before it, the
+// state of SCD types 1 and 2 was a bare map of keys, and that of a stage
+// with merge rules carried version 5 and no bound. The number goes on
+// from the binary versions, so it is never one a gob state had before.
+const cdcGobVersion = 7
+
+// savedCDC is the state of an AUTO CDC stage in the gob format. Bounded
+// says that a watermark on the sequence let go of what only events below
+// it could need (cdcbound.go): a stage without a watermark must not read
+// it, as it would apply such an event to a state that lacks what the
+// event needs.
+type savedCDC[K comparable, V any] struct {
+	Version int
+	Bounded bool
+	Keys    map[K]V
+}
+
+// decodeCDC reads the gob state of an AUTO CDC stage; bounded says whether
+// the stage has a watermark on its sequence. A state in a layout before
+// version 7, Old, is told apart from damage by reading it as one, and is
+// refused with ErrStateFormat, as is a state of another version and a
+// bounded state when the stage has no watermark: a full refresh rebuilds
+// each of them.
+func decodeCDC[K comparable, V, Old any](saved []byte, bounded bool) (map[K]V, error) {
+	var state savedCDC[K, V]
+	if err := decodeState(bytes.NewReader(saved), &state); err != nil {
+		var old Old
+		if decodeState(bytes.NewReader(saved), &old) != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: the gob layout before version %d, which does not say whether a watermark on the sequence bounded it; a full refresh rebuilds it",
+			ErrStateFormat, cdcGobVersion)
+	}
+	if state.Version != cdcGobVersion {
+		return nil, fmt.Errorf("%w: gob state version %d, want %d; a full refresh rebuilds it", ErrStateFormat, state.Version, cdcGobVersion)
+	}
+	if state.Bounded && !bounded {
+		return nil, fmt.Errorf("%w: a watermark on the sequence bounded this state, and the table declares none now; an event below that watermark would meet a state that let go of what it needs, so a full refresh rebuilds it",
+			ErrStateFormat)
+	}
+	return state.Keys, nil
+}
+
 // hasCodecs reports whether K and T both have a binary codec.
 func hasCodecs[K, T any]() bool {
 	_, ok1 := codecOf[K]()
@@ -304,15 +350,15 @@ func (s *scd2[T, K, O]) stateSize() int { return s.state.size() - s.bound.gone }
 // removed is always 0: only a watermark takes a key out (stateExpired).
 func (scd *scd2[T, K, O]) stateChanges() (updated, removed int64) { return scd.counts.changes() }
 
-// all returns the state as one map (for the gob format).
-func (scd *scd2[T, K, O]) all() map[K][]scd2Event[T] {
+// all returns the state in the gob format.
+func (scd *scd2[T, K, O]) all() savedCDC[K, []scd2Event[T]] {
 	histories := make(map[K][]scd2Event[T], scd.stateSize())
 	for entry := range scd.state.entries() {
 		if entry.value != nil {
 			histories[entry.key] = entry.value
 		}
 	}
-	return histories
+	return savedCDC[K, []scd2Event[T]]{Version: cdcGobVersion, Bounded: scd.bound.floor != nil, Keys: histories}
 }
 
 // scd2StateVersion is the first state version whose layout this stage
@@ -361,7 +407,7 @@ func (s *scd2[T, K, O]) restore(r io.Reader) error {
 		err = s.read(b)
 	} else {
 		var histories map[K][]scd2Event[T]
-		if err = decodeState(bytes.NewReader(b), &histories); err == nil {
+		if histories, err = decodeCDC[K, []scd2Event[T], map[K][]scd2Event[T]](b, s.bound.floor != nil); err == nil {
 			s.reset(len(histories))
 			for key, events := range histories {
 				if len(events) > 0 {

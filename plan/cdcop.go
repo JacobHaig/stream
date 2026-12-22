@@ -84,10 +84,6 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 	if rules != nil && ttl != nil {
 		return nil, bindErr("%s is not supported with merge rules (ON UPDATE SET, IGNORE NULL UPDATES) yet", StateTTLProperty)
 	}
-	if t.Watermark != nil && ttl != nil {
-		return nil, bindErr("%s and a WATERMARK on the sequence both bound the deleted keys of AUTO CDC table %s; the watermark drops a tombstone exactly when no older event can come, so remove %s",
-			StateTTLProperty, quoteIdent(t.Name), StateTTLProperty)
-	}
 	cols := make([]relCol, len(pos))
 	identity := len(pos) == wIn
 	for i, p := range pos {
@@ -218,9 +214,11 @@ func cdcOp(t *Table, q *op, cfg dataflow.TableConfig, expects []dataflow.Expecta
 		} else if rules != nil {
 			n = dataflow.NewCDCTable(kind, cfg, ids[0], expects, dataflow.SCD1MergeStage(key, seq, isDelete, rules.merge, project))
 		} else {
+			// With a watermark and a time to live, a tombstone goes at the
+			// first of the two (ADR-0061).
 			st := dataflow.SCD1Stage(key, seq, isDelete, ttl.tombstones(g))
 			if bounded {
-				st = dataflow.BoundedSCD1Stage(key, seq, isDelete, floor)
+				st = dataflow.BoundedSCD1Stage(key, seq, isDelete, ttl.tombstones(g), floor)
 			}
 			if !identity || !live {
 				st = dataflow.Project(st, project)

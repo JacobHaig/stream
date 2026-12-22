@@ -441,6 +441,15 @@ func (comp *compiler) watermarkOp(table *Table, input *op) (*op, error) {
 		part.lowest = func(watermark int64) row.Value { return row.Int(watermark) }
 		if comp.cur != nil {
 			comp.cur.clock = comp.cur.clock.without(table.Name)
+			if ttl := comp.cur.ttl; ttl != nil {
+				// The time to live was given the table's clock before its
+				// query showed the sequence is an integer.
+				if comp.cur.clock == nil {
+					return nil, bindErr("%s is measured in event time, and the watermark on the integer sequence of %s is not a time: declare WATERMARK FOR on a streaming table %s reads",
+						StateTTLProperty, quoteIdent(table.Name), quoteIdent(table.Name))
+				}
+				ttl.clock = comp.cur.clock
+			}
 		}
 	}
 	out.rel.cols[position].floor = &timeFloor{parts: []floorPart{part}}

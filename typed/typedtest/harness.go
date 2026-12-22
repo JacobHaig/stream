@@ -132,6 +132,22 @@ func (h *Harness) MustStep(tb testing.TB) {
 	}
 }
 
+// LateRows returns the events the named AUTO CDC table's watermark on its
+// sequence (typed.SequenceWatermark) dropped as late in the latest epoch:
+// 0 when the table declares none.
+func (harness *Harness) LateRows(table string) int64 {
+	node := harness.g.Table(table)
+	if node == nil {
+		panic(fmt.Sprintf("typedtest: no table %q", table))
+	}
+	for _, input := range node.Inputs() {
+		if counter, ok := harness.g.Node(input).(dataflow.LateCounter); ok {
+			return counter.LateRows()
+		}
+	}
+	return 0
+}
+
 // ExpectationCount is the pass and fail count of one expectation in the
 // latest epoch.
 type ExpectationCount struct {

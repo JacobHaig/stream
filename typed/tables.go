@@ -12,7 +12,7 @@ import (
 func (p *Pipeline) Read[T comparable](src Source[T]) Stream[T] {
 	if src == nil {
 		p.errorf("Read: nil source")
-		return newStream[T](p, nodeDef{build: func() dataflow.Node {
+		return newStream[T](p, nodeDef{build: func(*graphBuild) dataflow.Node {
 			return dataflow.NewSource[T]("", nil, nil)
 		}})
 	}
@@ -36,7 +36,7 @@ func (p *Pipeline) Read[T comparable](src Source[T]) Stream[T] {
 		return src.Read(ctx, Offset(from), Offset(upto))
 	}
 	return newStream[T](p, nodeDef{
-		build: func() dataflow.Node {
+		build: func(*graphBuild) dataflow.Node {
 			node := dataflow.NewSource(name, latest, read).WithOrigin(src)
 			if chunked, ok := src.(ChunkedSource[T]); ok {
 				node = node.WithChunks(
@@ -64,7 +64,7 @@ func (p *Pipeline) StreamingTable[T comparable](name string, s Stream[T], opts .
 		p.errorf("streaming table %q: its input is not append-only (%s); use MaterializedView, or LookupJoin for a stream-static join", name, why)
 	}
 	in := s.id
-	return p.table[T](name, spec.cfg.Location, nodeDef{build: func() dataflow.Node {
+	return p.table[T](name, spec.cfg.Location, nodeDef{build: func(*graphBuild) dataflow.Node {
 		return dataflow.NewStreamingTable(spec.cfg, in, spec.expects)
 	}})
 }
@@ -77,7 +77,7 @@ func (p *Pipeline) MaterializedView[T comparable](name string, s Stream[T], opts
 	owns(p, "materialized view "+name, s)
 	in := s.id
 	return p.table[T](name, spec.cfg.Location, nodeDef{
-		build:    func() dataflow.Node { return dataflow.NewMaterializedView(spec.cfg, in, spec.expects) },
+		build:    func(*graphBuild) dataflow.Node { return dataflow.NewMaterializedView(spec.cfg, in, spec.expects) },
 		retracts: p.retracts(in),
 	})
 }
@@ -91,8 +91,9 @@ func (p *Pipeline) MaterializedView[T comparable](name string, s Stream[T], opts
 // delete (DeleteWhen) removes the row but keeps a tombstone with its
 // sequence, so a late, older update cannot bring the row back.
 //
-// Options: Key and SequenceBy (required), DeleteWhen, OnUpdate, Expect
-// (applied to the events), Location, ExportTo. s must be append-only.
+// Options: Key and SequenceBy (required), DeleteWhen, OnUpdate,
+// SequenceWatermark, Expect (applied to the events), Location, ExportTo.
+// s must be append-only.
 func (p *Pipeline) AutoCDC[T comparable](name string, s Stream[T], opts ...Option) Stream[T] {
 	return p.AutoCDCAs(name, s, identity[T], opts...)
 }
@@ -108,12 +109,13 @@ func (p *Pipeline) AutoCDCAs[T, U comparable](name string, s Stream[T], project 
 	spec := parseTable[T, U](p, dataflow.AutoCDC, name, opts)
 	p.checkEvents(name, s)
 	need(p, project != nil, "AUTO CDC table "+name, "the projection")
-	in := s.id
+	in := sequenceWatermark(p, name, s.id, spec)
 	return p.table[U](name, spec.cfg.Location, nodeDef{
-		build: func() dataflow.Node {
-			stage := spec.key.scd1(spec.seq, spec.del)
+		build: func(graph *graphBuild) dataflow.Node {
+			floor := spec.floor(graph, name)
+			stage := spec.key.scd1(spec.seq, spec.del, floor)
 			if spec.merge != nil {
-				stage = spec.key.scd1Merge(spec.seq, spec.del, spec.merge)
+				stage = spec.key.scd1Merge(spec.seq, spec.del, spec.merge, floor)
 			}
 			return dataflow.NewCDCTable(dataflow.AutoCDC, spec.cfg, in, spec.expects, dataflow.Project(stage, project))
 		},
@@ -129,9 +131,9 @@ func (p *Pipeline) AutoCDCAs[T, U comparable](name string, s Stream[T], project 
 // A late event is inserted into the history at its place, and the versions
 // next to it are fixed. A delete closes the current version.
 //
-// Options: Key and SequenceBy (required), DeleteWhen, OnUpdate, Expect
-// (applied to the events), Location, ExportTo (with a Sink[Versioned[T]]).
-// s must be append-only.
+// Options: Key and SequenceBy (required), DeleteWhen, OnUpdate,
+// SequenceWatermark, Expect (applied to the events), Location, ExportTo
+// (with a Sink[Versioned[T]]). s must be append-only.
 func (p *Pipeline) AutoCDCHistory[T comparable](name string, s Stream[T], opts ...Option) Stream[Versioned[T]] {
 	return p.AutoCDCHistoryAs(name, s, identity[T], opts...)
 }
@@ -144,15 +146,16 @@ func (p *Pipeline) AutoCDCHistoryAs[T, U comparable](name string, s Stream[T], p
 	spec := parseTable[T, Versioned[U]](p, dataflow.AutoCDCHistory, name, opts)
 	p.checkEvents(name, s)
 	need(p, project != nil, "AUTO CDC history table "+name, "the projection")
-	in := s.id
+	in := sequenceWatermark(p, name, s.id, spec)
 	projectVersion := func(v Versioned[T]) Versioned[U] {
 		return Versioned[U]{Row: project(v.Row), ValidFrom: v.ValidFrom, ValidTo: v.ValidTo, Current: v.Current}
 	}
 	return p.table[Versioned[U]](name, spec.cfg.Location, nodeDef{
-		build: func() dataflow.Node {
-			stage := spec.key.scd2(spec.seq, spec.del)
+		build: func(graph *graphBuild) dataflow.Node {
+			floor := spec.floor(graph, name)
+			stage := spec.key.scd2(spec.seq, spec.del, floor)
 			if spec.merge != nil {
-				stage = spec.key.scd2Merge(spec.seq, spec.del, spec.merge)
+				stage = spec.key.scd2Merge(spec.seq, spec.del, spec.merge, floor)
 			}
 			return dataflow.NewCDCTable(dataflow.AutoCDCHistory, spec.cfg, in, spec.expects, dataflow.Project(stage, projectVersion))
 		},
@@ -161,6 +164,34 @@ func (p *Pipeline) AutoCDCHistoryAs[T, U comparable](name string, s Stream[T], p
 }
 
 func identity[T any](t T) T { return t }
+
+// sequenceWatermark puts the watermark node of an AUTO CDC table that
+// declares a watermark on its sequence (SequenceWatermark) between its
+// events and the table, and returns the stream the table reads. The node
+// drops and counts the late events and moves the watermark at the end of
+// each epoch, as the one of a SQL table does (ADR-0029, ADR-0056).
+func sequenceWatermark[I, O comparable](pipeline *Pipeline, name string, events dataflow.NodeID, spec tableSpec[I, O]) dataflow.NodeID {
+	if !spec.marked || spec.seq == nil {
+		return events
+	}
+	seq, delay := spec.seq, spec.delay
+	sequenceOf := func(event I) (int64, bool) { return seq(event), true }
+	return pipeline.add(nodeDef{
+		build: func(graph *graphBuild) dataflow.Node {
+			return dataflow.NewWatermark(events, graph.watermark(name), sequenceOf, delay)
+		},
+		retracts: pipeline.retracts(events),
+	})
+}
+
+// floor returns the watermark on the sequence that the stage of an AUTO
+// CDC table reads in a graph, nil when the table declares none.
+func (spec tableSpec[I, O]) floor(graph *graphBuild, name string) func() (int64, bool) {
+	if !spec.marked {
+		return nil
+	}
+	return graph.watermark(name).Load
+}
 
 // checkEvents checks the input stream of an AUTO CDC table.
 func (p *Pipeline) checkEvents[T comparable](name string, s Stream[T]) {

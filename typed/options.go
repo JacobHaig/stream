@@ -11,7 +11,8 @@ import (
 // the table's kind, is reported there.
 //
 // Table options: Expect, Location, ExportTo. AUTO CDC options (AutoCDC and
-// AutoCDCHistory only): Key, SequenceBy, DeleteWhen, OnUpdate.
+// AutoCDCHistory only): Key, SequenceBy, DeleteWhen, OnUpdate,
+// SequenceWatermark.
 type Option interface {
 	describe() string
 }
@@ -82,31 +83,44 @@ func (o keyOption[T, K]) describe() string {
 }
 
 // cdcKey is the Key option seen without its key type: it builds the AUTO CDC
-// stage, which needs K.
+// stage, which needs K. floor is the watermark on the sequence, nil when
+// the table declares none (SequenceWatermark).
 type cdcKey[T comparable] interface {
 	Option
 	valid() bool
-	scd1(seq func(T) int64, del func(T) bool) dataflow.Stage[T, T]
-	scd2(seq func(T) int64, del func(T) bool) dataflow.Stage[T, Versioned[T]]
-	scd1Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T) dataflow.Stage[T, T]
-	scd2Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T) dataflow.Stage[T, Versioned[T]]
+	scd1(seq func(T) int64, del func(T) bool, floor func() (int64, bool)) dataflow.Stage[T, T]
+	scd2(seq func(T) int64, del func(T) bool, floor func() (int64, bool)) dataflow.Stage[T, Versioned[T]]
+	scd1Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T, floor func() (int64, bool)) dataflow.Stage[T, T]
+	scd2Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T, floor func() (int64, bool)) dataflow.Stage[T, Versioned[T]]
 }
 
 func (o keyOption[T, K]) valid() bool { return o.key != nil }
 
-func (o keyOption[T, K]) scd1(seq func(T) int64, del func(T) bool) dataflow.Stage[T, T] {
+func (o keyOption[T, K]) scd1(seq func(T) int64, del func(T) bool, floor func() (int64, bool)) dataflow.Stage[T, T] {
+	if floor != nil {
+		return dataflow.BoundedSCD1Stage(o.key, seq, del, nil, floor)
+	}
 	return dataflow.SCD1Stage(o.key, seq, del, nil)
 }
 
-func (o keyOption[T, K]) scd2(seq func(T) int64, del func(T) bool) dataflow.Stage[T, Versioned[T]] {
+func (o keyOption[T, K]) scd2(seq func(T) int64, del func(T) bool, floor func() (int64, bool)) dataflow.Stage[T, Versioned[T]] {
+	if floor != nil {
+		return dataflow.BoundedSCD2Stage(o.key, seq, del, newVersion[T], floor)
+	}
 	return dataflow.SCD2Stage(o.key, seq, del, newVersion[T])
 }
 
-func (o keyOption[T, K]) scd1Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T) dataflow.Stage[T, T] {
+func (o keyOption[T, K]) scd1Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T, floor func() (int64, bool)) dataflow.Stage[T, T] {
+	if floor != nil {
+		return dataflow.BoundedSCD1MergeStage(o.key, seq, del, merge, identity[T], floor)
+	}
 	return dataflow.SCD1MergeStage(o.key, seq, del, merge, identity[T])
 }
 
-func (o keyOption[T, K]) scd2Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T) dataflow.Stage[T, Versioned[T]] {
+func (o keyOption[T, K]) scd2Merge(seq func(T) int64, del func(T) bool, merge func(target, source T) T, floor func() (int64, bool)) dataflow.Stage[T, Versioned[T]] {
+	if floor != nil {
+		return dataflow.BoundedSCD2MergeStage(o.key, seq, del, merge, newVersion[T], floor)
+	}
 	return dataflow.SCD2MergeStage(o.key, seq, del, merge, newVersion[T])
 }
 
@@ -151,7 +165,8 @@ func (o deleteOption[T]) describe() string {
 // delete) is stored as it is. The rule runs in the order of the events'
 // sequence values, so a late event gives the same table as one in order:
 // the table keeps the events of each key (for AutoCDC, those since its
-// last delete) to fold them again. With AutoCDCAs and AutoCDCHistoryAs
+// last delete) to fold them again; SequenceWatermark bounds them. With
+// AutoCDCAs and AutoCDCHistoryAs
 // the rule merges whole events, and the projection is applied to the
 // result. With AutoCDCHistory each version holds the merged row.
 func OnUpdate[T any](merge func(target, source T) T) Option { return mergeOption[T]{merge: merge} }
@@ -160,6 +175,39 @@ type mergeOption[T any] struct{ merge func(target, source T) T }
 
 func (o mergeOption[T]) describe() string {
 	return fmt.Sprintf("OnUpdate for rows of type %s", typeName[T]())
+}
+
+// SequenceWatermark gives an AUTO CDC table a watermark on its sequence
+// (ADR-0061), as WATERMARK FOR on the SEQUENCE BY column does in SQL
+// (ADR-0051, ADR-0056): the greatest sequence the table has taken in, less
+// delay, in the units of SequenceBy. For a sequence in microseconds, a
+// delay of ten minutes is int64(10 * time.Minute / time.Microsecond).
+//
+// An event whose sequence is below the watermark its epoch began with is
+// late: it is dropped and counted (the table's watermark node reports
+// LateRows), as a SQL table does without a quarantine table. The
+// watermark moves at the end of each epoch. No event below it can come
+// any more, so the table keeps only what an event at or above it can
+// still need, and its state no longer grows with every event:
+//
+//   - AutoCDC keeps the row of each key and the deletes at or above the
+//     watermark; a deleted key goes once the watermark passes its delete.
+//   - AutoCDC with OnUpdate keeps the row of each key folded up to the
+//     watermark, and the events since.
+//   - AutoCDCHistory, with OnUpdate or without, keeps for each key the
+//     version open at the watermark and the events since; the versions
+//     that end below it are final.
+//
+// The table equals the same table without a watermark fed the events the
+// watermark admits. Its saved state says that a watermark bounded it, so
+// taking the watermark away again needs a full refresh: the table without
+// one refuses that state.
+func SequenceWatermark(delay int64) Option { return watermarkOption{delay: delay} }
+
+type watermarkOption struct{ delay int64 }
+
+func (option watermarkOption) describe() string {
+	return fmt.Sprintf("SequenceWatermark(%d)", option.delay)
 }
 
 // typeName returns the name of type T, for error messages.
@@ -177,6 +225,10 @@ type tableSpec[I, O comparable] struct {
 	seq     func(I) int64
 	del     func(I) bool
 	merge   func(target, source I) I
+	// marked says the table declares a watermark on its sequence, delay
+	// behind the newest sequence (SequenceWatermark).
+	marked bool
+	delay  int64
 }
 
 // parseTable registers a table name and checks its options. Problems are
@@ -263,6 +315,16 @@ func parseTable[I, O comparable](p *Pipeline, kind dataflow.TableKind, name stri
 				p.errorf("%s: OnUpdate has a nil function", op)
 			}
 			spec.merge = o.merge
+		case watermarkOption:
+			switch {
+			case !cdc:
+				p.errorf("%s: SequenceWatermark applies only to AutoCDC and AutoCDCHistory tables", op)
+			case spec.marked:
+				p.errorf("%s: SequenceWatermark is given twice", op)
+			case o.delay < 0:
+				p.errorf("%s: SequenceWatermark(%d): the delay is negative", op, o.delay)
+			}
+			spec.marked, spec.delay = true, o.delay
 		default:
 			if typeName[I]() == typeName[O]() {
 				p.errorf("%s: %s does not match this table, whose rows have type %s", op, o.describe(), typeName[I]())

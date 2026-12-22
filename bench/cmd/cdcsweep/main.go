@@ -88,7 +88,7 @@ var kinds = []kind{
 		if floor == nil {
 			return dataflow.SCD1Stage(eventKey, eventSeq, eventDeletes, nil)
 		}
-		return dataflow.BoundedSCD1Stage(eventKey, eventSeq, eventDeletes, floor)
+		return dataflow.BoundedSCD1Stage(eventKey, eventSeq, eventDeletes, nil, floor)
 	}},
 	{"scd2", true, func(floor func() (int64, bool)) dataflow.Stage[row.Row, row.Row] {
 		if floor == nil {

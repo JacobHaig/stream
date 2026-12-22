@@ -356,50 +356,117 @@ func TestMergeRefusesOldState(t *testing.T) {
 	}
 }
 
-// TestMergeGobRefusesOldState checks the gob format of a typed merge
-// table: a state in the layout before version 5 (the events of each key
-// as a bare map) and a state of another version are refused with
-// ErrStateFormat asking for a full refresh, while damaged bytes stay a
-// decode error, and the current layout restores.
-func TestMergeGobRefusesOldState(t *testing.T) {
+// TestCDCGobRefusesOldState checks the gob format of the AUTO CDC stages
+// of a typed table (ADR-0061), for SCD type 1, SCD type 2, and both with
+// merge rules. A state in a layout before version 7 (a bare map, or the
+// merge layout of version 5), and a state of another version, are
+// refused with ErrStateFormat asking for a full refresh; so is a state a
+// watermark bounded, read by the stage without one. Damaged bytes stay a
+// decode error. The current layout restores, with a watermark or
+// without, and a state no watermark bounded restores into a stage with
+// one.
+func TestCDCGobRefusesOldState(t *testing.T) {
 	type event struct {
 		Key, Seq, Value int64
 		Delete          bool
 	}
-	newStage := func() Stage[event, int64] {
-		return SCD1MergeStage(func(item event) int64 { return item.Key }, func(item event) int64 { return item.Seq },
-			func(item event) bool { return item.Delete }, func(_, source event) event { return source },
-			func(item event) int64 { return item.Value })
+	key := func(item event) int64 { return item.Key }
+	seq := func(item event) int64 { return item.Seq }
+	deletes := func(item event) bool { return item.Delete }
+	merge := func(_, source event) event { return source }
+	version := func(item event, _, _ int64, _ bool) event { return item }
+	mark := &Watermark{}
+	stages := []struct {
+		name string
+		// build returns the stage, with a watermark when floor is not nil.
+		build func(floor func() (int64, bool)) Stage[event, event]
+		// old is a state in the layout before version 7, and other one in
+		// the current layout with another version.
+		old, other any
+	}{
+		{"scd1", func(floor func() (int64, bool)) Stage[event, event] {
+			if floor != nil {
+				return BoundedSCD1Stage(key, seq, deletes, nil, floor)
+			}
+			return SCD1Stage(key, seq, deletes, nil)
+		}, map[int64]scd1Entry[event]{1: {Seq: 1, Row: event{1, 1, 5, false}}}, savedCDC[int64, scd1Entry[event]]{Version: 6}},
+		{"scd2", func(floor func() (int64, bool)) Stage[event, event] {
+			if floor != nil {
+				return BoundedSCD2Stage(key, seq, deletes, version, floor)
+			}
+			return SCD2Stage(key, seq, deletes, version)
+		}, map[int64][]scd2Event[event]{1: {{Seq: 1, Row: event{1, 1, 5, false}}}}, savedCDC[int64, []scd2Event[event]]{Version: 6}},
+		{"scd1 merge", func(floor func() (int64, bool)) Stage[event, event] {
+			if floor != nil {
+				return BoundedSCD1MergeStage(key, seq, deletes, merge, func(item event) event { return item }, floor)
+			}
+			return SCD1MergeStage(key, seq, deletes, merge, func(item event) event { return item })
+		}, map[int64][]scd2Event[event]{1: {{Seq: 1, Row: event{1, 1, 5, false}}}}, savedCDC[int64, savedMerge[event]]{Version: 6}},
+		{"scd2 merge", func(floor func() (int64, bool)) Stage[event, event] {
+			if floor != nil {
+				return BoundedSCD2MergeStage(key, seq, deletes, merge, version, floor)
+			}
+			return SCD2MergeStage(key, seq, deletes, merge, version)
+		}, savedCDC[int64, savedMerge[event]]{Version: 5, Keys: map[int64]savedMerge[event]{1: {Events: []scd2Event[event]{{Seq: 1}}}}},
+			savedCDC[int64, savedMerge[event]]{Version: 6}},
 	}
-	var old, otherVersion bytes.Buffer
-	if err := encodeState(&old, map[int64][]scd2Event[event]{1: {{Seq: 1, Row: event{1, 1, 5, false}}}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := encodeState(&otherVersion, savedMerges[int64, event]{Version: 4}); err != nil {
-		t.Fatal(err)
-	}
-	for name, saved := range map[string][]byte{"the bare map of events": old.Bytes(), "version 4": otherVersion.Bytes()} {
-		err := newStage().restore(bytes.NewReader(saved))
-		if !errors.Is(err, ErrStateFormat) || !strings.Contains(err.Error(), "full refresh") {
-			t.Errorf("restore of %s: %v, want ErrStateFormat asking for a full refresh", name, err)
+	encode := func(value any) []byte {
+		var saved bytes.Buffer
+		if err := encodeState(&saved, value); err != nil {
+			t.Fatal(err)
 		}
+		return saved.Bytes()
 	}
-	if err := newStage().restore(bytes.NewReader([]byte{0x05, 0x01, 0x02})); err == nil || errors.Is(err, ErrStateFormat) {
-		t.Errorf("restore of damaged bytes: %v, want a decode error", err)
+	// save runs one event through a stage and returns its saved state.
+	save := func(stage Stage[event, event]) []byte {
+		if _, err := stage.step(zset.Batch[event]{{Row: event{1, 1, 5, false}, Weight: 1}}); err != nil {
+			t.Fatal(err)
+		}
+		var saved bytes.Buffer
+		if err := stage.snapshot(&saved); err != nil {
+			t.Fatal(err)
+		}
+		if isBinaryState(saved.Bytes()) {
+			t.Fatal("the state of a typed table is not in the gob format")
+		}
+		return saved.Bytes()
 	}
-	stage := newStage()
-	if _, err := stage.step(zset.Batch[event]{{Row: event{1, 1, 5, false}, Weight: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	var saved bytes.Buffer
-	if err := stage.snapshot(&saved); err != nil {
-		t.Fatal(err)
-	}
-	restored := newStage()
-	if err := restored.restore(&saved); err != nil {
-		t.Fatal(err)
-	}
-	if got := restored.stateSize(); got != 1 {
-		t.Fatalf("restored %d keys, want 1", got)
+	for _, test := range stages {
+		refused := map[string][]byte{
+			"the layout before version 7": encode(test.old),
+			"version 6":                   encode(test.other),
+		}
+		for name, saved := range refused {
+			for _, floor := range []func() (int64, bool){nil, mark.Load} {
+				err := test.build(floor).restore(bytes.NewReader(saved))
+				if !errors.Is(err, ErrStateFormat) || !strings.Contains(err.Error(), "full refresh") {
+					t.Errorf("%s: restore of %s: %v, want ErrStateFormat asking for a full refresh", test.name, name, err)
+				}
+			}
+		}
+		if err := test.build(nil).restore(bytes.NewReader([]byte{0x05, 0x01, 0x02})); err == nil || errors.Is(err, ErrStateFormat) {
+			t.Errorf("%s: restore of damaged bytes: %v, want a decode error", test.name, err)
+		}
+		bounded, unbounded := save(test.build(mark.Load)), save(test.build(nil))
+		err := test.build(nil).restore(bytes.NewReader(bounded))
+		if !errors.Is(err, ErrStateFormat) || !strings.Contains(err.Error(), "declares none now") {
+			t.Errorf("%s: a bounded state into the stage without a watermark: %v, want ErrStateFormat", test.name, err)
+		}
+		for name, restore := range map[string]struct {
+			saved []byte
+			floor func() (int64, bool)
+		}{
+			"bounded":                       {bounded, mark.Load},
+			"unbounded":                     {unbounded, nil},
+			"unbounded, now with watermark": {unbounded, mark.Load},
+		} {
+			stage := test.build(restore.floor)
+			if err := stage.restore(bytes.NewReader(restore.saved)); err != nil {
+				t.Fatalf("%s: restore of the %s state: %v", test.name, name, err)
+			}
+			if got := stage.stateSize(); got != 1 {
+				t.Fatalf("%s: restored %d keys of the %s state, want 1", test.name, got, name)
+			}
+		}
 	}
 }

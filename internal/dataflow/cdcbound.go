@@ -30,7 +30,9 @@ import (
 //     events at or above it. With merge rules the events let go are folded
 //     into the base, the row the kept events fold onto.
 //   - Plain SCD type 1 keeps the latest event of each key, and a tombstone
-//     for a deleted key. The stage drops a tombstone below the watermark.
+//     for a deleted key. The stage drops a tombstone below the watermark,
+//     or, with a time to live as well, once that time has passed it, if
+//     that comes first (ADR-0061).
 //
 // In each case a key left with nothing is taken out: a tombstone is there
 // only to turn away older events, which can no longer come. Its place in
@@ -65,10 +67,19 @@ func BoundedSCD2MergeStage[T, K, O comparable](key func(T) K, seq func(T) int64,
 }
 
 // BoundedSCD1Stage is SCD1Stage for a table whose sequence has a
-// watermark (floor, as for BoundedSCD1MergeStage), with no time to live:
-// after each step the stage drops the tombstones below the watermark.
-func BoundedSCD1Stage[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, floor func() (int64, bool)) Stage[T, T] {
-	stage := newSCD1(key, seq, isDelete, nil)
+// watermark (floor, as for BoundedSCD1MergeStage): after each step the
+// stage drops the tombstones below the watermark.
+//
+// With a time to live (tombstoneTTL not nil) it also drops the tombstones
+// that time has passed, as SCD1Stage does: each tombstone goes when the
+// first of the two bounds passes it (ADR-0061). The table then equals
+// SCD1Stage with the same time to live fed the events the watermark
+// admits, exactly: a tombstone below the watermark turns away only events
+// below it, which the watermark node has dropped already, and an event at
+// or above it is newer than the delete, so it gives the same row and the
+// same output with the tombstone or without.
+func BoundedSCD1Stage[T, K comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, tombstoneTTL *StateTTL, floor func() (int64, bool)) Stage[T, T] {
+	stage := newSCD1(key, seq, isDelete, tombstoneTTL)
 	stage.bound.floor = floor
 	return stage
 }
@@ -249,6 +260,9 @@ func (stage *scd1[T, K]) dropPassed() {
 				continue // the key changed after this entry, or went
 			}
 			entry.value = scd1Entry[T]{gone: true}
+			if stage.ttl != nil {
+				delete(stage.touches[shard], entry.key)
+			}
 			stage.gone[shard]++
 			stage.expired++
 			stage.dirty.add(entry.key, stage.len())

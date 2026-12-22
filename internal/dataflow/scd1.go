@@ -1,7 +1,6 @@
 package dataflow
 
 import (
-	"bytes"
 	"fmt"
 	"hash/maphash"
 	"io"
@@ -462,13 +461,15 @@ func (s *scd1[T, K]) stateful() bool { return true }
 func (s *scd1[T, K]) stateSize() int { return s.len() }
 
 // stateChanges returns the keys the last step gave a new row, a new
-// sequence or a new delete flag, new keys included. A delete event leaves
-// a tombstone and no key is ever taken out of the state, so removed is
-// always 0.
+// sequence or a new delete flag, new keys included, and the tombstones
+// that got their first last touch from the clock of a time to live. A
+// delete event leaves a tombstone, so removed is always 0: a time to live
+// or a watermark takes keys out (stateExpired).
 func (scd *scd1[T, K]) stateChanges() (updated, removed int64) { return scd.counts.changes() }
 
-// all returns the state as one map (for the gob format).
-func (s *scd1[T, K]) all() map[K]scd1Entry[T] {
+// all returns the state in the gob format. It has no last touches: a
+// tombstone read from it gets the clock of the first sweep after.
+func (s *scd1[T, K]) all() savedCDC[K, scd1Entry[T]] {
 	st := make(map[K]scd1Entry[T], s.len())
 	for i := range s.state {
 		for entry := range s.state[i].entries() {
@@ -477,7 +478,7 @@ func (s *scd1[T, K]) all() map[K]scd1Entry[T] {
 			}
 		}
 	}
-	return st
+	return savedCDC[K, scd1Entry[T]]{Version: cdcGobVersion, Bounded: s.bound.floor != nil, Keys: st}
 }
 
 func (s *scd1[T, K]) snapshot(w io.Writer) error {
@@ -529,7 +530,7 @@ func (s *scd1[T, K]) restore(r io.Reader) error {
 		err = s.read(b, true)
 	} else {
 		var st map[K]scd1Entry[T]
-		if err = decodeState(bytes.NewReader(b), &st); err == nil {
+		if st, err = decodeCDC[K, scd1Entry[T], map[K]scd1Entry[T]](b, s.bound.floor != nil); err == nil {
 			s.reset(len(st))
 			for k, e := range st {
 				s.put(k, e, lastTouch{})
