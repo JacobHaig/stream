@@ -259,7 +259,15 @@ func walkQuerySources(node plan.Node, visit func(plan.Source)) {
 		walkQuerySources(node.Input, visit)
 	case plan.RowNumber:
 		walkQuerySources(node.Input, visit)
+	case plan.OffsetWindow:
+		walkQuerySources(node.Input, visit)
+	case plan.Scalar:
+		walkQuerySources(node.Input, visit)
 	case *plan.RowNumber:
+		walkQuerySources(node.Input, visit)
+	case *plan.OffsetWindow:
+		walkQuerySources(node.Input, visit)
+	case *plan.Scalar:
 		walkQuerySources(node.Input, visit)
 	case plan.Join:
 		walkQuerySources(node.Left, visit)

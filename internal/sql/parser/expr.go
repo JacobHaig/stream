@@ -208,7 +208,10 @@ func (p *parser) parsePrimary() ast.Expr {
 		switch t.Text {
 		case "(":
 			if p.peek(1).Is("SELECT") || p.peek(1).Is("WITH") {
-				p.failAt(p.peek(1), "subqueries in expressions are not supported", "use a JOIN")
+				p.next()
+				scalar := &ast.Subquery{Lparen: t.Pos, Query: p.parseQuery()}
+				p.expectPunct(")")
+				return scalar
 			}
 			p.next()
 			x := p.parseExpr()

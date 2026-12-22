@@ -72,6 +72,9 @@ func TestProjectionRejectsExtraSQL(t *testing.T) {
 		"country FROM read_files('x') --",
 		"country UNION SELECT amount", "country WHERE true", "country,",
 		"amount AS total, (SELECT amount FROM orders) AS other",
+		"coalesce((SELECT amount FROM orders), 0) AS other",
+		"lag(amount) OVER (ORDER BY country) AS previous",
+		"lead(amount, 2) OVER (ORDER BY country) AS following",
 		"country, coalesce(sum(amount), 0) AS total", "read_files('x') AS other",
 		"DISTINCT country", "amount AS value; --",
 	} {
@@ -131,5 +134,14 @@ func TestEditProjectionKeepsComments(t *testing.T) {
 	document.Nodes[1].Fields["projections"] = "country AS region, 0 AS doubled"
 	if _, err := document.Generate(Compact, nil); err == nil || !strings.Contains(err.Error(), "comment") {
 		t.Fatalf("lost comment: %v", err)
+	}
+}
+
+func TestFilterRejectsQueryStepExpressions(t *testing.T) {
+	field := Field{Name: "condition", Type: FieldExpression}
+	for _, condition := range []string{"amount > (SELECT max(amount) FROM orders)", "lag(amount) OVER (ORDER BY country) IS NULL"} {
+		if err := field.validate(condition); err == nil || !strings.Contains(err.Error(), "SQL query step") {
+			t.Errorf("%s: %v", condition, err)
+		}
 	}
 }

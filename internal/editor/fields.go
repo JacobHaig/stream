@@ -59,6 +59,9 @@ func (field Field) validate(value string) error {
 			if err != nil {
 				return err
 			}
+			if problem := queryStepProblem(field.Name, value, expr); problem != nil {
+				return problem
+			}
 			// Leave a table function to the binder, which says where it belongs.
 			if call, class := nonScalar(expr); call != nil && class == funcs.Aggregate {
 				return token.NewError(field.Name, value, call.Pos(),
@@ -72,6 +75,10 @@ func (field Field) validate(value string) error {
 			return err
 		}
 		for _, entry := range items {
+			if problem := queryStepProblem(field.Name, entry.text, entry.item.Expr); problem != nil {
+				problem.Pos.Offset += entry.start
+				return problem
+			}
 			if field.Type == FieldProjections {
 				if call, _ := nonScalar(entry.item.Expr); call != nil {
 					syntax := token.NewError(field.Name, entry.text, call.Pos(), "use only scalar functions in a projection", "")
@@ -201,6 +208,14 @@ func listItems(name, value string, tokens []token.Token) ([]listItem, error) {
 		}
 	}
 	return items, nil
+}
+
+func queryStepProblem(name, text string, expression ast.Expr) *token.Error {
+	found, reason := queryStepExpression(expression)
+	if found == nil {
+		return nil
+	}
+	return token.NewError(name, text, found.Pos(), reason+" needs a SQL query step", "write the full SELECT in a SQL query step")
 }
 
 // nonScalar returns the first call of a known function that is not scalar,

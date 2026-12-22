@@ -121,7 +121,12 @@ func (b *binder) selectBlock(s *ast.Select, sc *scope) plan.Node {
 		n = b.lateralView(n, view)
 	}
 	if s.Where != nil {
-		n = b.where(n, s, sc)
+		var filters scalarJoins
+		filters.collect(b, s.Where, s.From, sc, false)
+		n = b.where(filters.apply(n), s, sc)
+		if len(filters.hidden) > 0 {
+			n = plan.Project{Input: n, Items: []plan.Item{{Star: true, Except: filters.hidden}}}
+		}
 	}
 	grouped := len(s.GroupBy) > 0 || s.GroupByAll || s.Having != nil
 	if !grouped {
@@ -131,6 +136,13 @@ func (b *binder) selectBlock(s *ast.Select, sc *scope) plan.Node {
 				break
 			}
 		}
+	}
+	var values scalarJoins
+	for _, item := range s.Items {
+		values.collect(b, item.Expr, s.From, sc, grouped)
+	}
+	if !grouped {
+		n = values.apply(n)
 	}
 	windows, windowed := b.windowCalls(s)
 	switch {
@@ -142,7 +154,7 @@ func (b *binder) selectBlock(s *ast.Select, sc *scope) plan.Node {
 		if s.Qualify != nil {
 			b.fail(s.Qualify.Pos(), "QUALIFY needs a window function, such as QUALIFY row_number() OVER (PARTITION BY k ORDER BY t DESC) = 1", "filter groups with HAVING")
 		}
-		n = b.aggregate(s, n, sc)
+		n = b.aggregate(s, n, sc, values)
 	case windowed:
 		n = b.windowSelect(s, n, windows)
 	default:
@@ -150,6 +162,18 @@ func (b *binder) selectBlock(s *ast.Select, sc *scope) plan.Node {
 			b.fail(s.Qualify.Pos(), "QUALIFY needs a window function, such as QUALIFY row_number() OVER (PARTITION BY k ORDER BY t DESC) = 1", "filter rows with WHERE")
 		}
 		n = b.project(n, s.Items, "the select list")
+	}
+	if !grouped && len(values.hidden) > 0 {
+		projection, ok := n.(plan.Project)
+		if !ok {
+			projection = plan.Project{Input: n, Items: []plan.Item{{Star: true}}}
+		}
+		for index, item := range projection.Items {
+			if item.Star && item.Table == "" {
+				projection.Items[index].Except = append(item.Except, values.hidden...)
+			}
+		}
+		n = projection
 	}
 	if s.Distinct {
 		n = plan.Distinct{Input: n}
@@ -210,7 +234,7 @@ func (b *binder) star(st *ast.Star) plan.Item {
 }
 
 // aggregate binds a SELECT with GROUP BY, HAVING or aggregate calls.
-func (b *binder) aggregate(s *ast.Select, n plan.Node, scopes *scope) plan.Node {
+func (b *binder) aggregate(s *ast.Select, n plan.Node, scopes *scope, values scalarJoins) plan.Node {
 	sc := newAggScope()
 	plain := &exprCtx{b: b, clause: "GROUP BY"}
 	for _, it := range s.Items {
@@ -273,6 +297,7 @@ func (b *binder) aggregate(s *ast.Select, n plan.Node, scopes *scope) plan.Node 
 	if having != nil {
 		out = having(out, false)
 	}
+	out = values.apply(out)
 	if isIdentity(items, sc) {
 		return out
 	}

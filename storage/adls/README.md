@@ -1,7 +1,8 @@
-# Read files from Azure Data Lake Storage Gen2
+# Azure Data Lake Storage Gen2
 
 This package lets a file source read CSV and JSON files from an ADLS Gen2
-container. It is read-only: tables and checkpoints need another store.
+container. By default it reads through the DFS endpoint and refuses writes.
+A Delta copy can use the same URL format with Blob writes enabled.
 
 ## 1. Choose a credential
 
@@ -51,7 +52,28 @@ These are refused before any request is sent:
 - a password, a query or a fragment, so a SAS cannot be put in the URL
 - an account that has no variable on the server
 
-## 3. If it does not work
+## 3. Enable Blob writes for a Delta copy
+
+For example, to write a copy under
+`abfss://copies@mylake.dfs.core.windows.net/orders/`, set
+`STREAM_ADLS_BLOB_WRITES_MYLAKE=1` in the server environment. Use an
+existing container, a dedicated path and a credential that can read, list,
+create, overwrite and delete blobs there. Prefer a container SAS restricted
+to the copies. Keep a single writer for each copy.
+
+This switches **all** opens of this account to
+`mylake.blob.core.windows.net`, including reads. Allow HTTPS to that host.
+The URL still uses the DFS name. The opt-in applies to every container the
+credential can reach. Without it the client refuses writes even with an
+account key. An opener from `storage.OpenReadOnly` always refuses writes.
+
+Each upload is buffered in memory and must fit in one
+[Put Blob](https://learn.microsoft.com/en-us/rest/api/storageservices/put-blob)
+request (5,000 MiB). Use the Blob API for the whole copy. Mixing DFS and
+Blob writers on one file is unsupported. The integration tests cover
+Azurite's Blob API. A live hierarchical namespace still needs testing.
+
+## 4. If it does not work
 
 | Error | Cause |
 | --- | --- |

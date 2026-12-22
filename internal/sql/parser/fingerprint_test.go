@@ -176,3 +176,10 @@ func TestSemanticEditsPrintDifferently(t *testing.T) {
 		}
 	}
 }
+
+func TestScalarAndOffsetPrint(t *testing.T) {
+	source := "CREATE MATERIALIZED VIEW example AS SELECT (SELECT max(v) FROM s) + lag(v, 2, 0) OVER (PARTITION BY k ORDER BY v) AS result FROM t WHERE v > (SELECT min(v) FROM s)"
+	if got := printed(t, source); got != source+";\n" {
+		t.Fatalf("got %q", got)
+	}
+}

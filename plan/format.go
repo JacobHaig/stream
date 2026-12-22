@@ -180,6 +180,12 @@ func formatNode(b *strings.Builder, n Node, depth int) {
 	case Distinct:
 		fmt.Fprintf(b, "%sdistinct\n", pad)
 		formatNode(b, n.Input, depth+1)
+	case OffsetWindow:
+		fmt.Fprintf(b, "%s%s\n", pad, n.text())
+		formatNode(b, n.Input, depth+1)
+	case Scalar:
+		fmt.Fprintf(b, "%sscalar AS %s\n", pad, n.Name)
+		formatNode(b, n.Input, depth+1)
 	case RowNumber:
 		fmt.Fprintf(b, "%s%s AS %s limit %d\n", pad, n.text(), n.Name, n.Limit)
 		formatNode(b, n.Input, depth+1)

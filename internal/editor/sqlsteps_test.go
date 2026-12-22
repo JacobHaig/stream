@@ -425,6 +425,9 @@ func TestThePortedSQLOpens(t *testing.T) {
 	sql := shop(t) + "CREATE TEMPORARY VIEW timed AS SELECT *, to_timestamp('2026-01-01 10:20:00') AS ts FROM orders;\n" +
 		"CREATE MATERIALIZED VIEW known AS SELECT * FROM orders WHERE country IN (SELECT country FROM countries);\n" +
 		"CREATE MATERIALIZED VIEW unknown AS SELECT * FROM orders AS o WHERE NOT EXISTS (SELECT 1 FROM countries AS c WHERE c.country = o.country);\n" +
+		"CREATE MATERIALIZED VIEW neighbours AS SELECT amount, lag(amount) OVER (ORDER BY country) AS previous, lead(amount) OVER (ORDER BY country) AS following FROM orders;\n" +
+		"CREATE MATERIALIZED VIEW totals AS SELECT country, (SELECT count(*) FROM countries) AS n FROM orders;\n" +
+		"CREATE MATERIALIZED VIEW filtered AS SELECT * FROM orders WHERE amount < (SELECT max(amount) FROM orders);\n" +
 		"CREATE MATERIALIZED VIEW biggest AS SELECT * FROM orders QUALIFY row_number() OVER (PARTITION BY country ORDER BY amount DESC) = 1;\n" +
 		"CREATE MATERIALIZED VIEW smallest AS SELECT nodeID, country FROM (SELECT *, row_number() OVER (PARTITION BY country ORDER BY amount) AS rn FROM orders) WHERE rn = 1;\n" +
 		"CREATE MATERIALIZED VIEW hourly AS SELECT window.start, count(*) AS orders FROM timed GROUP BY window(ts, '1 hour');\n"
@@ -443,7 +446,7 @@ func TestThePortedSQLOpens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"known", "unknown", "biggest", "smallest", "hourly"} {
+	for _, name := range []string{"known", "unknown", "biggest", "smallest", "hourly", "neighbours", "totals", "filtered"} {
 		if before.Table(name) == nil || before.Table(name).Fingerprint != after.Table(name).Fingerprint {
 			t.Errorf("table %s: the document alone writes another plan", name)
 		}

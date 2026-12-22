@@ -102,6 +102,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0050](2026/2026-12.md#adr-0050--checkpoint-the-delta-copy-every-n-versions-from-a-json-replay-beside-its-log-and-clean-it-up-inside-the-commit) | The Delta copy writes a classic checkpoint every `delta.copy.checkpointInterval` versions with our own nested Parquet writer, from a JSON replay kept in `_stream/`; inside the commit it expires log entries past `delta.copy.logRetentionDuration` below a settled checkpoint and deletes data files removed longer than `delta.copy.deletedFileRetentionDuration` ago | Proposed | 2026-12 |
 | [ADR-0052](2026/2026-12.md#adr-0052--read-delta-checkpoints-in-sourcedelta-with-parquet-go-classic-ones-only-and-refuse-v2-checkpoints-by-name) | `source/delta` starts from the newest classic checkpoint (single or multi-part) that `_last_checkpoint` or a listing finds, read with parquet-go, and replays the JSON entries after it; V2 checkpoints are passed over and named in the error when the log needs one; an offset older than the log retention asks for a full refresh | Proposed | 2026-12 |
 | [ADR-0044](2026/2026-12.md#adr-0044--give-arrays-structs-and-maps-value-kinds-of-their-own-with-the-full-type-on-the-column) | Arrays, structs and maps are value kinds of their own: canonical bytes that carry field names, the full type as text on the column; `from_json`, `to_json`, field access and `explode` | Proposed | 2026-12 |
+| [ADR-0060](2026/2026-12.md#adr-0060--enable-azure-blob-writes-per-account-for-delta-copies) | Keep ADLS read-only by default. Opt an account into the Blob API for atomic replacements, conditional creates, paged lists and deletes | Proposed | 2026-12 |
 
 ### API design
 
@@ -140,4 +141,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 51 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 54 | [2026/INDEX.md](2026/INDEX.md) |

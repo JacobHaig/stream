@@ -543,7 +543,7 @@ type TableFunc struct {
 	Alias    *Ident
 }
 
-// Subquery is (query) [AS] alias in FROM.
+// Subquery is (query) in an expression or (query) [AS] alias in FROM.
 type Subquery struct {
 	Lparen Pos
 	Query  *Query
@@ -954,6 +954,7 @@ func (*Query) setExprNode()  {}
 
 func (*TableName) tableRefNode() {}
 func (*TableFunc) tableRefNode() {}
+func (*Subquery) exprNode()      {}
 func (*Subquery) tableRefNode()  {}
 func (*Join) tableRefNode()      {}
 

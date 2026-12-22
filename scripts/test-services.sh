@@ -4,8 +4,9 @@
 #
 #   MinIO     the S3 API: the storage contract, conditional writes, a lost
 #             answer to a commit write, and the engine's crash tests with
-#             tables and checkpoints in S3
-#   Azurite   Azure Blob storage: the ADLS reads (Azurite has no DFS
+#             tables and checkpoints in S3, the Delta copy and reader
+#   Azurite   Azure Blob storage: the Bucket contract and the Delta copy
+#             and reader as on MinIO (Azurite has no DFS
 #             endpoint, so List Paths is not tested; see
 #             storage/adls/service_test.go)
 #   Redpanda  the Kafka API: epochs cut by records and bytes, replays after
@@ -19,6 +20,7 @@
 #
 # Usage:
 #   bash scripts/test-services.sh               every service
+#   STREAM_SERVICES=minio STREAM_DELTA_MINIO_READERS=1 bash scripts/test-services.sh  # needs uv
 #   STREAM_SERVICES=minio,redpanda bash scripts/test-services.sh
 #
 # Settings (environment variables):
@@ -55,7 +57,9 @@ suffix="$$"
 containers=()
 last=""
 
+reader_case=
 cleanup() {
+  if [ -n "$reader_case" ]; then rm -rf "$reader_case"; fi
   if [ "${STREAM_SERVICES_KEEP:-0}" = 1 ]; then
     echo "test-services.sh: leaving ${containers[*]:-nothing} running"
     return
@@ -110,6 +114,10 @@ if wants minio; then
   wait_for "the MinIO bucket" curl -fsS -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" \
     --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" "$STREAM_S3_TEST_ENDPOINT/$STREAM_S3_TEST_BUCKET"
   packages+=(./storage/s3/)
+  if [ "${STREAM_DELTA_MINIO_READERS:-0}" = 1 ]; then
+    reader_case=$(mktemp -d /tmp/stream-minio-readers.XXXXXX)
+    export STREAM_DELTA_MINIO_CASE="$reader_case"
+  fi
 fi
 if wants azurite; then
   start "stream-it-azurite-$suffix" "$azurite_port" -p "127.0.0.1:$azurite_port:10000" \
@@ -143,6 +151,9 @@ if [ ${#packages[@]} -eq 0 ]; then
   echo "test-services.sh: no service chosen (STREAM_SERVICES=$STREAM_SERVICES)" >&2
   exit 2
 fi
+if wants minio || wants azurite; then
+  packages+=(./source/delta/)
+fi
 # The engine's tests need MinIO, and Redpanda for the Kafka cases.
 if wants minio; then
   packages+=(./engine/)
@@ -150,3 +161,6 @@ fi
 
 echo "test-services.sh: services ready; testing ${packages[*]}"
 go test -race -count=1 -tags integration -run 'TestService' -v -timeout 20m "${packages[@]}"
+if [ -n "$reader_case" ]; then
+  bash scripts/test-delta-readers.sh --minio
+fi

@@ -59,6 +59,12 @@ func (c *exprCtx) exprs(es []ast.Expr) []plan.Expr {
 func (c *exprCtx) node(e ast.Expr) plan.Expr {
 	b := c.b
 	switch e := e.(type) {
+	case *ast.Subquery:
+		if value, found := b.scalars[e]; found && !c.inAgg {
+			return value
+		}
+		b.fail(e.Pos(), "a scalar subquery is supported only in WHERE or the select list outside aggregate arguments", "")
+		return null
 	case *ast.ColumnRef:
 		if c.outerGroups != nil && len(e.Parts) == 2 && e.Parts[0].Name == c.outerTable {
 			for index, key := range c.outerGroups.keys {

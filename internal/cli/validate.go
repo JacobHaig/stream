@@ -493,6 +493,10 @@ func inputNames(query plan.Node, sourceName func(plan.Source) string) []string {
 			walk(node.Input)
 		case plan.RowNumber:
 			walk(node.Input)
+		case plan.OffsetWindow:
+			walk(node.Input)
+		case plan.Scalar:
+			walk(node.Input)
 		case plan.Join:
 			walk(node.Left)
 			walk(node.Right)

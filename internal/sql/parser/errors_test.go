@@ -110,7 +110,6 @@ func TestErrors(t *testing.T) {
 		{"SELECT (a", `1:10: expected ")", found end of input`, ""},
 		{"SELECT a IN ()", "1:13: IN needs at least one value", ""},
 		{"SELECT a IN (SELECT b FROM t", "1:29: expected \")\", found end of input", ""},
-		{"SELECT (SELECT 1)", "1:9: subqueries in expressions are not supported", "use a JOIN"},
 		{"SELECT a IS TRUE", "1:13: IS TRUE is not supported", "use = TRUE, = FALSE, IS NULL or <=>"},
 		{"SELECT a IS 1", "1:13: expected NULL, found number 1", ""},
 		{"SELECT a BETWEEN 1", "1:19: expected AND, found end of input", ""},

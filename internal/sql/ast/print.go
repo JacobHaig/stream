@@ -757,6 +757,8 @@ func (p *printer) expr(e Expr, min int) {
 		return
 	}
 	switch e := e.(type) {
+	case *Subquery:
+		p.tableRef(e, false)
 	case *ColumnRef:
 		p.dotted(e.Parts)
 	case *Subscript:

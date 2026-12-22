@@ -569,33 +569,36 @@ func itemText(item *ast.SelectItem) string {
 	return text
 }
 
-// undrawnExpression names an expression of a SELECT that the steps cannot
-// hold, or returns "": a subquery in a condition (IN or EXISTS), whose
-// table the canvas would not draw a line from, and a window function,
-// whose filter must stay beside it.
-func undrawnExpression(selection *ast.Select) string {
-	reason := ""
-	check := func(expression ast.Expr) {
-		ast.Inspect(expression, func(node ast.Node) bool {
-			switch typed := node.(type) {
-			case *ast.InSubquery:
-				reason = "IN (subquery)"
-			case *ast.Exists:
-				reason = "EXISTS"
-			case *ast.FuncCall:
-				if typed.Over != nil {
-					reason = "a window function"
-				}
+// A subquery reads a table the canvas cannot draw an edge from.
+// A window function needs its ordering and any filter in the same step.
+func queryStepExpression(expression ast.Expr) (ast.Expr, string) {
+	var found ast.Expr
+	var reason string
+	ast.Inspect(expression, func(node ast.Node) bool {
+		switch typed := node.(type) {
+		case *ast.Subquery:
+			found, reason = typed, "a scalar subquery"
+		case *ast.InSubquery:
+			found, reason = typed, "IN (subquery)"
+		case *ast.Exists:
+			found, reason = typed, "EXISTS"
+		case *ast.FuncCall:
+			if typed.Over != nil {
+				found, reason = typed, "a window function"
 			}
-			return reason == ""
-		})
-	}
+		}
+		return found == nil
+	})
+	return found, reason
+}
+
+func undrawnExpression(selection *ast.Select) string {
 	for _, item := range selection.Items {
-		check(item.Expr)
+		if _, reason := queryStepExpression(item.Expr); reason != "" {
+			return reason
+		}
 	}
-	if selection.Where != nil {
-		check(selection.Where)
-	}
+	_, reason := queryStepExpression(selection.Where)
 	return reason
 }
 

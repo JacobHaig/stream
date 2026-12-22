@@ -72,6 +72,17 @@ func (got *reports) latest() observe.Backfill {
 	return got.last.Clone()
 }
 
+// The final report is visible before the scheduler releases the pipeline
+// for another backfill. Wait for that release before reading the result.
+func (test *harness) waitBackfill(name string, got *reports) observe.Backfill {
+	test.t.Helper()
+	waitFor(test.t, "the backfill of "+name+" to end", func() bool {
+		_, running := test.svc.RunningBackfill(name)
+		return !running
+	})
+	return got.latest()
+}
+
 func newBackfill(backfillID int64, values ...string) observe.Backfill {
 	backfill := observe.Backfill{Number: backfillID, Pipeline: "shop", Parameter: "day", Created: time.Now().UTC()}
 	for _, value := range values {
@@ -123,8 +134,7 @@ func TestBackfillRunsEachValue(t *testing.T) {
 	if err := harness.svc.StartBackfill(newBackfill(2, days...), step, got.add); !errors.Is(err, schedule.ErrBackfillRunning) {
 		t.Fatalf("a second backfill started: %v", err)
 	}
-	waitFor(t, "the backfill to end", func() bool { return got.latest().State.Done() })
-	backfill := got.latest()
+	backfill := harness.waitBackfill("shop", got)
 	if backfill.State != observe.BackfillCompleted || backfill.Ended == nil {
 		t.Fatalf("backfill: %+v", backfill)
 	}
@@ -139,9 +149,6 @@ func TestBackfillRunsEachValue(t *testing.T) {
 	}
 	if !bytes.Equal(ownOffset(t, lake), own) {
 		t.Fatal("the backfill moved the pipeline's own offsets")
-	}
-	if _, running := harness.svc.RunningBackfill("shop"); running {
-		t.Fatal("the backfill still runs")
 	}
 
 	// The pipeline's own update after it reads its own new file only.
@@ -174,8 +181,7 @@ func TestBackfillStopsAtAFailedValue(t *testing.T) {
 	if err := harness.svc.StartBackfill(newBackfill(1, "2026-12-01", "bad", "2026-12-03"), step, got.add); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the backfill to end", func() bool { return got.latest().State.Done() })
-	backfill := got.latest()
+	backfill := harness.waitBackfill("shop", got)
 	states := []observe.ValueState{backfill.Values[0].State, backfill.Values[1].State, backfill.Values[2].State}
 	if backfill.State != observe.BackfillFailed || states[0] != observe.ValueCompleted || states[1] != observe.ValueFailed ||
 		states[2] != observe.ValuePending || !strings.Contains(backfill.Error, "no such day") {
@@ -189,8 +195,7 @@ func TestBackfillStopsAtAFailedValue(t *testing.T) {
 	if err := harness.svc.StartBackfill(resumed, step, again.add); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the resumed backfill to end", func() bool { return again.latest().State.Done() })
-	if finished := again.latest(); finished.State != observe.BackfillCompleted || finished.Values[0].UpdateID != backfill.Values[0].UpdateID {
+	if finished := harness.waitBackfill("shop", again); finished.State != observe.BackfillCompleted || finished.Values[0].UpdateID != backfill.Values[0].UpdateID {
 		t.Fatalf("resumed: %+v", finished)
 	}
 }
@@ -243,8 +248,7 @@ func TestBackfillInterruptedByStop(t *testing.T) {
 	}
 	<-waiting
 	harness.stop()
-	waitFor(t, "the backfill to end", func() bool { return got.latest().State.Done() })
-	if backfill := got.latest(); backfill.State != observe.BackfillInterrupted || backfill.Values[0].State != observe.ValueInterrupted {
+	if backfill := harness.waitBackfill("shop", got); backfill.State != observe.BackfillInterrupted || backfill.Values[0].State != observe.ValueInterrupted {
 		t.Fatalf("backfill: %+v", backfill)
 	}
 }

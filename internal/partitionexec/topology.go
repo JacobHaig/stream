@@ -145,6 +145,10 @@ func volatileKey(query plan.Node) plan.Expr {
 		return volatileKey(*node)
 	case *plan.RowNumber:
 		return volatileKey(*node)
+	case *plan.OffsetWindow:
+		return volatileKey(*node)
+	case *plan.Scalar:
+		return volatileKey(*node)
 	case plan.Filter:
 		return volatileKey(node.Input)
 	case plan.Project:
@@ -157,6 +161,15 @@ func volatileKey(query plan.Node) plan.Expr {
 				return partition
 			}
 		}
+		return volatileKey(node.Input)
+	case plan.OffsetWindow:
+		for _, partition := range node.Partition {
+			if volatile(partition) {
+				return partition
+			}
+		}
+		return volatileKey(node.Input)
+	case plan.Scalar:
 		return volatileKey(node.Input)
 	case plan.Aggregate:
 		for _, key := range node.Keys {
