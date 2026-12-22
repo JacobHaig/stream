@@ -15,6 +15,11 @@ type Batch = dataflow.RowBatch
 
 // Source is a replayable source of dynamic rows. It is the dynamic
 // counterpart of stream.Source[T]; offsets are the same opaque bytes.
+//
+// A source that returns rows from a row.Arena should implement
+// SharesRows() bool and return true. Wrappers that forward those rows
+// should forward this method too. The graph then copies rows before a
+// stateful operator can keep a whole block for one row.
 type Source interface {
 	// Name is stable across runs; it keys the source's offsets.
 	Name() string

@@ -59,6 +59,9 @@ func Evolve(mode row.Evolution, policy SchemaPolicy) Option {
 	return func(cfg *config) { cfg.mode, cfg.policy = mode, policy }
 }
 
+// SharesRows reports whether rows from one file can share storage.
+func (source *RowsSource) SharesRows() bool { return source.format.Name == "json" }
+
 // Evolution returns the schema evolution mode the source reads with. It
 // implements plan.EvolvingSource, which a data contract reads to reject a
 // mode that would hide a new field from it.

@@ -98,8 +98,18 @@ func listKeys(t *testing.T, b storage.Bucket, prefix string) []string {
 func TestStateIsIncremental(t *testing.T) {
 	l := newLake(t)
 	users := memURL("users")
-	putFile(t, users, "u1.json", `{"id":1,"name":"ann","country":"fr"}`+"\n"+`{"id":2,"name":"bob","country":"de"}`+"\n")
-	l.drop(`{"oid":1,"user_id":1}`, `{"oid":2,"user_id":2}`)
+	// Enough users and orders that the join keeps deltas: a state small
+	// enough to ride in the manifest is written in full
+	// (TestSmallStateRidesInTheManifest).
+	var people strings.Builder
+	people.WriteString(`{"id":1,"name":"ann","country":"fr"}` + "\n" + `{"id":2,"name":"bob","country":"de"}` + "\n")
+	orders := []string{`{"oid":1,"user_id":1}`, `{"oid":2,"user_id":2}`}
+	for id := 100; id < 1100; id++ {
+		fmt.Fprintf(&people, `{"id":%d,"name":"person-%d","country":"c%d"}`+"\n", id, id, id%3)
+		orders = append(orders, fmt.Sprintf(`{"oid":%d,"user_id":%d}`, 1000+id, id))
+	}
+	putFile(t, users, "u1.json", people.String())
+	l.drop(orders...)
 	def := joined(users)
 	l.mustRun(def(l))
 	for i := range 6 {
@@ -123,13 +133,13 @@ func TestStateIsIncremental(t *testing.T) {
 		t.Errorf("join deltas %d bytes each on average, full %d: deltas should be small", deltas/6, full)
 	}
 	// The manifest records the size of every piece; the choice between a
-	// delta and a full snapshot depends on it. A small delta rides in the
+	// delta and a full snapshot depends on it. A small piece rides in the
 	// manifest instead of a file of its own.
 	b := ckptBucket(t, l.ckpt, "joined")
 	for _, n := range m.Nodes {
 		for _, f := range n.Files {
 			if f.Data != nil {
-				if len(f.Data) != f.Size || !f.Delta {
+				if limit := map[bool]int{true: maxInlineDelta, false: maxInlineFull}[f.Delta]; len(f.Data) != f.Size || f.Size > limit {
 					t.Errorf("node %d (%s): inline piece of epoch %d has %d bytes, manifest says %d (delta %v)", n.ID, n.Label, f.Epoch, len(f.Data), f.Size, f.Delta)
 				}
 				continue
@@ -461,8 +471,10 @@ func TestStateCDCIsIncremental(t *testing.T) {
 			dyn.Keys("id"), dyn.SequenceBy("seq"))
 		return p
 	}
+	// Enough keys that the state keeps deltas: a state small enough to
+	// ride in the manifest is written in full (TestSmallStateRidesInTheManifest).
 	var rows []string
-	for i := range 40 {
+	for i := range 1000 {
 		rows = append(rows, fmt.Sprintf(`{"id":%d,"name":"u%d","seq":1}`, i, i))
 	}
 	l.drop(rows...)
@@ -481,4 +493,48 @@ func TestStateCDCIsIncremental(t *testing.T) {
 		t.Errorf("cdc table files %+v, want a full snapshot then 4 deltas", f)
 	}
 	sameAs(t, l, def, "users")
+}
+
+// TestSmallStateRidesInTheManifest: a node whose whole state is small never
+// costs a file. Here every epoch changes every group, so a delta is as big
+// as the full snapshot and too big to ride in the manifest; the full
+// snapshot fits, and replaces the chain instead. Each run is a new engine,
+// so the state is restored from the manifest every time.
+func TestSmallStateRidesInTheManifest(t *testing.T) {
+	l := newLake(t)
+	def := func(l *lake) *dyn.Pipeline {
+		p := dyn.NewPipeline("small", dyn.Storage(l.storage))
+		p.StreamingTable("events", p.ReadFiles("event_files", l.landing, dyn.JSON))
+		p.MaterializedView("per_key", p.ReadTable("events").GroupBy("k").Agg(dyn.Count().As("n"), dyn.Sum("v").As("total")))
+		return p
+	}
+	const keys = 120
+	b := ckptBucket(t, l.ckpt, "small")
+	for epoch := range 6 {
+		var rows []string
+		for key := range keys {
+			rows = append(rows, fmt.Sprintf(`{"k":"key-%03d","v":%d}`, key, epoch*keys+key))
+		}
+		l.drop(rows...)
+		l.mustRun(def(l))
+		m := latestManifest(t, l.ckpt, "small")
+		groups := nodeByLabel(m, "group")
+		if len(groups) != 1 {
+			t.Fatalf("group nodes %+v", m.Nodes)
+		}
+		group := groups[0]
+		if full := group.Files[0]; full.Delta || full.Data == nil || full.Size <= maxInlineDelta || full.Size > maxInlineFull {
+			t.Fatalf("epoch %d: group's full snapshot is %d bytes (delta %v, inline %v), want an inline full snapshot of more than %d and at most %d bytes",
+				epoch+1, full.Size, full.Delta, full.Data != nil, maxInlineDelta, maxInlineFull)
+		}
+		if len(group.Files) != 1 || group.Files[0].Epoch != m.Epoch {
+			t.Errorf("epoch %d: group pieces %d, the first of epoch %d; want one full snapshot of epoch %d", epoch+1, len(group.Files), group.Files[0].Epoch, m.Epoch)
+		}
+		for _, key := range listKeys(t, b, nodesDir) {
+			if strings.HasSuffix(key, fmt.Sprintf("-%d.bin", group.ID)) {
+				t.Errorf("epoch %d: node file %s for the group, whose state fits in the manifest", epoch+1, key)
+			}
+		}
+		sameAs(t, l, def, "per_key")
+	}
 }

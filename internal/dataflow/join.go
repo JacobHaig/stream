@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 
 	"github.com/uhstray-io/stream/zset"
@@ -126,8 +127,10 @@ func (n *JoinNode[L, R, K, O]) probe(rows int, out zset.Batch[O], body func(f Jo
 // joinLog records the batches a join integrated since its state was last
 // saved: replaying them over that state rebuilds the current one, bags in
 // the same order. lkeys and rkeys hold the key of every change of left and
-// right, in order, so that a delta can be saved with its keys. They are
-// every key of the batches, so keys that share memory are kept as they are.
+// right, in order, so that a delta can be saved with its keys. The log
+// adopts each batch's key slice after the last write. Clipping it prevents
+// an append from writing into spare capacity. Later steps add only a
+// slice header and never copy or modify earlier keys.
 //
 // A join whose indexes are on disk saves no delta, so nothing would ever
 // read its log or empty it. It is unkept: the changes are integrated and
@@ -157,7 +160,8 @@ func (lg *joinLog[K, L, R]) addLeft(ix keyIndex[K, L], cnt *stateCount, copyKey 
 }
 
 // addLeftKeyed is addLeft with the keys of d's rows already computed. A
-// long batch is applied on several cores, with the same result.
+// long batch is applied on several cores, with the same result. The log
+// may keep keys: the caller must not change them after.
 func (lg *joinLog[K, L, R]) addLeftKeyed(ix keyIndex[K, L], cnt *stateCount, copyKey func(K) K, keys []K, d zset.Batch[L]) {
 	if len(d) == 0 {
 		return
@@ -170,12 +174,13 @@ func (log *joinLog[K, L, R]) recordLeft(keys []K, changes zset.Batch[L]) {
 	if log.unkept {
 		return
 	}
-	log.lkeys = append(log.lkeys, keys)
+	log.lkeys = append(log.lkeys, slices.Clip(keys))
 	log.left = append(log.left, changes)
 }
 
 // addRightKeyed is addRight with the keys of d's rows already computed. A
-// long batch is applied on several cores, with the same result.
+// long batch is applied on several cores, with the same result. The log
+// may keep keys: the caller must not change them after.
 func (lg *joinLog[K, L, R]) addRightKeyed(ix keyIndex[K, R], cnt *stateCount, copyKey func(K) K, keys []K, d zset.Batch[R]) {
 	if len(d) == 0 {
 		return
@@ -184,7 +189,7 @@ func (lg *joinLog[K, L, R]) addRightKeyed(ix keyIndex[K, R], cnt *stateCount, co
 	if lg.unkept {
 		return
 	}
-	lg.rkeys = append(lg.rkeys, keys)
+	lg.rkeys = append(lg.rkeys, slices.Clip(keys))
 	lg.right = append(lg.right, d)
 }
 

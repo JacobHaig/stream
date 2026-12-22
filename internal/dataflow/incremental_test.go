@@ -216,3 +216,108 @@ func TestBinaryStateRejectsCorruption(t *testing.T) {
 		}
 	}
 }
+
+// TestJoinDeltaAfterSeveralSteps: a join that steps several times between
+// two saves logs every step's keys. The first step's keys are taken as
+// they are and later ones appended, so a delta written after several steps
+// must rebuild the same state as one that replays each step.
+func TestJoinDeltaAfterSeveralSteps(t *testing.T) {
+	ctx := context.Background()
+	keyed := func(key, value int64) row.Row { return row.Make(row.Int(key), row.Int(value)) }
+	batch := func(first int64, count int) zset.Batch[row.Row] {
+		var changes zset.Batch[row.Row]
+		for index := range count {
+			changes = append(changes, zset.Change[row.Row]{Row: keyed((first+int64(index))%7, first+int64(index)), Weight: 1})
+		}
+		return changes
+	}
+	written := buildRows()
+	if _, err := written.g.Exec(ctx, map[NodeID]any{written.l: batch(0, 5), written.r: batch(3, 4)}); err != nil {
+		t.Fatal(err)
+	}
+	full := map[NodeID][]byte{}
+	for _, node := range written.g.Nodes() {
+		if !node.Stateful() {
+			continue
+		}
+		var buffer bytes.Buffer
+		if err := written.g.SnapshotNode(node.ID(), &buffer, false); err != nil {
+			t.Fatal(err)
+		}
+		full[node.ID()] = buffer.Bytes()
+		written.g.Snapshotted(node.ID())
+	}
+	for step := range 3 {
+		in := map[NodeID]any{written.l: batch(int64(10*step), 6), written.r: batch(int64(10*step+5), 3)}
+		if _, err := written.g.Exec(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restored := buildRows()
+	for _, node := range written.g.Nodes() {
+		id := node.ID()
+		if !node.Stateful() {
+			continue
+		}
+		var pieces [][]byte
+		if written.g.CanDelta(id) {
+			var buffer bytes.Buffer
+			if err := written.g.SnapshotNode(id, &buffer, true); err != nil {
+				t.Fatal(err)
+			}
+			pieces = append(pieces, buffer.Bytes())
+			if err := restored.g.RestoreNode(id, node.Label(), full[id], pieces...); err != nil {
+				t.Fatalf("restore %s: %v", node.Label(), err)
+			}
+			continue
+		}
+		var buffer bytes.Buffer
+		if err := written.g.SnapshotNode(id, &buffer, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := restored.g.RestoreNode(id, node.Label(), buffer.Bytes()); err != nil {
+			t.Fatalf("restore %s: %v", node.Label(), err)
+		}
+	}
+	next := map[NodeID]any{written.l: batch(40, 7), written.r: batch(2, 7)}
+	want, err := written.g.Exec(ctx, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := restored.g.Exec(ctx, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, node := range written.g.Nodes() {
+		if !reflect.DeepEqual(want.Output(node.ID()), got.Output(node.ID())) {
+			t.Fatalf("node %s: output %v, restored from a delta of three steps gives %v", node.Label(), want.Output(node.ID()), got.Output(node.ID()))
+		}
+	}
+}
+
+// Each batch transfers its key slice to the log. Later steps may grow
+// the list of batches but must leave all the key arrays in place.
+func TestJoinLogAdoptsEachKeySlice(t *testing.T) {
+	var log joinLog[int, int, int]
+	left, right := index[int, int]{}, index[int, int]{}
+	var leftStarts, rightStarts []*int
+	for step := range 3 {
+		leftKeys, rightKeys := make([]int, 1, 4), make([]int, 1, 4)
+		leftKeys[0], rightKeys[0] = step, step+10
+		leftStarts = append(leftStarts, &leftKeys[0])
+		rightStarts = append(rightStarts, &rightKeys[0])
+		changes := zset.Batch[int]{{Row: step, Weight: 1}}
+		log.addLeftKeyed(left, nil, nil, leftKeys, changes)
+		log.addRightKeyed(right, nil, nil, rightKeys, changes)
+	}
+	for step := range leftStarts {
+		for _, side := range []struct {
+			keys  []int
+			start *int
+		}{{log.lkeys[step], leftStarts[step]}, {log.rkeys[step], rightStarts[step]}} {
+			if len(side.keys) != 1 || cap(side.keys) != 1 || &side.keys[0] != side.start {
+				t.Fatalf("step %d: expected original key slice with capacity 1", step)
+			}
+		}
+	}
+}

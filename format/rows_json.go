@@ -34,6 +34,9 @@ import (
 // JSON object of their raw values. Duplicate names in an object: the last
 // one wins.
 //
+// Small rows share storage in a row.Arena. Use Row.Clone when retaining a
+// single row much longer than its neighbours.
+//
 // Blank lines are skipped. A line that is not exactly one JSON object is an
 // error.
 func JSONRows(r io.Reader, opts ...RowsOption) *RowReader {
@@ -54,6 +57,7 @@ type jsonRows struct {
 	long []byte // a line longer than the bufio buffer
 	ev   *evolver
 	b    row.Builder
+	rows row.Arena
 
 	nameBuf []byte    // unquoted field names
 	scratch []byte    // unquoted string values and compacted nested values
@@ -61,7 +65,7 @@ type jsonRows struct {
 	arena   []byte    // names and raw values of pending fields
 
 	// The position each field of the last line resolved to, in the order
-	// the fields came, with their names back to back in seenNames. JSON
+	// the fields came, with their quoted names back to back in seenNames. JSON
 	// Lines repeat the same fields in the same order line after line, so
 	// the field at a position is almost always the one that was there
 	// last time, and comparing the name's bytes is cheaper than hashing
@@ -130,6 +134,12 @@ func (reader *jsonRows) next() (row.Row, error) {
 }
 
 func (reader *jsonRows) parse(line []byte) (row.Row, error) {
+	if len(reader.seen) != 0 {
+		if reader.repeated(line) {
+			return reader.rows.Build(&reader.b), nil
+		}
+		reader.b.Reset()
+	}
 	reader.in.Reset(line)
 	reader.dec.Reset(&reader.in, jsontext.AllowDuplicateNames(true))
 	reader.pend = reader.pend[:0]
@@ -152,7 +162,7 @@ func (reader *jsonRows) parse(line []byte) (row.Row, error) {
 		if err != nil {
 			return row.Row{}, err
 		}
-		pos, known := reader.lookupField(field, name)
+		pos, known := reader.lookupField(field, rawName, name)
 		field++
 		raw, err := reader.dec.ReadValue()
 		if err != nil {
@@ -196,15 +206,104 @@ func (reader *jsonRows) parse(line []byte) (row.Row, error) {
 		}
 	}
 	ev.flushRescued(&reader.b)
-	return reader.b.Row(), nil
+	return reader.rows.Build(&reader.b), nil
+}
+
+// repeated reads compact objects with the same quoted field names as the
+// last object. It changes only the builder. On a mismatch, parse starts
+// again at byte zero so jsontext still diagnoses every syntax error.
+func (reader *jsonRows) repeated(line []byte) bool {
+	if len(line) == 0 || line[0] != '{' {
+		return false
+	}
+	line = line[1:]
+	for _, field := range reader.seen {
+		name := reader.seenNames[field.from:field.until]
+		rest, found := bytes.CutPrefix(line, name)
+		if field.pos < 0 || !found || len(rest) < 2 || rest[0] != ':' {
+			return false
+		}
+		line = rest[1:]
+		size := reader.simpleValue(field.pos, line)
+		if size == 0 || size >= len(line) {
+			return false
+		}
+		line = line[size:]
+		switch line[0] {
+		case '}':
+			return len(line) == 1 || len(line) == 2 && line[1] == '\n'
+		case ',':
+			line = line[1:]
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// simpleValue stores a common value and returns the bytes consumed.
+// Leave escapes, type conversions and schema changes to the full decoder.
+func (reader *jsonRows) simpleValue(pos int, text []byte) int {
+	kind := reader.ev.schema.Column(pos).Kind
+	switch text[0] {
+	case '"':
+		if kind != row.KindString {
+			return 0
+		}
+		for index := 1; index < len(text); index++ {
+			char := text[index]
+			if char == '"' {
+				reader.b.SetStringBytes(pos, text[1:index])
+				return index + 1
+			}
+			if char < ' ' || char >= 0x80 || char == '\\' {
+				return 0
+			}
+		}
+	case 'n':
+		if bytes.HasPrefix(text, []byte("null")) {
+			reader.b.SetNull(pos)
+			return 4
+		}
+	case '{', '[':
+		// Try the first closing delimiter. Only accept a complete,
+		// shallow, already compact value. This also keeps the decoder's
+		// nesting limit intact when validating outside the parent object.
+		end := 1 + bytes.IndexAny(text[1:], "{}[] \t\r\n")
+		if kind != row.KindString || (text[end] != '}' && text[end] != ']') {
+			return 0
+		}
+		raw := jsontext.Value(text[:end+1])
+		if raw.IsValid(jsontext.AllowDuplicateNames(true)) {
+			reader.b.SetStringBytes(pos, raw)
+			return len(raw)
+		}
+	default:
+		if kind != row.KindInt || text[0] < '0' || text[0] > '9' {
+			return 0
+		}
+		// At most 18 digits always fit. The caller checks the delimiter,
+		// including after a lone zero, so leading zeroes cannot slip by.
+		number := int64(text[0] - '0')
+		size := 1
+		if number != 0 {
+			for size < len(text) && size < 18 && text[size]-'0' <= 9 {
+				number = number*10 + int64(text[size]-'0')
+				size++
+			}
+		}
+		reader.b.SetInt(pos, number)
+		return size
+	}
+	return 0
 }
 
 // lookupField resolves the name of the field at position index of a line,
 // through what the last line's field at that position resolved to before
 // the evolver's map. See the seen field of jsonRows.
-func (reader *jsonRows) lookupField(index int, name []byte) (int, bool) {
+func (reader *jsonRows) lookupField(index int, rawName, name []byte) (int, bool) {
 	if index < len(reader.seen) {
-		if field := reader.seen[index]; bytes.Equal(reader.seenNames[field.from:field.until], name) {
+		if field := reader.seen[index]; bytes.Equal(reader.seenNames[field.from:field.until], rawName) {
 			return field.pos, true
 		}
 		// The fields came in another order: drop this answer and every
@@ -215,7 +314,7 @@ func (reader *jsonRows) lookupField(index int, name []byte) (int, bool) {
 	pos, known := reader.ev.lookup(name)
 	if known && index == len(reader.seen) {
 		from := len(reader.seenNames)
-		reader.seenNames = append(reader.seenNames, name...)
+		reader.seenNames = append(reader.seenNames, rawName...)
 		reader.seen = append(reader.seen, seenField{from: from, until: len(reader.seenNames), pos: pos})
 	}
 	return pos, known

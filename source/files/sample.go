@@ -65,13 +65,20 @@ func (src *RowsSource) SampleRead(ctx context.Context, maxRows int, maxBytes int
 		result.Spans = append(result.Spans, span)
 		result.Bytes += entry.Size
 		result.Files++
+		// A preview may outlive the file. Never append the unused tail,
+		// even temporarily, or the backing slice would still hold it.
+		if remaining := maxRows - len(rows); len(batch.Rows) > remaining {
+			batch.Rows = batch.Rows[:remaining]
+			result.Truncated = true
+			result.Spans = clipSpans(result.Spans, maxRows)
+		}
 		rows = append(rows, batch.Rows...)
 		from = upto
 	}
-	if len(rows) > maxRows {
-		rows = rows[:maxRows]
-		result.Truncated = true
-		result.Spans = clipSpans(result.Spans, maxRows)
+	if src.SharesRows() {
+		for index := range rows {
+			rows[index].Row = rows[index].Row.Clone()
+		}
 	}
 	// One more file waiting means the preview saw a prefix, not everything.
 	if !result.Truncated {

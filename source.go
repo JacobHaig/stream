@@ -257,6 +257,9 @@ func (source *fileSource) handArea(opened plan.Source) {
 	}
 }
 
+// SharesRows reports whether rows from one file can share storage.
+func (source *fileSource) SharesRows() bool { return source.opts["format"] == "json" }
+
 // Name implements plan.Source.
 func (s *fileSource) Name() string { return s.name }
 

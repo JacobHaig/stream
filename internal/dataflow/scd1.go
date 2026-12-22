@@ -46,6 +46,7 @@ func changedEntry[T comparable](e, o scd1Entry[T]) bool {
 }
 
 type scd1[T, K comparable] struct {
+	copyRow  func(T) T // for shared inputs, set by RowTable.copyWinners
 	key      func(T) K
 	seq      func(T) int64
 	isDelete func(T) bool
@@ -420,6 +421,9 @@ func (stage *scd1[T, K]) finishShard(shard int, found *scd1Shard[T]) {
 			old = found.olds[touched.old]
 		}
 		if !had || changedEntry(*current, old) {
+			if stage.copyRow != nil {
+				current.Row = stage.copyRow(current.Row)
+			}
 			found.moved[index] = true
 		}
 		if stage.bound.floor != nil && current.Deleted && (!had || !old.Deleted || old.Seq != current.Seq) {
