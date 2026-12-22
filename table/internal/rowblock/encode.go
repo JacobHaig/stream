@@ -3,6 +3,7 @@ package rowblock
 import (
 	"encoding/binary"
 	"fmt"
+	"hash/maphash"
 	"math"
 
 	"github.com/uhstray-io/stream/row"
@@ -14,7 +15,10 @@ import (
 // for concurrent use: give each goroutine its own.
 type Encoder struct {
 	columns []encodeColumn
-	scratch []byte // one block body, between AppendBlock and the file
+	// Text columns are written one at a time, so they share one dictionary.
+	slots   []int // zero for empty, otherwise one plus the dictionary position
+	dict    []string
+	indices []byte // dictionary positions, already encoded as varints
 }
 
 // encodeColumn holds one column of a block while it is being written.
@@ -23,10 +27,6 @@ type encodeColumn struct {
 	ints   []int64  // Int, Timestamp, Date and Bool values, by change
 	floats []uint64 // Float bits, by change
 	texts  []string // String and Bytes payloads, by change
-	// index maps a distinct text to its dictionary place. It is kept
-	// between blocks and cleared, so the map's buckets are reused.
-	index map[string]uint64
-	dict  []string
 }
 
 // AppendBlock appends the body of one block of changes to dst, without
@@ -165,7 +165,7 @@ func (encoder *Encoder) appendColumn(dst []byte, column *encodeColumn, count int
 	default:
 		dst = append(dst, kindsUniform, byte(only))
 	}
-	return encoder.appendPayload(dst, column, only)
+	return encoder.appendPayload(dst, column, only, nulls)
 }
 
 // surveyKinds reports the one non-NULL kind of a column, whether any
@@ -190,7 +190,7 @@ func surveyKinds(kinds []row.Kind) (only row.Kind, nulls, mixed bool) {
 
 // appendPayload writes the values of a column that all share one kind,
 // in change order, skipping the NULLs.
-func (encoder *Encoder) appendPayload(dst []byte, column *encodeColumn, kind row.Kind) []byte {
+func (encoder *Encoder) appendPayload(dst []byte, column *encodeColumn, kind row.Kind, nulls bool) []byte {
 	switch kindPayload(kind) {
 	case payloadNone:
 		return dst
@@ -204,6 +204,9 @@ func (encoder *Encoder) appendPayload(dst []byte, column *encodeColumn, kind row
 		}
 		return appendBits(dst, present, func(index int) bool { return column.ints[index] != 0 })
 	case payloadInt:
+		if !nulls {
+			return appendInts(dst, column.ints)
+		}
 		present := column.ints[:0]
 		for index, each := range column.kinds {
 			if each != row.KindNull {
@@ -219,13 +222,16 @@ func (encoder *Encoder) appendPayload(dst []byte, column *encodeColumn, kind row
 		}
 		return dst
 	default:
+		if !nulls {
+			return encoder.appendTexts(dst, column.texts)
+		}
 		present := column.texts[:0]
 		for index, each := range column.kinds {
 			if each != row.KindNull {
 				present = append(present, column.texts[index])
 			}
 		}
-		return encoder.appendTexts(dst, column, present)
+		return encoder.appendTexts(dst, present)
 	}
 }
 
@@ -263,35 +269,38 @@ func appendInts(dst []byte, values []int64) []byte {
 	return dst
 }
 
-// appendTexts writes a string or bytes group, with a dictionary when
-// that is smaller, plain winning a tie.
-//
-// The dictionary is built for every such column, even one whose values
-// are all distinct, and that map is what encoding still allocates (the
-// Encoder is pooled, so it is paid once per pooled encoder rather than
-// once per block). Giving up on the dictionary early, from a sample of
-// the column, was measured and rejected: it cost the AUTO CDC shape
-// 50% more bytes (9.62 to 14.44 a change), because the values of a key
-// column repeat across a block without repeating near its start.
-func (encoder *Encoder) appendTexts(dst []byte, column *encodeColumn, values []string) []byte {
-	if column.index == nil {
-		column.index = make(map[string]uint64, 64)
+// appendTexts compares the exact sizes, including every index. Repeats
+// can come late in a block, so a sample cannot decide the coding.
+func (encoder *Encoder) appendTexts(dst []byte, values []string) []byte {
+	// Keep the table at most half full. The seed changes the probe order
+	// only. Dictionary positions always follow the first occurrence.
+	size := 1
+	for size < 2*len(values) {
+		size *= 2
 	}
-	clear(column.index)
-	column.dict = column.dict[:0]
-	plainSize, dictSize, indexSize := 0, 0, 0
+	encoder.slots = resize(encoder.slots, size)
+	clear(encoder.slots)
+	encoder.dict = resize(encoder.dict, len(values))
+	encoder.indices = resize(encoder.indices, 2*len(values)) // two bytes cover BlockChanges
+	slots, dict, indices := encoder.slots, encoder.dict[:0], encoder.indices[:0]
+	seed := maphash.MakeSeed()
+	mask := size - 1
+	plainSize, dictSize := 0, 0
 	for _, value := range values {
-		plainSize += uvarintLen(uint64(len(value))) + len(value)
-		place, seen := column.index[value]
-		if !seen {
-			place = uint64(len(column.dict))
-			column.index[value] = place
-			column.dict = append(column.dict, value)
-			dictSize += uvarintLen(uint64(len(value))) + len(value)
+		length := uvarintLen(uint64(len(value))) + len(value)
+		plainSize += length
+		slot := int(maphash.String(seed, value)) & mask
+		for slots[slot] != 0 && dict[slots[slot]-1] != value {
+			slot = (slot + 1) & mask
 		}
-		indexSize += uvarintLen(place)
+		if slots[slot] == 0 {
+			dict = append(dict, value)
+			slots[slot] = len(dict)
+			dictSize += length
+		}
+		indices = binary.AppendUvarint(indices, uint64(slots[slot]-1))
 	}
-	dictSize += uvarintLen(uint64(len(column.dict))) + indexSize
+	dictSize += uvarintLen(uint64(len(dict))) + len(indices)
 	if plainSize <= dictSize {
 		dst = append(dst, textPlain)
 		for _, value := range values {
@@ -301,15 +310,12 @@ func (encoder *Encoder) appendTexts(dst []byte, column *encodeColumn, values []s
 		return dst
 	}
 	dst = append(dst, textDict)
-	dst = binary.AppendUvarint(dst, uint64(len(column.dict)))
-	for _, entry := range column.dict {
+	dst = binary.AppendUvarint(dst, uint64(len(dict)))
+	for _, entry := range dict {
 		dst = binary.AppendUvarint(dst, uint64(len(entry)))
 		dst = append(dst, entry...)
 	}
-	for _, value := range values {
-		dst = binary.AppendUvarint(dst, column.index[value])
-	}
-	return dst
+	return append(dst, indices...)
 }
 
 // appendMixedPayload writes a column whose values are of more than one

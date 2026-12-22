@@ -168,13 +168,17 @@ func (b *Builder) Row() Row { return b.build(nil) }
 
 // build is Row with the result built in arena, unless that is nil.
 func (builder *Builder) build(arena *Arena) Row {
+	return Row{enc: builder.encode(arena, nil)}
+}
+
+func (builder *Builder) encode(arena *Arena, prefix []byte) string {
 	n := builder.n
 	for n > 0 && builder.slots[n-1].kind == KindNull {
 		n--
 	}
 	if n == 0 {
 		builder.Reset()
-		return Row{}
+		return string(prefix)
 	}
 	plen := 0
 	for _, s := range builder.slots[:n] {
@@ -182,7 +186,7 @@ func (builder *Builder) build(arena *Arena) Row {
 			plen += int(s.end - s.start)
 		}
 	}
-	e := newEncoder(arena, n, plen)
+	e := prefixedEncoder(arena, n, plen, prefix)
 	for _, s := range builder.slots[:n] {
 		if s.kind == KindNull {
 			e.put(KindNull, "")
@@ -196,5 +200,5 @@ func (builder *Builder) build(arena *Arena) Row {
 		e.col++
 	}
 	builder.Reset()
-	return e.row()
+	return unsafe.String(unsafe.SliceData(e.buf), len(e.buf))
 }

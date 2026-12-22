@@ -5,6 +5,7 @@ import (
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // A generator in a select list turns each input row into one output row per
@@ -172,60 +173,79 @@ func generateOp(project Project, input *op, gen int) (*op, error) {
 	for index, bound := range exprs {
 		evals[index] = bound.eval
 	}
-	elements, generated := source.eval, len(made)
+	elements, readers := source.eval, source.arrayReaders
 	isMap := source.kind == row.KindMap
-	rows := func(input row.Row) []row.Row {
-		value := elements(input)
-		count := 0
-		if !value.IsNull() {
-			count = value.Len()
-		}
-		if count == 0 && !kind.outer {
-			return nil
-		}
+	rows := func(batch zset.Batch[row.Row]) zset.Batch[row.Row] {
 		var builder row.Builder
+		var out zset.Batch[row.Row]
+		var direct []row.Value
+		if readers != nil {
+			direct = make([]row.Value, len(readers))
+			count := len(readers)
+			if kind.outer {
+				count = max(count, 1)
+			}
+			out = make(zset.Batch[row.Row], 0, len(batch)*count)
+		}
 		fixed := make([]row.Value, widthOut)
-		for index, evaluate := range evals {
-			if evaluate != nil {
-				fixed[index] = evaluate(input)
-			}
-		}
-		out := make([]row.Row, 0, max(count, 1))
-		emit := func(made ...row.Value) {
-			for index, value := range fixed {
-				builder.Set(index, value)
-			}
-			for index, value := range made {
-				builder.Set(first+index, value)
-			}
-			result := builder.Row()
-			if extra := input.Len(); live && extra > widthIn {
-				result = row.Concat(result, widthOut, row.Project(input, span(widthIn, extra)))
-			}
-			out = append(out, result)
-		}
-		if count == 0 {
-			emit(make([]row.Value, generated)...)
-			return out
-		}
-		parts := make([]row.Value, 0, 3)
-		for index := range count {
-			parts = parts[:0]
-			if kind.position {
-				parts = append(parts, row.Int(int64(index)))
-			}
-			if isMap {
-				key, entry := value.EntryAt(index)
-				parts = append(parts, key, entry)
+		for _, change := range batch {
+			input := change.Row
+			var value row.Value
+			count := len(readers)
+			if readers != nil {
+				direct = readElements(direct[:0], readers, input)
 			} else {
-				parts = append(parts, value.Element(index))
+				value = elements(input)
+				if !value.IsNull() {
+					count = value.Len()
+				}
 			}
-			emit(parts...)
+			if count == 0 && !kind.outer {
+				continue
+			}
+			for index, evaluate := range evals {
+				if evaluate != nil {
+					fixed[index] = evaluate(input)
+				}
+			}
+			// Keep references to the parent fields only for this input.
+			// The output batch holds contiguous, independently owned rows.
+			fixed = fixed[:widthOut]
+			if live {
+				for column := widthIn; column < input.Len(); column++ {
+					fixed = append(fixed, input.Get(column))
+				}
+			}
+			for index := range max(count, 1) {
+				for position, field := range fixed {
+					builder.Set(position, field)
+				}
+				// Generated slots are NULL until filled, including
+				// the single outer row for an empty collection.
+				if count > 0 {
+					position := first
+					if kind.position {
+						builder.Set(position, row.Int(int64(index)))
+						position++
+					}
+					if isMap {
+						key, entry := value.EntryAt(index)
+						builder.Set(position, key)
+						builder.Set(position+1, entry)
+					} else if readers != nil {
+						builder.Set(position, direct[index])
+					} else {
+						builder.Set(position, value.Element(index))
+					}
+				}
+				result := builder.Row()
+				out = append(out, zset.Change[row.Row]{Row: result, Weight: change.Weight})
+			}
 		}
 		return out
 	}
 	out.add = func(graph *gctx, ids []dataflow.NodeID) dataflow.NodeID {
-		return graph.node(out.explain, rowNode(dataflow.NewFlatMap(ids[0], rows), out.inputs, schema, detail))
+		return graph.node(out.explain, rowNode(dataflow.NewExpand(ids[0], rows), out.inputs, schema, detail))
 	}
 	return out, nil
 }
