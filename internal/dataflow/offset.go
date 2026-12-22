@@ -3,7 +3,6 @@ package dataflow
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/zset"
@@ -43,45 +42,38 @@ func (node *OffsetNode) Step(_ context.Context, inputs []any) (any, error) {
 	if node.dirty == nil {
 		node.dirty = map[row.Row]struct{}{}
 	}
-	var touched keyOrder[row.Row]
-	var existed []bool
-	var out zset.Batch[row.Row]
-	for _, change := range batch {
-		if change.Weight == 0 {
-			continue
-		}
-		key := node.key(change.Row)
-		group := node.state[key]
-		if group == nil {
-			group = &distinctGroup[row.Row]{}
-			node.state[key] = group
-		}
-		if touched.add(key) {
-			node.dirty[key] = struct{}{}
-			existed = append(existed, len(group.rows.rows) > 0)
-			out = node.emit(out, group.rows.rows, -1)
-		}
-		group.rows.add(change.Row, change.Weight)
+	groups := partitionChanges(batch, node.DistinctNode)
+	// Only a lead can change a preceding row. Each distinct entry
+	// covers at least one position, so this is a conservative bound.
+	var lead int64
+	for _, offset := range node.offsets {
+		lead = max(lead, offset.Distance)
 	}
-	for index, key := range touched.keys {
+	var out zset.Batch[row.Row]
+	for _, updates := range groups {
+		rows := node.state[updates.key].rows.rows
+		out = node.emit(out, rows, int(max(0, int64(updates.start)-lead)), -1)
+	}
+	for _, updates := range groups {
+		key := updates.key
 		group := node.state[key]
+		existed := len(group.rows.rows) > 0
+		updates.merge(&group.rows, node.order)
 		if len(group.rows.rows) == 0 {
 			delete(node.state, key)
-			if existed[index] {
+			if existed {
 				node.counts.dropped()
 			}
 			continue
 		}
-		for _, entry := range group.rows.rows {
+		for _, entry := range group.rows.rows[updates.start:] {
 			if entry.Weight < 0 {
 				return nil, fmt.Errorf("offset window: removed a row that is not present")
 			}
 		}
-		slices.SortFunc(group.rows.rows, func(left, right zset.Change[row.Row]) int { return node.order(left.Row, right.Row) })
-		group.rows.pos = nil
 		node.counts.changed()
 		node.touch(group)
-		out = node.emit(out, group.rows.rows, 1)
+		out = node.emit(out, group.rows.rows, int(max(0, int64(updates.start)-lead)), 1)
 	}
 	for _, key := range dropExpired(node.state, &node.expiry) {
 		node.dirty[key] = struct{}{}
@@ -94,28 +86,42 @@ func (node *OffsetNode) Step(_ context.Context, inputs []any) (any, error) {
 
 // Each cursor tracks a run of identical copies. Emit up to the next
 // boundary of any run, without expanding large weights or offsets.
-func (node *OffsetNode) emit(out zset.Batch[row.Row], rows []zset.Change[row.Row], sign int64) zset.Batch[row.Row] {
+func (node *OffsetNode) emit(out zset.Batch[row.Row], rows []zset.Change[row.Row], start int, sign int64) zset.Batch[row.Row] {
+	if len(rows) == start {
+		return out
+	}
 	type cursor struct {
 		index     int
 		remaining int64
 	}
 	cursors := make([]cursor, len(node.offsets))
-	values := make([]row.Value, len(node.offsets))
+	var builder row.Builder
 	for index, offset := range node.offsets {
 		distance := offset.Distance
 		if distance < 0 {
-			cursors[index] = cursor{-1, -distance}
+			// Walk backwards by runs. If the lag reaches past the
+			// beginning, the missing positions use the default.
+			position := start
+			for position > 0 && distance < 0 {
+				position--
+				distance += rows[position].Weight
+			}
+			if distance < 0 {
+				cursors[index] = cursor{-1, -distance}
+			} else {
+				cursors[index] = cursor{position, rows[position].Weight - distance}
+			}
 			continue
 		}
-		for position, entry := range rows {
-			if distance < entry.Weight {
-				cursors[index] = cursor{position, entry.Weight - distance}
+		for position := start; position < len(rows); position++ {
+			if distance < rows[position].Weight {
+				cursors[index] = cursor{position, rows[position].Weight - distance}
 				break
 			}
-			distance -= entry.Weight
+			distance -= rows[position].Weight
 		}
 	}
-	for _, entry := range rows {
+	for _, entry := range rows[start:] {
 		for left := entry.Weight; left > 0; {
 			weight := left
 			for index, offset := range node.offsets {
@@ -124,12 +130,12 @@ func (node *OffsetNode) emit(out zset.Batch[row.Row], rows []zset.Change[row.Row
 					weight = min(weight, current.remaining)
 				}
 				if current.index < 0 || current.remaining == 0 {
-					values[index] = offset.Default(entry.Row)
+					builder.Append(offset.Default(entry.Row))
 				} else {
-					values[index] = offset.Value(rows[current.index].Row)
+					builder.Append(offset.Value(rows[current.index].Row))
 				}
 			}
-			out = append(out, zset.Change[row.Row]{Row: row.Concat(entry.Row, node.width, row.Make(values...)), Weight: sign * weight})
+			out = append(out, zset.Change[row.Row]{Row: row.Concat(entry.Row, node.width, builder.Row()), Weight: sign * weight})
 			left -= weight
 			for index := range cursors {
 				current := &cursors[index]

@@ -160,39 +160,49 @@ func (node *TopNNode) Step(_ context.Context, inputs []any) (any, error) {
 	if node.dirty == nil {
 		node.dirty = map[row.Row]struct{}{}
 	}
-	previous := map[row.Row][]rankedRow{}
-	var keys []row.Row
-	for _, change := range batch {
-		if change.Weight == 0 {
-			continue
-		}
-		if node.onlyInserts && change.Weight < 0 {
-			return nil, fmt.Errorf("top n: a row was removed from an input that only inserts")
-		}
-		key := node.key(change.Row)
-		group := node.state[key]
-		if group == nil {
-			group = &distinctGroup[row.Row]{}
-			node.state[key] = group
-		}
-		if _, seen := previous[key]; !seen {
-			previous[key] = node.prefix(group.rows.rows)
-			keys = append(keys, key)
-			node.dirty[key] = struct{}{}
-		}
-		if node.onlyInserts && node.peers == nil {
+	var groups []orderedChanges
+	var previous map[row.Row][]rankedRow
+	if node.onlyInserts && node.peers == nil {
+		// Keep this path bounded by N even during a large first load.
+		previous = map[row.Row][]rankedRow{}
+		for _, change := range batch {
+			if change.Weight == 0 {
+				continue
+			}
+			if change.Weight < 0 {
+				return nil, fmt.Errorf("top n: a row was removed from an input that only inserts")
+			}
+			key := node.key(change.Row)
+			group := node.state[key]
+			if group == nil {
+				group = &distinctGroup[row.Row]{}
+				node.state[key] = group
+			}
+			if _, seen := previous[key]; !seen {
+				previous[key] = node.prefix(group.rows.rows)
+				groups = append(groups, orderedChanges{key: key})
+				node.dirty[key] = struct{}{}
+			}
 			node.insert(&group.rows, change)
-		} else {
-			group.rows.add(change.Row, change.Weight)
 		}
+	} else {
+		if node.onlyInserts {
+			for _, change := range batch {
+				if change.Weight < 0 {
+					return nil, fmt.Errorf("top n: a row was removed from an input that only inserts")
+				}
+			}
+		}
+		groups = partitionChanges(batch, node.DistinctNode)
 	}
 	var out zset.Batch[row.Row]
-	for _, key := range keys {
+	for _, updates := range groups {
+		key := updates.key
 		group := node.state[key]
 		old := previous[key]
-		if !node.onlyInserts || node.peers != nil {
-			slices.SortFunc(group.rows.rows, func(left, right zset.Change[row.Row]) int { return node.order(left.Row, right.Row) })
-			group.rows.pos = nil // sorting invalidates the lookup index
+		if previous == nil {
+			old = node.prefix(group.rows.rows)
+			updates.merge(&group.rows, node.order)
 		}
 		next := node.prefix(group.rows.rows)
 		out = node.changes(out, old, next)

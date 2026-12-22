@@ -6,6 +6,7 @@ import (
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // The tumbling windows of time: window_start(ts, '10 minutes') is the start
@@ -156,24 +157,33 @@ func slidingWindowOp(call Call, input *op) (*op, error) {
 	out.explain = newExplain("window", detail, out.schema, input)
 	out.add = func(graph *gctx, ids []dataflow.NodeID) dataflow.NodeID {
 		cut := truncator(width)
-		expand := func(record row.Row) []row.Row {
-			stamp := asTimestamp(moment.eval(record))
-			if stamp.IsNull() {
-				return nil
-			}
-			micros := stamp.Micros()
-			record = cut(record)
-			first := earliest(micros)
-			count := (micros-first)/slide + 1
-			rows := make([]row.Row, 0, count)
-			for index := range count {
-				start := first + index*slide
-				bounds := row.Make(row.TimestampMicros(start), row.TimestampMicros(start+length))
-				rows = append(rows, row.Concat(record, width, bounds))
+		expand := func(batch zset.Batch[row.Row]) zset.Batch[row.Row] {
+			var bounds row.Builder
+			var rows zset.Batch[row.Row]
+			for _, change := range batch {
+				stamp := asTimestamp(moment.eval(change.Row))
+				if stamp.IsNull() {
+					continue
+				}
+				micros := stamp.Micros()
+				record := cut(change.Row)
+				first := earliest(micros)
+				count := (micros-first)/slide + 1
+				// Reserve for common overlaps only, and only after a
+				// non-NULL timestamp, to bound speculative space.
+				if rows == nil {
+					rows = make(zset.Batch[row.Row], 0, len(batch)*int(min(count, 4)))
+				}
+				for index := range count {
+					start := first + index*slide
+					bounds.Append(row.TimestampMicros(start))
+					bounds.Append(row.TimestampMicros(start + length))
+					rows = append(rows, zset.Change[row.Row]{Row: row.Concat(record, width, bounds.Row()), Weight: change.Weight})
+				}
 			}
 			return rows
 		}
-		return graph.node(out.explain, rowNode(dataflow.NewFlatMap(ids[0], expand), out.inputs, fixed(out.schema), detail))
+		return graph.node(out.explain, rowNode(dataflow.NewExpand(ids[0], expand), out.inputs, fixed(out.schema), detail))
 	}
 	return out, nil
 }

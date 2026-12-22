@@ -5,6 +5,7 @@ import (
 
 	"github.com/uhstray-io/stream/internal/dataflow"
 	"github.com/uhstray-io/stream/row"
+	"github.com/uhstray-io/stream/zset"
 )
 
 // A generator in a select list turns each input row into one output row per
@@ -172,60 +173,62 @@ func generateOp(project Project, input *op, gen int) (*op, error) {
 	for index, bound := range exprs {
 		evals[index] = bound.eval
 	}
-	elements, generated := source.eval, len(made)
+	elements := source.eval
 	isMap := source.kind == row.KindMap
-	rows := func(input row.Row) []row.Row {
-		value := elements(input)
-		count := 0
-		if !value.IsNull() {
-			count = value.Len()
-		}
-		if count == 0 && !kind.outer {
-			return nil
-		}
+	rows := func(batch zset.Batch[row.Row]) zset.Batch[row.Row] {
 		var builder row.Builder
+		var out zset.Batch[row.Row]
 		fixed := make([]row.Value, widthOut)
-		for index, evaluate := range evals {
-			if evaluate != nil {
-				fixed[index] = evaluate(input)
+		for _, change := range batch {
+			input := change.Row
+			value := elements(input)
+			count := 0
+			if !value.IsNull() {
+				count = value.Len()
 			}
-		}
-		out := make([]row.Row, 0, max(count, 1))
-		emit := func(made ...row.Value) {
-			for index, value := range fixed {
-				builder.Set(index, value)
+			if count == 0 && !kind.outer {
+				continue
 			}
-			for index, value := range made {
-				builder.Set(first+index, value)
+			for index, evaluate := range evals {
+				if evaluate != nil {
+					fixed[index] = evaluate(input)
+				}
 			}
-			result := builder.Row()
+			var suffix row.Row
 			if extra := input.Len(); live && extra > widthIn {
-				result = row.Concat(result, widthOut, row.Project(input, span(widthIn, extra)))
+				suffix = row.Project(input, span(widthIn, extra))
 			}
-			out = append(out, result)
-		}
-		if count == 0 {
-			emit(make([]row.Value, generated)...)
-			return out
-		}
-		parts := make([]row.Value, 0, 3)
-		for index := range count {
-			parts = parts[:0]
-			if kind.position {
-				parts = append(parts, row.Int(int64(index)))
+			for index := range max(count, 1) {
+				for position, field := range fixed {
+					builder.Set(position, field)
+				}
+				// Generated slots are NULL until filled, including
+				// the single outer row for an empty collection.
+				if count > 0 {
+					position := first
+					if kind.position {
+						builder.Set(position, row.Int(int64(index)))
+						position++
+					}
+					if isMap {
+						key, entry := value.EntryAt(index)
+						builder.Set(position, key)
+						builder.Set(position+1, entry)
+					} else {
+						builder.Set(position, value.Element(index))
+					}
+				}
+				result := builder.Row()
+				if suffix.Len() > 0 {
+					result = row.Concat(result, widthOut, suffix)
+				}
+				out = append(out, zset.Change[row.Row]{Row: result, Weight: change.Weight})
 			}
-			if isMap {
-				key, entry := value.EntryAt(index)
-				parts = append(parts, key, entry)
-			} else {
-				parts = append(parts, value.Element(index))
-			}
-			emit(parts...)
 		}
 		return out
 	}
 	out.add = func(graph *gctx, ids []dataflow.NodeID) dataflow.NodeID {
-		return graph.node(out.explain, rowNode(dataflow.NewFlatMap(ids[0], rows), out.inputs, schema, detail))
+		return graph.node(out.explain, rowNode(dataflow.NewExpand(ids[0], rows), out.inputs, schema, detail))
 	}
 	return out, nil
 }
