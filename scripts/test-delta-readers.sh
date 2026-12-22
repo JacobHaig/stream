@@ -49,7 +49,7 @@ trap cleanup EXIT
 
 echo "== building stream"
 CGO_ENABLED=0 go build -o "$bin/stream" ./cmd/stream
-cp scripts/delta-readers.py source/delta/nested_copy_test.py "$work/"
+cp scripts/delta-readers.py source/delta/nested_copy_test.py source/delta/testdata/nested_delta_rs.py "$work/"
 reader=delta-readers.py
 
 echo "== setting up the readers ($mode)"
@@ -118,6 +118,23 @@ for day in 1 2 3; do
 done
 (cd "$project" && "$bin/stream" run . --once --full-refresh all --color never >"$work/run-refresh.log")
 compare "after a full refresh"
+
+echo "== read_delta follows a nested delta-rs table from a checkpoint"
+reader=nested_delta_rs.py
+foreignproject="$work/foreign-reader"
+mkdir -p "$foreignproject"
+printf "CREATE OR REFRESH MATERIALIZED VIEW records AS SELECT * FROM read_delta('%s');\n" \
+  "$work/foreign" >"$foreignproject/read.sql"
+for action in create update delete; do
+  check "$action"
+  if [[ $mode == podman ]]; then
+    podman cp "$container:$work/foreign" "$work/"
+  fi
+  (cd "$foreignproject" && "$bin/stream" run . --once --color never >>"$work/reader.log")
+  "$bin/stream" show records --dir "$foreignproject" --json --limit 0 >"$work/foreign.json"
+  check compare
+done
+reader=delta-readers.py
 
 echo "== crash images of a copy commit and of its maintenance, and a long run with checkpoints and clean-up"
 STREAM_DELTA_CRASH_IMAGES="$work/crash" STREAM_DELTA_NESTED_IMAGES="$work/nested" go test -race -count=1 \
