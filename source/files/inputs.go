@@ -48,11 +48,11 @@ func inputsOf(ctx context.Context, bucket func(context.Context) (storage.Bucket,
 // Inputs implements plan.InputNamer: the files this source read in
 // (from, upto].
 func (src *RowsSource) Inputs(ctx context.Context, from, upto []byte) ([]lineage.File, error) {
-	start, err := decodeRowsOffset(from)
+	start, err := src.offset(from)
 	if err != nil {
 		return nil, src.errorf("%w", err)
 	}
-	end, err := decodeRowsOffset(upto)
+	end, err := src.offset(upto)
 	if err != nil {
 		return nil, src.errorf("%w", err)
 	}

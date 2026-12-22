@@ -40,17 +40,20 @@
 // # Offsets
 //
 // The offset is a read watermark, a summary of what lies at or below it,
-// and the files read above it, as JSON: {"through": {"mtime": ..., "key":
+// and the files read above it, as JSON: {"version": 1, "through": {"mtime": ..., "key":
 // ...}, "below": {"count": ..., "digest": ...}, "read": ..., "recent":
 // [{"key": ..., "size": ..., "etag": ..., "mtime": ...}, ...]}. Files are
-// ordered by modification time, then key, and every matching file at or
-// below the watermark has been read. A file written now sorts above the
-// watermark whatever its key, so a file that appears later is picked up
-// even if its key sorts before files already read.
+// ordered by modification time, then key. The summary counts files read
+// at or below the watermark. A later file with a lower key normally
+// sorts above the watermark by time. The read set handles ties and
+// backdated arrivals below it.
 //
-// The watermark lags one epoch behind: the files an epoch read are always
-// in "recent", so Read(from, to) can name them. The offset is therefore the
-// size of an epoch or two. Listing costs depend on how files are arranged.
+// The current epoch stays in "recent" so Read(from, to) can name its
+// files. A checkpointed source folds earlier files into its read set
+// when the next epoch would take the list past eight files. If a limit
+// cut that listing short, "partial" directs the next listing to use
+// exact keys until it can rebuild the summary. An unversioned watermark
+// already holds all the same data and upgrades on the next advance.
 //
 // Each epoch (Latest) adds up to MaxFilesPerEpoch new keys, in key order.
 // Read(from, to) reads the files in to that are not in from, in key order,
@@ -74,11 +77,10 @@
 // An epoch appends one segment, holding the keys the watermark passed in
 // it; segments are merged into one when a level holds four of them, so
 // their number stays near the logarithm of the files read; and the offset
-// names the segments and nothing else. The set is read only when a
-// listing's count and digest of the files below the watermark differ from
-// what the offset recorded, so the common path never touches it. A file
-// the set does not hold arrived late and is read in the next epoch, in
-// key order, before the files above the watermark. A file it holds with
+// names those segments. A complete, matching summary with no removals
+// needs no lookup. A partial listing, removal or mismatch can require
+// reading the set. A key absent from the set and the recent list arrived
+// late and is read in key order. A file it holds with
 // another identity changed, and that is the error a changed file is
 // anywhere else, with the file's name in it.
 //
@@ -126,10 +128,11 @@
 // the same reasons: a file system may be slow to move a directory's time,
 // and a file changed in place moves none.
 //
-// A flat landing folder seals nothing, because its one folder changes
-// whenever a file arrives, so its checks go on costing a stat per file
-// ever read. Partition the landing folder, by day or by batch and at
-// any depth, to let the source check older folders without listing each file.
+// A flat landing folder seals nothing. On macOS and Linux a directory
+// watch can cover a flat local folder while its modification time is too
+// recent for a revision. A change still requires a full listing.
+// Partition the landing folder by day or batch to let the source check
+// older folders without listing each file.
 //
 // None of this is in the offset: it is worked out again after a restart,
 // and a missing seal only ever means a longer listing.
@@ -425,13 +428,13 @@ func (src *source[T]) latest(ctx context.Context, from typed.Offset, limited con
 	if err != nil {
 		return nil, err
 	}
-	done, err := decodeOffset(from)
-	if err != nil {
-		return nil, src.errorf("%w", err)
-	}
 	rev, same := src.idle.unchanged(ctx, bucket, from)
 	if same {
 		return from, nil
+	}
+	done, err := decodeOffset(from)
+	if err != nil {
+		return nil, src.errorf("%w", err)
 	}
 	start := src.seals.start(ctx, bucket, from)
 	added, scan, err := listNew(ctx, bucket, limited, done, &src.set, start.seal, src.errorf)
@@ -439,8 +442,8 @@ func (src *source[T]) latest(ctx context.Context, from typed.Offset, limited con
 		return from, err
 	}
 	plan := planEpoch(limited, src.codec.Name(), added)
-	src.idle.listed(rev, from, len(added) == 0 && !scan.held, start.since)
 	if len(plan.files) == 0 {
+		src.idle.listed(rev, from, scan.complete && !scan.held, start.since)
 		src.seals.finish(from, from, start, scan.sealOf())
 		return from, nil
 	}
@@ -455,6 +458,7 @@ func (src *source[T]) latest(ctx context.Context, from typed.Offset, limited con
 	if err != nil {
 		return from, err
 	}
+	src.idle.listed(rev, upto, scan.complete && !scan.held, start.since)
 	src.seals.finish(from, upto, start, scan.sealOf())
 	return upto, nil
 }
@@ -472,7 +476,10 @@ func listNew(ctx context.Context, bucket storage.Bucket, cfg config, state readS
 // listNewMore is listNew that also reports whether a limit left new files
 // out (more files wait for the next epoch).
 func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state readState, set *readSet, sealed seal, errorf func(string, ...any) error) (added []fileEntry, more bool, scan *walk, err error) {
-	scan = newWalk(cfg, state, set, sealed, errorf, time.Now())
+	scan, err = newWalk(ctx, cfg, state, set, sealed, errorf, time.Now())
+	if err != nil {
+		return nil, false, nil, err
+	}
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
 			return nil, false, scan, errorf("glob %q: %w", cfg.glob, err)
@@ -496,10 +503,9 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 			continue
 		}
 		if full || len(added) > 0 && size+info.Size > cfg.epochBytes() {
-			// A limit stops the listing here. The walk has not seen the
-			// rest of the folder, so it leaves the watermark where it is.
+			// A limit stops the listing before the summary can be checked.
 			timings.AddList(started, seen)
-			return added, true, scan, nil
+			return added, true, scan, scan.checkLimited(ctx, added)
 		}
 		added = append(added, entryOf(info))
 		size += info.Size
@@ -523,8 +529,7 @@ func listNewMore(ctx context.Context, bucket storage.Bucket, cfg config, state r
 // written.
 //
 // A limit that leaves an arrival out leaves the listing incomplete, so the
-// watermark stays where it is and the summary is not rewritten: the next
-// listing sees the rest of them again.
+// next listing must check for the remaining arrivals again.
 func withArrivals(scan *walk, added []fileEntry) ([]fileEntry, bool, *walk, error) {
 	whole := append(slices.Clone(scan.arrivals), added...)
 	var size int64
@@ -546,7 +551,10 @@ func withArrivals(scan *walk, added []fileEntry) ([]fileEntry, bool, *walk, erro
 // do not apply: this is everything waiting. oldest is the zero time when
 // nothing waits.
 func backlog(ctx context.Context, bucket storage.Bucket, cfg config, state readState, set *readSet, sealed seal, errorf func(string, ...any) error) (files int, bytes int64, oldest time.Time, held bool, err error) {
-	scan := newWalk(cfg, state, set, sealed, errorf, time.Now())
+	scan, err := newWalk(ctx, cfg, state, set, sealed, errorf, time.Now())
+	if err != nil {
+		return 0, 0, time.Time{}, false, err
+	}
 	if cfg.glob != "" {
 		if _, err := path.Match(cfg.glob, ""); err != nil {
 			return 0, 0, time.Time{}, false, errorf("glob %q: %w", cfg.glob, err)
@@ -605,13 +613,13 @@ func (reader *source[T]) waiting(ctx context.Context, from []byte) (waiting, err
 	if err != nil {
 		return waiting{}, err
 	}
-	done, err := decodeOffset(from)
-	if err != nil {
-		return waiting{}, reader.errorf("%w", err)
-	}
 	revision, same := reader.idle.unchanged(ctx, bucket, from)
 	if same {
 		return waiting{}, nil
+	}
+	done, err := decodeOffset(from)
+	if err != nil {
+		return waiting{}, reader.errorf("%w", err)
 	}
 	start := reader.seals.start(ctx, bucket, from)
 	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, done, &reader.set, start.seal, reader.errorf)

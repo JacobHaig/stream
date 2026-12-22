@@ -49,6 +49,12 @@ func (join *JoinNode[L, R, K, O]) stateMemory() int64 {
 // counted there.
 func (lg *joinLog[K, L, R]) memory() int64 {
 	total := sliceBytes(lg.lkeys) + sliceBytes(lg.rkeys)
+	for _, keys := range lg.lkeys {
+		total += sliceBytes(keys)
+	}
+	for _, keys := range lg.rkeys {
+		total += sliceBytes(keys)
+	}
 	for _, batch := range lg.left {
 		total += sliceBytes(batch)
 	}

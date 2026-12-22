@@ -151,10 +151,11 @@ type RowsSource struct {
 
 	mu      sync.Mutex
 	b       storage.Bucket
-	initial *row.Schema // the inferred initial schema, once known
-	pinned  *row.Schema // the schema at the last offset seen
-	cache   *epochCache // the rows decoded by the last Latest
-	next    *prefetched // the next epoch, being decoded ahead
+	initial *row.Schema    // the inferred initial schema, once known
+	pinned  *row.Schema    // the schema at the last offset seen
+	offsets [2]savedOffset // endpoints of the last planned epoch
+	cache   *epochCache    // the rows decoded by the last Latest
+	next    *prefetched    // the next epoch, being decoded ahead
 }
 
 // decodedRows keeps the coordinates and changes of one successful decode
@@ -166,6 +167,31 @@ type decodedRows struct {
 
 func (batch decodedRows) usable(ctx context.Context) bool {
 	return len(batch.origins) == len(batch.rows) || !captureOrigins(ctx)
+}
+
+// Planning already has both immutable schemas and both read states.
+// Keep them through the reads, schema checks and lineage calls that
+// follow. Compare private copies since callers own the encoded bytes.
+type savedOffset struct {
+	encoded []byte
+	value   rowsOffset
+}
+
+func (src *RowsSource) offset(encoded []byte) (rowsOffset, error) {
+	if len(encoded) == 0 {
+		return rowsOffset{}, nil
+	}
+	src.mu.Lock()
+	for index := range src.offsets {
+		saved := &src.offsets[index]
+		if bytes.Equal(encoded, saved.encoded) {
+			value := saved.value
+			src.mu.Unlock()
+			return value, nil
+		}
+	}
+	src.mu.Unlock()
+	return decodeRowsOffset(encoded)
 }
 
 type epochCache struct {
@@ -221,13 +247,13 @@ func (reader *RowsSource) waiting(ctx context.Context, from []byte) (waiting, er
 	if err != nil {
 		return waiting{}, err
 	}
-	start, err := decodeRowsOffset(from)
-	if err != nil {
-		return waiting{}, reader.errorf("%w", err)
-	}
 	revision, same := reader.idle.unchanged(ctx, bucket, from)
 	if same {
 		return waiting{}, nil
+	}
+	start, err := reader.offset(from)
+	if err != nil {
+		return waiting{}, reader.errorf("%w", err)
 	}
 	sealed := reader.seals.start(ctx, bucket, from)
 	files, bytes, oldest, held, err := backlog(ctx, bucket, reader.cfg, start.readState, &reader.set, sealed.seal, reader.errorf)
@@ -273,7 +299,7 @@ func (s *RowsSource) SchemaAt(ctx context.Context, at []byte) (*row.Schema, erro
 	if len(at) == 0 {
 		return s.initialSchema(ctx)
 	}
-	pinned, err := decodeRowsOffset(at)
+	pinned, err := s.offset(at)
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
@@ -284,11 +310,11 @@ func (s *RowsSource) SchemaAt(ctx context.Context, at []byte) (*row.Schema, erro
 // row.Diff of the schema at from (none at the beginning) and the schema at
 // to. It reads only the offsets. table.RowsSource has the same method.
 func (s *RowsSource) SchemaChanges(_ context.Context, from, to []byte) ([]row.Change, error) {
-	start, err := decodeRowsOffset(from)
+	start, err := s.offset(from)
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
-	end, err := decodeRowsOffset(to)
+	end, err := s.offset(to)
 	if err != nil {
 		return nil, s.errorf("%w", err)
 	}
@@ -343,7 +369,15 @@ func (s *RowsSource) Latest(ctx context.Context, from []byte) ([]byte, error) {
 // latest applies this epoch's file limit without changing the source settings.
 func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) ([]byte, error) {
 	limited = limited.within(ctx)
-	start, err := decodeRowsOffset(from)
+	bucket, err := src.bucket(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rev, same := src.idle.unchanged(ctx, bucket, from)
+	if same {
+		return from, nil
+	}
+	start, err := src.offset(from)
 	if err != nil {
 		return nil, src.errorf("%w", err)
 	}
@@ -353,22 +387,14 @@ func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) 
 			return nil, err
 		}
 	}
-	bucket, err := src.bucket(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rev, same := src.idle.unchanged(ctx, bucket, from)
-	if same {
-		return from, nil
-	}
 	sealed := src.seals.start(ctx, bucket, from)
 	added, more, scan, err := listNewMore(ctx, bucket, limited, start.readState, &src.set, sealed.seal, src.errorf)
 	if err != nil {
 		return nil, err
 	}
 	plan := planEpoch(limited, src.format.Name, added)
-	src.idle.listed(rev, from, len(added) == 0 && !scan.held, sealed.since)
 	if len(plan.files) == 0 {
+		src.idle.listed(rev, from, scan.complete && !scan.held, sealed.since)
 		src.seals.finish(from, from, sealed, scan.sealOf())
 		return from, nil
 	}
@@ -408,7 +434,8 @@ func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) 
 	if after.Segments, err = src.set.extend(ctx, after.Segments, passed); err != nil {
 		return nil, src.errorf("%w", err)
 	}
-	upto, err := encodeRowsOffset(rowsOffset{readState: after, Base: base, Schema: end})
+	target := rowsOffset{readState: after, Base: base, Schema: end}
+	upto, err := encodeRowsOffset(target)
 	if err != nil {
 		return nil, err
 	}
@@ -416,12 +443,14 @@ func (src *RowsSource) latest(ctx context.Context, from []byte, limited config) 
 	// (Read without the cache, or a replay after a crash) does not count
 	// its records twice.
 	src.skips.record(upto, skips.dropped, skips.last)
+	src.idle.listed(rev, upto, scan.complete && !scan.held, sealed.since)
 	src.seals.finish(from, upto, sealed, scan.sealOf())
 	src.mu.Lock()
+	src.offsets = [2]savedOffset{{bytes.Clone(from), start}, {bytes.Clone(upto), target}}
 	if !plan.split {
 		// A file read in pieces is read again as the epoch runs: keeping
 		// its rows here is the memory the pieces exist to avoid.
-		src.cache = &epochCache{from: slices.Clone(from), to: upto, decodedRows: batch, skips: planned}
+		src.cache = &epochCache{from: src.offsets[0].encoded, to: src.offsets[1].encoded, decodedRows: batch, skips: planned}
 	}
 	src.pinned = end
 	src.mu.Unlock()
@@ -676,11 +705,11 @@ func (s *RowsSource) Read(ctx context.Context, from, to []byte) (dataflow.RowBat
 
 // ReadsInPieces implements plan.ChunkedSource.
 func (src *RowsSource) ReadsInPieces(ctx context.Context, from, upto []byte) (bool, error) {
-	start, err := decodeRowsOffset(from)
+	start, err := src.offset(from)
 	if err != nil {
 		return false, src.errorf("%w", err)
 	}
-	end, err := decodeRowsOffset(upto)
+	end, err := src.offset(upto)
 	if err != nil {
 		return false, src.errorf("%w", err)
 	}
@@ -701,11 +730,11 @@ func (src *RowsSource) ReadChunked(ctx context.Context, from, upto []byte, each 
 }
 
 func (src *RowsSource) readEpoch(ctx context.Context, from, upto []byte, emit func(dataflow.RowBatch, []Origin) error) error {
-	start, err := decodeRowsOffset(from)
+	start, err := src.offset(from)
 	if err != nil {
 		return src.errorf("%w", err)
 	}
-	end, err := decodeRowsOffset(upto)
+	end, err := src.offset(upto)
 	if err != nil {
 		return src.errorf("%w", err)
 	}

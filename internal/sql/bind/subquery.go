@@ -136,6 +136,14 @@ func (ctx *exprCtx) combineTests(condition *ast.Binary, from ast.TableRef, eithe
 			ctx.b.fail(condition.Pos(), "OR with a subquery cannot preserve multiple table qualifiers through UNION ALL", "put the join in a CTE and filter the CTE")
 			return input
 		}
+		if !complement {
+			if joined, fused := eitherMembership(input, condition.X, condition.Y, left, right); fused {
+				return joined
+			}
+			if joined, fused := eitherMembership(input, condition.Y, condition.X, right, left); fused {
+				return joined
+			}
+		}
 		matched := left(input, complement)
 		rest := right(left(input, !complement), complement)
 		var union plan.Node = plan.Union{Inputs: []plan.Node{matched, rest}}
@@ -152,6 +160,25 @@ func (ctx *exprCtx) combineTests(condition *ast.Binary, from ast.TableRef, eithe
 		}
 		return union
 	}
+}
+
+// Fuse a plain condition and one keyed membership test. Other shapes
+// (including the two anti joins of NOT IN) still need the disjoint split.
+func eitherMembership(input plan.Node, plain, test ast.Expr, filter, membershipTest rowTest) (plan.Join, bool) {
+	if hasSubquery(plain) {
+		return plan.Join{}, false
+	}
+	switch test.(type) {
+	case *ast.InSubquery, *ast.Exists:
+	default:
+		return plan.Join{}, false
+	}
+	join, ok := membershipTest(input, false).(plan.Join)
+	if !ok || join.Kind != plan.SemiJoin || join.On == nil {
+		return plan.Join{}, false
+	}
+	join.PassIf = filter(input, false).(plan.Filter).Cond
+	return join, true
 }
 
 func unchanged(input plan.Node, _ bool) plan.Node { return input }

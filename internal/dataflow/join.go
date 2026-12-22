@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 
 	"github.com/uhstray-io/stream/zset"
@@ -33,6 +34,7 @@ type JoinNode[L, R, K, O comparable] struct {
 	nodeBase
 	keySharing[K]
 	mode      JoinMode
+	scalar    bool
 	lk        func(L) K
 	rk        func(R) K
 	pair      func(L, R) O
@@ -125,8 +127,10 @@ func (n *JoinNode[L, R, K, O]) probe(rows int, out zset.Batch[O], body func(f Jo
 // joinLog records the batches a join integrated since its state was last
 // saved: replaying them over that state rebuilds the current one, bags in
 // the same order. lkeys and rkeys hold the key of every change of left and
-// right, in order, so that a delta can be saved with its keys. They are
-// every key of the batches, so keys that share memory are kept as they are.
+// right, in order, so that a delta can be saved with its keys. The log
+// adopts each batch's key slice after the last write. Clipping it prevents
+// an append from writing into spare capacity. Later steps add only a
+// slice header and never copy or modify earlier keys.
 //
 // A join whose indexes are on disk saves no delta, so nothing would ever
 // read its log or empty it. It is unkept: the changes are integrated and
@@ -134,8 +138,8 @@ func (n *JoinNode[L, R, K, O]) probe(rows int, out zset.Batch[O], body func(f Jo
 type joinLog[K, L, R comparable] struct {
 	left   []zset.Batch[L]
 	right  []zset.Batch[R]
-	lkeys  []K
-	rkeys  []K
+	lkeys  [][]K
+	rkeys  [][]K
 	unkept bool
 }
 
@@ -148,15 +152,11 @@ func (lg *joinLog[K, L, R]) addLeft(ix keyIndex[K, L], cnt *stateCount, copyKey 
 	if len(d) == 0 {
 		return
 	}
-	start := len(lg.lkeys)
-	for _, c := range d {
-		lg.lkeys = append(lg.lkeys, key(c.Row))
+	keys := make([]K, len(d))
+	for index, change := range d {
+		keys[index] = key(change.Row)
 	}
-	ix.apply(cnt, copyKey, lg.lkeys[start:], d)
-	lg.left = append(lg.left, d)
-	if lg.unkept {
-		lg.clear()
-	}
+	lg.addLeftKeyed(ix, cnt, copyKey, keys, d)
 }
 
 // addLeftKeyed is addLeft with the keys of d's rows already computed. A
@@ -167,11 +167,15 @@ func (lg *joinLog[K, L, R]) addLeftKeyed(ix keyIndex[K, L], cnt *stateCount, cop
 		return
 	}
 	ix.apply(cnt, copyKey, keys, d)
-	if lg.unkept {
+	lg.recordLeft(keys, d)
+}
+
+func (log *joinLog[K, L, R]) recordLeft(keys []K, changes zset.Batch[L]) {
+	if log.unkept {
 		return
 	}
-	lg.lkeys = appendKeys(lg.lkeys, keys)
-	lg.left = append(lg.left, d)
+	log.lkeys = append(log.lkeys, slices.Clip(keys))
+	log.left = append(log.left, changes)
 }
 
 // addRightKeyed is addRight with the keys of d's rows already computed. A
@@ -185,20 +189,8 @@ func (lg *joinLog[K, L, R]) addRightKeyed(ix keyIndex[K, R], cnt *stateCount, co
 	if lg.unkept {
 		return
 	}
-	lg.rkeys = appendKeys(lg.rkeys, keys)
+	lg.rkeys = append(lg.rkeys, slices.Clip(keys))
 	lg.right = append(lg.right, d)
-}
-
-// appendKeys adds the keys of a batch to a log's keys. A log with none yet
-// (the first step since the state was saved, which is most often the only
-// one) takes the batch's keys as they are instead of copying them: the
-// caller does not use them again. Their capacity is cut to their length,
-// so a later append copies them instead of writing past them.
-func appendKeys[K any](logged, keys []K) []K {
-	if len(logged) == 0 {
-		return keys[:len(keys):len(keys)]
-	}
-	return append(logged, keys...)
 }
 
 // addRight integrates a right delta into ix and records it. What it did to
@@ -207,15 +199,11 @@ func (lg *joinLog[K, L, R]) addRight(ix keyIndex[K, R], cnt *stateCount, copyKey
 	if len(d) == 0 {
 		return
 	}
-	start := len(lg.rkeys)
-	for _, c := range d {
-		lg.rkeys = append(lg.rkeys, key(c.Row))
+	keys := make([]K, len(d))
+	for index, change := range d {
+		keys[index] = key(change.Row)
 	}
-	ix.apply(cnt, copyKey, lg.rkeys[start:], d)
-	lg.right = append(lg.right, d)
-	if lg.unkept {
-		lg.clear()
-	}
+	lg.addRightKeyed(ix, cnt, copyKey, keys, d)
 }
 
 // WithMatch sets a residual predicate: a left and a right row with equal
@@ -275,6 +263,11 @@ func (n *JoinNode[L, R, K, O]) Step(_ context.Context, inputs []any) (any, error
 		return nil, err
 	}
 	n.expiry.dropped = 0
+	if n.scalar {
+		out := n.stepScalar(dl, dr)
+		n.dropExpired()
+		return out, nil
+	}
 	if n.match != nil {
 		out := n.stepResidual(dl, dr)
 		n.dropExpired()

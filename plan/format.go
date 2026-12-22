@@ -163,6 +163,9 @@ func formatNode(b *strings.Builder, n Node, depth int) {
 			lookup = " LOOKUP"
 		}
 		fmt.Fprintf(b, "%sjoin %s%s on %s\n", pad, n.Kind, lookup, formatExpr(n.On))
+		if n.PassIf != nil {
+			fmt.Fprintf(b, "%s  or keep left if %s\n", pad, formatExpr(n.PassIf))
+		}
 		formatNode(b, n.Left, depth+1)
 		formatNode(b, n.Right, depth+1)
 	case Union:

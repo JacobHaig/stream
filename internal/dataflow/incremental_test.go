@@ -294,3 +294,30 @@ func TestJoinDeltaAfterSeveralSteps(t *testing.T) {
 		}
 	}
 }
+
+// Each batch transfers its key slice to the log. Later steps may grow
+// the list of batches but must leave all the key arrays in place.
+func TestJoinLogAdoptsEachKeySlice(t *testing.T) {
+	var log joinLog[int, int, int]
+	left, right := index[int, int]{}, index[int, int]{}
+	var leftStarts, rightStarts []*int
+	for step := range 3 {
+		leftKeys, rightKeys := make([]int, 1, 4), make([]int, 1, 4)
+		leftKeys[0], rightKeys[0] = step, step+10
+		leftStarts = append(leftStarts, &leftKeys[0])
+		rightStarts = append(rightStarts, &rightKeys[0])
+		changes := zset.Batch[int]{{Row: step, Weight: 1}}
+		log.addLeftKeyed(left, nil, nil, leftKeys, changes)
+		log.addRightKeyed(right, nil, nil, rightKeys, changes)
+	}
+	for step := range leftStarts {
+		for _, side := range []struct {
+			keys  []int
+			start *int
+		}{{log.lkeys[step], leftStarts[step]}, {log.rkeys[step], rightStarts[step]}} {
+			if len(side.keys) != 1 || cap(side.keys) != 1 || &side.keys[0] != side.start {
+				t.Fatalf("step %d: expected original key slice with capacity 1", step)
+			}
+		}
+	}
+}

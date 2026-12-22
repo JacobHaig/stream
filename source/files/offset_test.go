@@ -413,3 +413,174 @@ func TestReadRangeIsChecked(t *testing.T) {
 		t.Fatalf("Read(first, second) = %v, %v; want one row", batch, err)
 	}
 }
+
+// TestTenThousandEpochsInOneTick keeps the backend clock fixed. Start
+// each listing at its known prefix, so the test spends its time on the
+// offset and real segment merges instead of listing 50 million files.
+func TestTenThousandEpochsInOneTick(t *testing.T) {
+	const epochs = 10000
+	var set readSet
+	set.use(storage.NewMem())
+	now := time.Now().UTC()
+	var state readState
+	var largest int
+	for index := range epochs {
+		scan, err := newWalk(t.Context(), config{}, state, &set, seal{summary: state.Below}, fmt.Errorf, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, recent := range state.Recent {
+			take, err := scan.consider(storage.ObjectInfo{Key: recent.Key, ModTime: now})
+			if err != nil || take {
+				t.Fatalf("epoch %d saw %q again: %v", index, recent.Key, err)
+			}
+		}
+		key := fmt.Sprintf("part-%05d.json", index)
+		info := storage.ObjectInfo{Key: key, ModTime: now}
+		if take, err := scan.consider(info); !take || err != nil {
+			t.Fatalf("epoch %d missed %q: %v", index, key, err)
+		}
+		scan.complete = true
+		if err := scan.settle(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		after, passed := scan.next([]fileEntry{entryOf(info)})
+		after.Segments, err = set.extend(t.Context(), after.Segments, passed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := encodeOffset(after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		largest = max(largest, len(encoded))
+		state = readOffset(t, encoded)
+		if len(state.Recent) > recentLimit || len(encoded) > 2048 || state.Read != int64(index+1) || state.Below.Count+int64(len(state.Recent)) != state.Read {
+			t.Fatalf("epoch %d offset (%d bytes): %s", index, len(encoded), encoded)
+		}
+	}
+	known, err := set.keys(t.Context(), state.Segments)
+	if err != nil || len(known)+len(state.Recent) != epochs {
+		t.Fatalf("read set holds %d files, recent %d: %v", len(known), len(state.Recent), err)
+	}
+	t.Logf("largest offset in %d epochs: %d bytes", epochs, largest)
+}
+
+func TestPartialOffsetResumesInKeyOrder(t *testing.T) {
+	bucket := newTimedBucket()
+	now := time.Now()
+	const count = 32
+	for index := range count {
+		bucket.write(t, fmt.Sprintf("part-%02d.json", index), int64(index), now.Add(-time.Duration(index)*time.Minute))
+	}
+	area := storage.NewMem()
+	var offset typed.Offset
+	var partial bool
+	for index := range count {
+		src := sourceOver(bucket, MaxFilesPerEpoch(1))
+		attachReadSet(t, src, area)
+		next := mustLatest(t, src, offset)
+		state := readOffset(t, next)
+		partial = partial || state.Partial
+		if len(state.Recent) > recentLimit {
+			t.Fatalf("offset grew to %d files", len(state.Recent))
+		}
+		if got := mustRead(t, src, offset, next); len(got) != 1 || got[0] != int64(index) {
+			t.Fatalf("epoch %d read %v", index, got)
+		}
+		if state.Partial && index == recentLimit {
+			if got := mustRead(t, src, nil, next); len(got) != index+1 {
+				t.Fatalf("partial replay read %v", got)
+			}
+			if _, err := sourceOver(bucket).Latest(t.Context(), next); err == nil || !strings.Contains(err.Error(), "full refresh") {
+				t.Fatalf("missing read set: %v", err)
+			}
+		}
+		offset = next
+	}
+	if !partial || readOffset(t, offset).Partial {
+		t.Fatal("expected partial coverage until the last epoch")
+	}
+	src := sourceOver(bucket)
+	attachReadSet(t, src, area)
+	bucket.write(t, "a.json", 99, now.Add(-time.Hour))
+	next := mustLatest(t, src, offset)
+	if got := mustRead(t, src, offset, next); len(got) != 1 || got[0] != 99 {
+		t.Fatalf("late file read %v", got)
+	}
+	if got := mustRead(t, src, nil, next); len(got) != count+1 {
+		t.Fatalf("replayed %v", got)
+	}
+}
+
+func TestOffsetMigrationAndSameTickArrival(t *testing.T) {
+	bucket := newTimedBucket()
+	src := sourceOver(bucket)
+	area := withReadSet(t, src)
+	now := time.Now().Add(time.Hour)
+	for index := range recentLimit {
+		bucket.write(t, fmt.Sprintf("part-%d", index), int64(index), now)
+	}
+	first := mustLatest(t, src, nil)
+	legacy := []byte(strings.Replace(string(first), `"version":1,`, "", 1))
+	bucket.write(t, "z", 10, now)
+	next := mustLatest(t, src, legacy)
+	if !strings.Contains(string(next), `"version":1`) || len(readOffset(t, next).Recent) != 1 {
+		t.Fatalf("migration: %s", next)
+	}
+	if got := mustRead(t, src, legacy, next); len(got) != 1 || got[0] != 10 {
+		t.Fatalf("migration read %v", got)
+	}
+	src = sourceOver(bucket)
+	attachReadSet(t, src, area)
+	bucket.write(t, "a", 11, now)
+	after := mustLatest(t, src, next)
+	if got := mustRead(t, src, next, after); len(got) != 1 || got[0] != 11 {
+		t.Fatalf("late arrival: %v", got)
+	}
+	bucket.write(t, "part-0", 12, now.Add(time.Minute))
+	if _, err := src.Latest(t.Context(), after); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("replaced compacted file: %v", err)
+	}
+	for _, decode := range []func([]byte) error{
+		func(data []byte) error { _, err := decodeOffset(data); return err },
+		func(data []byte) error { _, err := decodeRowsOffset(data); return err },
+	} {
+		if err := decode([]byte(`{"version":2}`)); err == nil || !strings.Contains(err.Error(), "full refresh") {
+			t.Fatalf("future version: %v", err)
+		}
+	}
+}
+
+func TestCompactedKeyCannotReturnAsNewInput(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("removed=%t", removed), func(t *testing.T) {
+			bucket := newTimedBucket()
+			src := sourceOver(bucket)
+			area := withReadSet(t, src)
+			now := time.Now().Add(time.Hour)
+			for index := range recentLimit {
+				bucket.write(t, fmt.Sprintf("part-%d", index), int64(index), now)
+			}
+			offset := mustLatest(t, src, nil)
+			bucket.write(t, "z", 10, now)
+			offset = mustLatest(t, src, offset)
+			if removed {
+				if err := bucket.Delete(t.Context(), "part-0"); err != nil {
+					t.Fatal(err)
+				}
+				bucket.write(t, "z1", 11, now)
+				offset = mustLatest(t, src, offset)
+			}
+			// The second new name stops the scan before it can compare
+			// summaries. The first one is a replacement above the watermark.
+			bucket.write(t, "part-0", 99, now.Add(time.Minute))
+			bucket.write(t, "part-01", 12, now.Add(time.Minute))
+			limited := sourceOver(bucket, MaxFilesPerEpoch(1))
+			attachReadSet(t, limited, area)
+			if _, err := limited.Latest(t.Context(), offset); err == nil || !strings.Contains(err.Error(), "part-0") {
+				t.Fatalf("replacement accepted: %v", err)
+			}
+		})
+	}
+}
