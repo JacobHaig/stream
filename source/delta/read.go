@@ -82,18 +82,15 @@ type fileReader struct {
 
 	group   int   // the row group being read
 	left    int64 // its rows still to read
-	readers []parquet.ColumnChunkValueReader
-	values  []parquet.Value
-	cells   [][]row.Value // by column, then by row
+	source  parquet.Rows
+	buffer  []parquet.Row
+	values  [][]parquet.Value // the remaining values of each leaf in one row
 	builder row.Builder
 }
 
-// fileColumn is a column of the schema that the file holds.
 type fileColumn struct {
-	name     string
-	position int // in the schema
-	chunk    int // in the file's row groups
-	convert  func(parquet.Value) (row.Value, error)
+	position int
+	decoder
 }
 
 // damaged turns a panic of the Parquet library into an error: a file that
@@ -119,7 +116,7 @@ func openFile(ctx context.Context, bucket storage.Bucket, snap *snapshot, data d
 	if info.Size != data.size {
 		return nil, fmt.Errorf("the file has %d bytes, but the log says %d", info.Size, data.size)
 	}
-	reader = &fileReader{ctx: ctx, group: -1, values: make([]parquet.Value, batchRows)}
+	reader = &fileReader{ctx: ctx, group: -1, buffer: make([]parquet.Row, batchRows)}
 	if reader.fixed, err = snap.partitionValues(data); err != nil {
 		return nil, err
 	}
@@ -137,25 +134,22 @@ func openFile(ctx context.Context, bucket storage.Bucket, snap *snapshot, data d
 	if err != nil {
 		return nil, err
 	}
+	reader.values = make([][]parquet.Value, len(reader.file.Schema().Columns()))
 	for position, column := range snap.schema.Columns() {
 		if snap.isPartition(column.Name) {
 			continue
 		}
 		stored := findColumn(reader.file.Root().Columns(), column.Name)
-		if stored == nil {
-			continue // the column is newer than the file: NULL
+		field := snap.fields[column.Name]
+		if !column.Kind.Nested() {
+			// follow can keep a wider scalar type from an earlier version.
+			field.typ = column.Type()
 		}
-		if !stored.Leaf() || stored.Repeated() {
-			return nil, fmt.Errorf("column %q is nested in the file", column.Name)
-		}
-		convert, err := converter(column, stored.Type())
+		node, err := matchField(field, stored)
 		if err != nil {
 			return nil, fmt.Errorf("column %q: %w", column.Name, err)
 		}
-		if convert != nil {
-			reader.columns = append(reader.columns, fileColumn{column.Name, position, stored.Index(), convert})
-			reader.cells = append(reader.cells, make([]row.Value, batchRows))
-		}
+		reader.columns = append(reader.columns, fileColumn{position, node})
 	}
 	return reader, nil
 }
@@ -190,65 +184,53 @@ func (reader *fileReader) next(count int) (rows []row.Row, err error) {
 		}
 		group := groups[reader.group]
 		reader.left = group.NumRows()
-		for _, column := range reader.columns {
-			reader.readers = append(reader.readers, parquet.NewColumnChunkValueReader(group.ColumnChunks()[column.chunk]))
-		}
+		reader.source = group.Rows()
 	}
 	length := int(min(int64(count), batchRows, reader.left))
-	for index, column := range reader.columns {
-		if err := fill(reader.readers[index], reader.values[:length], reader.cells[index], column.convert); err != nil {
-			return nil, fmt.Errorf("column %q: %w", column.name, err)
-		}
+	read, err := reader.source.ReadRows(reader.buffer[:length])
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
 	}
-	reader.left -= int64(length)
-	rows = make([]row.Row, length)
-	for line := range rows {
+	if read != length {
+		return nil, errors.New("the file has fewer rows than its row group declares")
+	}
+	reader.left -= int64(read)
+	rows = make([]row.Row, read)
+	for index, record := range reader.buffer[:read] {
+		clear(reader.values)
+		record.Range(func(leaf int, cells []parquet.Value) bool {
+			if cells[0].Column() != leaf {
+				return false
+			}
+			reader.values[leaf] = cells
+			return true
+		})
 		for position, value := range reader.fixed {
 			reader.builder.Set(position, value)
 		}
-		for index, column := range reader.columns {
-			reader.builder.Set(column.position, reader.cells[index][line])
+		for index := range reader.columns {
+			column := &reader.columns[index]
+			value, err := column.read(reader.values, 0)
+			if err != nil {
+				return nil, fmt.Errorf("column %q: %w", column.field.name, err)
+			}
+			for _, leaf := range column.leaves {
+				if len(reader.values[leaf]) != 0 {
+					return nil, fmt.Errorf("column %q: extra Parquet values", column.field.name)
+				}
+			}
+			reader.builder.Set(column.position, value)
 		}
-		rows[line] = reader.builder.Row()
+		rows[index] = reader.builder.Row()
 	}
 	return rows, nil
 }
 
-// fill reads one value for each element of values into cells. A value is
-// converted as soon as it is read: its bytes belong to a page that the next
-// read may give back.
-func fill(source parquet.ValueReader, values []parquet.Value, cells []row.Value, convert func(parquet.Value) (row.Value, error)) error {
-	for done := 0; done < len(values); {
-		count, err := source.ReadValues(values[done:])
-		for _, value := range values[done : done+count] {
-			cells[done] = row.Null()
-			if !value.IsNull() {
-				var failed error
-				if cells[done], failed = convert(value); failed != nil {
-					return failed
-				}
-			}
-			done++
-		}
-		if done == len(values) {
-			return nil
-		}
-		if errors.Is(err, io.EOF) || (err == nil && count == 0) {
-			return errors.New("it has fewer values than its row group has rows")
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// close releases the pages of the row group being read.
 func (reader *fileReader) close() {
-	for _, column := range reader.readers {
-		column.Close()
+	if reader.source != nil {
+		reader.source.Close()
+		reader.source = nil
 	}
-	reader.readers = reader.readers[:0]
 }
 
 // converter returns how to read a stored value into a column. It is nil for

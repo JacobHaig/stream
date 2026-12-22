@@ -355,7 +355,7 @@ func TestRefusals(t *testing.T) {
 		}, `column "odd" has type decimal(10,-2), which is not a decimal`},
 		"struct": {func(table *fixture) {
 			table.commit(protocol(1), metadata("table-1", column(`{"type":"struct","fields":[]}`)))
-		}, `column "odd" has a nested type`},
+		}, `column "odd" is a struct with no fields`},
 		"damaged schema": {func(table *fixture) { table.commit(protocol(1), metadata("table-1", `{`)) }, "schemaString"},
 		"twice a column": {func(table *fixture) {
 			table.commit(protocol(1), metadata("table-1", column(`"long"`)+","+column(`"long"`)))

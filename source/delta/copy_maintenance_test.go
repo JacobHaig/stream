@@ -34,8 +34,8 @@ import (
 // These tests read the copy the way DuckDB and delta-rs do, from the
 // newest checkpoint and from the one _last_checkpoint names, with
 // parquet-go reading the checkpoint and the data files, and check that
-// this package's own Delta reader reads the same rows from a flat copy
-// and refuses a nested one by name. With STREAM_DELTA_CRASH_IMAGES or
+// this package's own Delta reader reads the same rows from flat and nested
+// copies. With STREAM_DELTA_CRASH_IMAGES or
 // STREAM_DELTA_NESTED_IMAGES set they also write each flat or nested copy
 // they check, for the outside readers of scripts/test-delta-readers.sh.
 
@@ -293,21 +293,8 @@ func (fixture maintenanceFixture) openDelta(t *testing.T, location string) delta
 			t.Fatalf("from _last_checkpoint the copy has files\n%v\nand from the newest checkpoint\n%v", view.files, views[0].files)
 		}
 	}
-	if !slices.ContainsFunc(fixture.schema.Columns(), func(column row.Column) bool { return column.Kind.Nested() }) {
-		if got := copyContents(t, location); !maps.Equal(got, views[0].rows) {
-			t.Fatalf("this package's Delta reader reads the copy as\n%v\nand a reader from the checkpoint as\n%v", got, views[0].rows)
-		}
-		return views[0]
-	}
-	// This package's Delta reader does not read nested types yet, so it
-	// must refuse the nested copy by name, from the checkpoint or the log.
-	source, err := delta.New("copy", location, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const refusal = `column "tags" has a nested type, which is not supported`
-	if _, err := source.Latest(t.Context(), nil); err == nil || !strings.Contains(err.Error(), refusal) {
-		t.Fatalf("this package's Delta reader opens the nested copy with error %v, want one that says %s", err, refusal)
+	if got := copyContents(t, location); !maps.Equal(got, views[0].rows) {
+		t.Fatalf("this package's Delta reader reads the copy as\n%v\nand a reader from the checkpoint as\n%v", got, views[0].rows)
 	}
 	return views[0]
 }

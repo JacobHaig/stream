@@ -3,6 +3,7 @@ package delta_test
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -51,8 +52,7 @@ func itemValue(label, count row.Value) row.Value {
 	return row.Struct(row.Field{Name: "label", Value: label}, row.Field{Name: "count", Value: count})
 }
 
-// Read the live Parquet files independently of stream's Delta source,
-// which does not yet read nested columns.
+// Read the live Parquet files independently of stream's Delta source.
 func readNestedLines(t *testing.T, data []byte) []row.Row {
 	t.Helper()
 	type dataRow struct {
@@ -149,6 +149,18 @@ func TestNestedCopyAfterEachCommit(t *testing.T) {
 		} {
 			epoch := uint64(index + 1)
 			pair.commit(epoch, schema, changes)
+			if weights == deltacopy.Rows {
+				pair.check(fmt.Sprintf("epoch %d", epoch))
+			} else {
+				want := map[row.Row]int64{}
+				for _, change := range tableAt(t, pair.location, writer, epoch) {
+					values := change.Row.Values(nil, schema.Len())
+					want[row.Make(append(values, row.Int(change.Weight))...)]++
+				}
+				if got := copyContents(t, pair.copied); !maps.Equal(got, want) {
+					t.Fatalf("epoch %d: got %v, want %v", epoch, got, want)
+				}
+			}
 			if images := os.Getenv("STREAM_DELTA_NESTED_IMAGES"); images != "" {
 				saveImage(t, filepath.Join(images, fmt.Sprintf("deep_%s_%d", weights, epoch)), pair.copied, schema, tableAt(t, pair.location, writer, epoch))
 			}

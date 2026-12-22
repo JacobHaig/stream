@@ -51,8 +51,8 @@
 //     timestampNtz, typeWidening and variantType, and column mapping when it
 //     is switched on;
 //   - column types other than string, boolean, binary, byte, short, integer,
-//     long, float, double, decimal, date and timestamp, so no struct, array
-//     or map;
+//     long, float, double, decimal, date, timestamp, struct, array
+//     and map with string keys;
 //   - a data file outside the table's folder, as a shallow clone has;
 //   - a data file that VACUUM removed while a range still needed it.
 //

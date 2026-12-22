@@ -13,8 +13,7 @@ import (
 )
 
 // kinds maps the Delta types this package reads to row kinds, besides
-// decimal(p,s) (see deltaColumn). The rest are refused: rows have no nested
-// values.
+// decimal(p,s) and the nested types.
 var kinds = map[string]row.Kind{
 	"string": row.KindString, "boolean": row.KindBool, "binary": row.KindBytes,
 	"byte": row.KindInt, "short": row.KindInt, "integer": row.KindInt, "long": row.KindInt,
@@ -34,7 +33,7 @@ func (snap *snapshot) describe(metadata *metadataAction) error {
 	if mode := metadata.Configuration["delta.columnMapping.mode"]; mode != "" && mode != "none" {
 		return fmt.Errorf("metaData: column mapping (mode %q) is not supported", mode)
 	}
-	observed, err := parseSchema(metadata.SchemaString)
+	observed, fields, err := parseSchema(metadata.SchemaString)
 	if err != nil {
 		return fmt.Errorf("metaData: %w", err)
 	}
@@ -43,44 +42,115 @@ func (snap *snapshot) describe(metadata *metadataAction) error {
 		if !found {
 			return fmt.Errorf("metaData: partition column %q is not in the schema", name)
 		}
+		if observed.Column(position).Kind.Nested() {
+			return fmt.Errorf("metaData: nested partition column %q is not supported", name)
+		}
 		if observed.Column(position).Kind == row.KindBytes {
 			return fmt.Errorf("metaData: partition column %q is binary, which is not supported", name)
 		}
 	}
 	snap.tableID, snap.partitions = metadata.TableID, metadata.PartitionColumns
+	snap.fields = fields
 	snap.schema = follow(snap.schema, observed)
 	return nil
 }
 
-// parseSchema reads a Delta schema. Every column is nullable: Delta can
-// drop a NOT NULL later, and nothing here relies on it.
-func parseSchema(text string) (*row.Schema, error) {
-	var parsed struct {
-		Type   string `json:"type"`
-		Fields []struct {
-			Name string          `json:"name"`
-			Type json.RawMessage `json:"type"`
-		} `json:"fields"`
+// row.Type has no nullability on its children. Keep Delta's constraints
+// beside it for checking data, including elements and map values.
+type deltaField struct {
+	name     string
+	typ      row.Type
+	required bool
+	children []deltaField
+}
+
+type schemaObject struct {
+	Type   string
+	Fields []struct {
+		Name     string
+		Type     json.RawMessage
+		Nullable *bool
 	}
+	ElementType, KeyType, ValueType json.RawMessage
+	ContainsNull, ValueContainsNull *bool
+}
+
+// As before, expose nullable columns to pipelines: Delta can drop a
+// NOT NULL later. The constraints used to read a file follow the snapshot.
+func parseSchema(text string) (*row.Schema, map[string]deltaField, error) {
+	var parsed schemaObject
 	if err := json.Unmarshal([]byte(text), &parsed); err != nil {
-		return nil, fmt.Errorf("schemaString: %w", err)
+		return nil, nil, fmt.Errorf("schemaString: %w", err)
 	}
 	if parsed.Type != "struct" {
-		return nil, fmt.Errorf("schemaString: the top level is %q, not a struct", parsed.Type)
+		return nil, nil, fmt.Errorf("schemaString: the top level is %q, not a struct", parsed.Type)
 	}
-	columns := make([]row.Column, len(parsed.Fields))
-	for index, field := range parsed.Fields {
-		var name string
-		if json.Unmarshal(field.Type, &name) != nil {
-			return nil, fmt.Errorf("column %q has a nested type, which is not supported", field.Name)
-		}
-		column, err := deltaColumn(field.Name, name)
+	fields := make(map[string]deltaField, len(parsed.Fields))
+	var columns []row.Column
+	for _, field := range parsed.Fields {
+		child, err := parseField(field.Name, field.Type, field.Nullable, 0)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		columns[index] = column
+		fields[field.Name] = child
+		columns = append(columns, row.Column{Name: field.Name, Nullable: true}.WithType(child.typ))
 	}
-	return row.NewSchema(columns...)
+	schema, err := row.NewSchema(columns...)
+	return schema, fields, err
+}
+
+func parseField(name string, raw json.RawMessage, nullable *bool, depth int) (deltaField, error) {
+	field := deltaField{name: name, required: nullable != nil && !*nullable}
+	if depth >= row.MaxNestedDepth {
+		return field, fmt.Errorf("column %q exceeds the maximum nesting depth of %d", name, row.MaxNestedDepth)
+	}
+	var scalar string
+	if json.Unmarshal(raw, &scalar) == nil {
+		column, err := deltaColumn(name, scalar)
+		field.typ = column.Type()
+		return field, err
+	}
+	var nested schemaObject
+	if err := json.Unmarshal(raw, &nested); err != nil {
+		return field, fmt.Errorf("column %q: %w", name, err)
+	}
+	switch nested.Type {
+	case "struct":
+		if len(nested.Fields) == 0 {
+			return field, fmt.Errorf("column %q is a struct with no fields", name)
+		}
+		field.typ.Kind = row.KindStruct
+		for _, part := range nested.Fields {
+			child, err := parseField(part.Name, part.Type, part.Nullable, depth+1)
+			if err != nil {
+				return field, fmt.Errorf("column %q: %w", name, err)
+			}
+			field.children = append(field.children, child)
+			field.typ.Fields = append(field.typ.Fields, row.FieldType{Name: part.Name, Type: child.typ})
+		}
+	case "array":
+		child, err := parseField("element", nested.ElementType, nested.ContainsNull, depth+1)
+		if err != nil {
+			return field, fmt.Errorf("column %q: %w", name, err)
+		}
+		field.typ = row.Type{Kind: row.KindArray, Elem: &child.typ}
+		field.children = []deltaField{child}
+	case "map":
+		var keyType string
+		if json.Unmarshal(nested.KeyType, &keyType) != nil || keyType != "string" {
+			return field, fmt.Errorf("column %q: a map key must be STRING, got %s", name, nested.KeyType)
+		}
+		key := deltaField{name: "key", required: true, typ: row.Type{Kind: row.KindString}}
+		value, err := parseField("value", nested.ValueType, nested.ValueContainsNull, depth+1)
+		if err != nil {
+			return field, fmt.Errorf("column %q: %w", name, err)
+		}
+		field.typ = row.Type{Kind: row.KindMap, Key: &key.typ, Elem: &value.typ}
+		field.children = []deltaField{key, value}
+	default:
+		return field, fmt.Errorf("column %q has unsupported type %q", name, nested.Type)
+	}
+	return field, nil
 }
 
 // deltaColumn returns the column of a Delta type that is not nested. A

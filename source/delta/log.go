@@ -40,6 +40,7 @@ type snapshot struct {
 	floor   int64
 	tableID string
 	schema  *row.Schema
+	fields  map[string]deltaField
 	// partitions are the columns whose values are in the log and not in the
 	// data files.
 	partitions []string
