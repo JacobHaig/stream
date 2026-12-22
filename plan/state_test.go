@@ -31,7 +31,7 @@ func TestStateOf(t *testing.T) {
 			Query: Join{Left: orders, Right: customers, Kind: InnerJoin, Lookup: true}},
 			[]State{{Operator: "lookup join", Detail: "orders INNER JOIN customers", Keeps: "the current rows of customers"}}},
 		{"auto cdc keeps each key", &Table{Kind: AutoCDCHistory, CDC: &CDC{Keys: []string{"id"}}, Query: orders},
-			[]State{{Operator: "auto cdc", Detail: "KEYS (id) (SCD type 2)", Keeps: "the current version of each key"}}},
+			[]State{{Operator: "auto cdc", Detail: "KEYS (id) (SCD type 2)", Keeps: "every event of each key, one for each version the table holds"}}},
 	}
 	for _, test := range cases {
 		if got := StateOf(test.table); !slices.Equal(got, test.want) {

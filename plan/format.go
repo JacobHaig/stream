@@ -41,7 +41,11 @@ func FormatTable(t *Table) string {
 		fmt.Fprintf(&b, "  gate %s %s %s\n", gate.Name, formatExpr(gate.Cond), GradingText(gate.Grading))
 	}
 	if t.Watermark != nil {
-		fmt.Fprintf(&b, "  watermark for %s delay %s\n", t.Watermark.Column, t.Watermark.Delay)
+		if t.Watermark.Lag > 0 {
+			fmt.Fprintf(&b, "  watermark for %s delay %d\n", t.Watermark.Column, t.Watermark.Lag)
+		} else {
+			fmt.Fprintf(&b, "  watermark for %s delay %s\n", t.Watermark.Column, t.Watermark.Delay)
+		}
 	}
 	if c := t.CDC; c != nil {
 		fmt.Fprintf(&b, "  keys (%s) sequence by %s", strings.Join(c.Keys, ", "), formatExpr(c.Sequence))

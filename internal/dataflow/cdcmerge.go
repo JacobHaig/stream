@@ -21,8 +21,8 @@ import (
 // they arrive: a late event is put at its place by sequence, and the rows
 // after it are folded again. So the stage keeps the events of each key,
 // as the SCD type 2 stage does, and not only its row. With a watermark on
-// the sequence, an SCD type 1 table keeps only the events above it
-// (cdcbound.go).
+// the sequence, the stage keeps only the events above it, and for history
+// the last event below it (cdcbound.go).
 
 // SCD1MergeStage returns the stage of an SCD type 1 table with merge rules:
 // one row per key, the fold of its events since its last delete. current
@@ -45,6 +45,10 @@ func newSCD1Merge[T, K, O comparable](key func(T) K, seq func(T) int64, isDelete
 // the key's events up to it. version is as for SCD2Stage, but its row is
 // the folded row, not the event. merge must be a pure function.
 func SCD2MergeStage[T, K, O comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, merge func(target, source T) T, version func(row T, validFrom, validTo int64, current bool) O) Stage[T, O] {
+	return newSCD2Merge(key, seq, isDelete, merge, version)
+}
+
+func newSCD2Merge[T, K, O comparable](key func(T) K, seq func(T) int64, isDelete func(T) bool, merge func(target, source T) T, version func(row T, validFrom, validTo int64, current bool) O) *cdcMerge[T, K, O] {
 	return &cdcMerge[T, K, O]{key: key, seq: seq, isDelete: isDelete, merge: merge, version: version, history: true, hash: hasher[K]()}
 }
 
@@ -53,11 +57,10 @@ func SCD2MergeStage[T, K, O comparable](key func(T) K, seq func(T) int64, isDele
 // one is not a delete. The folded row is not saved: a restore folds the
 // events again.
 //
-// An SCD type 1 table with a watermark on its sequence keeps only the
-// events at or above it (see cdcbound.go). base is the folded row of the
-// events it let go, and hasBase says whether there is one: false when
-// there were none, or the last of them was a delete. The kept events fold
-// onto it. gone marks a key taken out of the state: the keyTable keeps its
+// A table with a watermark on its sequence lets go of the events below it
+// (see cdcbound.go). base is the folded row of the events it let go, and
+// hasBase says whether there is one: false when there were none, or the
+// last of them was a delete. The kept events fold onto it. gone marks a key taken out of the state: the keyTable keeps its
 // place until it is built again.
 type mergeKey[T any] struct {
 	events  []scd2Event[T]
@@ -77,10 +80,11 @@ type cdcMerge[T, K, O comparable] struct {
 	history  bool // SCD type 2: every version, and every event kept
 	hash     func(K) uint64
 	state    keyTable[K, mergeKey[T]]
-	store    keyStore[K]  // the keys the state took from a batch
-	dirty    dirtyKeys[K] // keys changed since the last snapshot
-	counts   stateCount   // what the last step did to the keys
-	bound    mergeBound   // the watermark of an SCD type 1 table, if it has one
+	store    keyStore[K]   // the keys the state took from a batch
+	dirty    dirtyKeys[K]  // keys changed since the last snapshot
+	counts   stateCount    // what the last step did to the keys
+	bound    stageBound    // the watermark on the sequence, if the table has one
+	due      sweepQueue[K] // with a watermark: the keys a sweep visits
 }
 
 // fold walks events from index from on, starting from the folded row
@@ -110,17 +114,18 @@ func (stage *cdcMerge[T, K, O]) fold(events []scd2Event[T], from int, until int6
 
 // baseAt returns the folded row after events[index-1], and whether there
 // is one. It folds from the start of that event's row: the delete before
-// it, or the first event.
-func (stage *cdcMerge[T, K, O]) baseAt(events []scd2Event[T], index int) (T, bool) {
+// it, or the first event, onto base, the folded row before the first
+// event (see cdcbound.go).
+func (stage *cdcMerge[T, K, O]) baseAt(events []scd2Event[T], index int, base T, hasBase bool) (T, bool) {
 	start := index
 	for start > 0 && !events[start-1].Delete {
 		start--
 	}
-	var none T
-	if start == index {
-		return none, false
+	if start > 0 {
+		var none T
+		base, hasBase = none, false
 	}
-	return stage.fold(events[:index], start, math.MaxInt64, none, false, nil)
+	return stage.fold(events[:index], start, math.MaxInt64, base, hasBase, nil)
 }
 
 // versionOf builds the version of events[index] from its folded row.
@@ -189,6 +194,9 @@ func (stage *cdcMerge[T, K, O]) step(in zset.Batch[T]) (zset.Batch[O], error) {
 		}
 		entry := stage.state.at(place)
 		entry.value = next
+		if stage.bound.floor != nil {
+			queueChange(&stage.due, entry.key, old.events, next.events, stage.history)
+		}
 		stage.counts.changed()
 		stage.dirty.add(entry.key, stage.state.size())
 	}
@@ -238,7 +246,7 @@ func (stage *cdcMerge[T, K, O]) stepCurrent(out zset.Batch[O], old mergeKey[T], 
 // from the one before. Versions that do not change cancel out in the
 // consolidation.
 func (stage *cdcMerge[T, K, O]) stepHistory(out zset.Batch[O], old mergeKey[T], merged, fresh []scd2Event[T]) (mergeKey[T], zset.Batch[O]) {
-	next := mergeKey[T]{events: merged, last: old.last, live: old.live}
+	next := mergeKey[T]{events: merged, last: old.last, live: old.live, base: old.base, hasBase: old.hasBase}
 	before := 0 // the old events before the first new one
 	for before < len(old.events) && old.events[before].Seq < fresh[0].Seq {
 		before++
@@ -255,7 +263,7 @@ func (stage *cdcMerge[T, K, O]) stepHistory(out zset.Batch[O], old mergeKey[T], 
 	// the key has when the new events all come last, else folded again.
 	base, hasBase := old.last, old.live
 	if before < len(old.events) {
-		base, hasBase = stage.baseAt(old.events, before)
+		base, hasBase = stage.baseAt(old.events, before, old.base, old.hasBase)
 	}
 	if before > 0 && !old.events[before-1].Delete {
 		out = append(out,
@@ -285,7 +293,7 @@ func (stage *cdcMerge[T, K, O]) stateChanges() (updated, removed int64) {
 }
 
 func (stage *cdcMerge[T, K, O]) stateMemory() int64 {
-	return stage.state.memory() + sliceBytes(stage.dirty.keys)
+	return stage.state.memory() + sliceBytes(stage.dirty.keys) + sliceBytes(stage.due.items)
 }
 
 func (stage *cdcMerge[T, K, O]) rowKeys() []func(row.Row) row.Row { return rowKeyFuncs(stage.key) }
@@ -381,6 +389,9 @@ func putMerge[T, K any](writer *stateWriter, key *K, value *mergeKey[T], keyCode
 // put sets the state of a key and folds its events for its row.
 func (stage *cdcMerge[T, K, O]) put(key K, value mergeKey[T]) {
 	value.last, value.live = stage.fold(value.events, 0, math.MaxInt64, value.base, value.hasBase, nil)
+	if stage.bound.floor != nil {
+		queueChange(&stage.due, key, nil, value.events, stage.history)
+	}
 	hash := stage.hash(key)
 	if place := stage.state.find(hash, key); place >= 0 {
 		if stage.state.at(place).value.gone {
@@ -420,6 +431,7 @@ func (stage *cdcMerge[T, K, O]) restore(reader io.Reader) error {
 func (stage *cdcMerge[T, K, O]) reset(count int) {
 	stage.state, stage.store = keyTable[K, mergeKey[T]]{}, keyStore[K]{}
 	stage.bound.restart()
+	stage.due.clear()
 	if count > 0 {
 		stage.state.reserve(count)
 	}

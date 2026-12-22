@@ -40,9 +40,13 @@ import (
 //     to, and its delta says when it is whole and lists the keys it took
 //     out. That stage refuses an earlier version; the stages that keep one
 //     row per key read 4 and 5, and every other stage reads 1 to 5.
+//   - 6: the delta of an SCD type 2 table (scd2) says when it is whole and
+//     lists the keys a watermark on the sequence took out (ADR-0056). That
+//     stage refuses an earlier version; cdcMerge reads 5 and 6, the stages
+//     that keep one row per key 4 to 6, and every other stage 1 to 6.
 const (
 	stateMagic      = 0xB1
-	stateVersion    = 5
+	stateVersion    = 6
 	minStateVersion = 1
 )
 

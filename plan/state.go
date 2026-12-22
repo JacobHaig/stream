@@ -125,14 +125,33 @@ func StateOf(table *Table) []State {
 				Keeps: "every event of each key since its last delete", GrowsWithInput: true})
 			break
 		}
+		if table.Watermark != nil {
+			// A tombstone below the watermark turns away only events that
+			// can no longer come, so it is dropped (ADR-0056).
+			out = append(out, State{Operator: "auto cdc", Detail: cdcDetail(table.CDC),
+				Keeps: "the current row of each key, and the deleted keys whose delete is at or above the watermark"})
+			break
+		}
 		out = append(out, State{Operator: "auto cdc", Detail: cdcDetail(table.CDC),
-			Keeps: "the current row of each key"})
+			Keeps: "the current row of each key, and every deleted key"})
 	case AutoCDCHistory:
 		detail := cdcDetail(table.CDC) + " (SCD type 2)"
 		if hasMergeRules(table.CDC) {
 			detail += " with merge rules"
 		}
-		out = append(out, State{Operator: "auto cdc", Detail: detail, Keeps: "the current version of each key"})
+		if table.Watermark != nil {
+			// The versions that end below the watermark are final: only
+			// the version open at the watermark can still end sooner
+			// (ADR-0056).
+			out = append(out, State{Operator: "auto cdc", Detail: detail,
+				Keeps: "the version of each key open at the watermark, and its events since"})
+			break
+		}
+		// A late event ends the version before it sooner, so every event
+		// of every key is kept. The table holds a version for each of
+		// them already, so the state grows no faster than the table, and
+		// there is no warning for it.
+		out = append(out, State{Operator: "auto cdc", Detail: detail, Keeps: "every event of each key, one for each version the table holds"})
 	}
 	walkState(table.Query, &out)
 	return out
