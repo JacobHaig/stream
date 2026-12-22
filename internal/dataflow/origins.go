@@ -188,6 +188,12 @@ func (rowTable *RowTable) Holds() bool { return rowTable.holds }
 // origins, which the rows it let through lose here.
 func (rowTable *RowTable) Step(ctx context.Context, inputs []any) (any, error) {
 	output, err := rowTable.RowNode.Step(ctx, inputs)
+	// Both expectations and admission can leave a sparse set of rows
+	// on the table until its next step, even when the step failed.
+	held := rowTable.table.Quarantined()
+	for index := range held {
+		held[index].Row = held[index].Row.(row.Row).Clone()
+	}
 	if err != nil || !rowTable.holds {
 		return output, err
 	}
@@ -199,7 +205,6 @@ func (rowTable *RowTable) Step(ctx context.Context, inputs []any) (any, error) {
 		return nil, err
 	}
 	if batch.Origins != nil {
-		held := rowTable.table.Quarantined()
 		for index := range held {
 			held[index].Origin = batch.Origins[held[index].input]
 		}

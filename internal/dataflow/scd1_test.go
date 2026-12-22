@@ -115,3 +115,34 @@ func TestSCD1LargeBatches(t *testing.T) {
 		}
 	}
 }
+
+// A projection runs after SCD1. The state holds the winning input event,
+// including a delete, but should never need to copy a losing event.
+func TestSCD1CopiesOnlyWinners(t *testing.T) {
+	seq := func(event row.Row) int64 { return event.Get(1).Int() }
+	stage := newSCD1(firstCol, seq, func(event row.Row) bool { return seq(event) == 4 }, nil)
+	inner := NewCDCTable(AutoCDC, TableConfig{Name: "latest"}, 0, nil, Project[row.Row, row.Row](stage, firstCol))
+	table := NewRowTable(inner, []*row.Schema{originSchema}, originSchema, sameSchema, "")
+	if !table.copyWinners() || stage.copyRow == nil {
+		t.Fatal("projected SCD1 did not take ownership of winning events")
+	}
+	var copied []int64
+	clone := stage.copyRow
+	stage.copyRow = func(event row.Row) row.Row {
+		copied = append(copied, seq(event))
+		return clone(event)
+	}
+	for _, sequences := range [][]int64{{1, 3, 2}, {2, 3}, {4, 3}} {
+		var events zset.Batch[row.Row]
+		for _, sequence := range sequences {
+			event := row.Make(row.Int(1), row.Int(sequence))
+			events = append(events, zset.Change[row.Row]{Row: event, Weight: 1})
+		}
+		if _, err := stage.apply(events, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(copied, []int64{3, 4}) {
+		t.Fatalf("copied sequences %v, want [3 4]", copied)
+	}
+}

@@ -45,7 +45,9 @@ type Describer interface {
 type RowNode struct {
 	nodeBase
 	inner  Node
-	tracks bool // it carries origins; see TrackOrigins
+	fresh  bool   // every output row has storage of its own
+	detach []bool // which inputs to copy before the inner node keeps state
+	tracks bool   // it carries origins; see TrackOrigins
 	last   []*row.Schema
 	schema func(in []*row.Schema) *row.Schema
 	detail string
@@ -66,6 +68,65 @@ func NewRowNode(inner Node, bound []*row.Schema, schema func(in []*row.Schema) *
 		schema:   schema,
 		detail:   detail,
 	}
+}
+
+// FreshRows tells the graph that the node builds every result in storage
+// of its own. A projection that can return the input unchanged must not
+// make this promise.
+func (node *RowNode) FreshRows() { node.fresh = true }
+
+// sharedOutput follows source storage through filters, unions, ordinary
+// tables and projections that can return an input row. At the first
+// stateful consumer we give that branch independent rows. Doing this
+// before computing keys or extracting values covers identity keys and
+// substrings kept by accumulators too. Other branches keep their batch.
+func (graph *Graph) sharedOutput(node Node) bool {
+	if source, ok := node.(*RowSourceNode); ok {
+		origin, ok := source.Origin().(interface{ SharesRows() bool })
+		return ok && origin.SharesRows()
+	}
+	var dynamic *RowNode
+	switch current := node.(type) {
+	case *RowNode:
+		dynamic = current
+	case *RowTable:
+		dynamic = current.RowNode
+	}
+	for index, input := range node.Inputs() {
+		if !graph.shared[input] {
+			continue
+		}
+		if dynamic == nil || !node.Stateful() {
+			return dynamic == nil || !dynamic.fresh
+		}
+		if table, ok := node.(*RowTable); ok && table.copyWinners() {
+			return false
+		}
+		if dynamic.detach == nil {
+			dynamic.detach = make([]bool, len(node.Inputs()))
+		}
+		dynamic.detach[index] = true
+	}
+	return false
+}
+
+// copyWinners lets plain SCD1 copy just the final event for each changed
+// key. It already owns its keys. Merge and history stages can retain more
+// than the winners, so they take independent input rows as usual.
+func (table *RowTable) copyWinners() bool {
+	inner, ok := table.table.(*TableNode[row.Row, row.Row])
+	if !ok {
+		return false
+	}
+	stage := inner.stage
+	if projected, ok := stage.(projectStage[row.Row, row.Row, row.Row]); ok {
+		stage = projected.inner
+	}
+	latest, ok := stage.(*scd1[row.Row, row.Row])
+	if ok {
+		latest.copyRow = row.Row.Clone
+	}
+	return ok
 }
 
 // Kind implements Node.
@@ -137,6 +198,12 @@ func (n *RowNode) Step(ctx context.Context, inputs []any) (any, error) {
 			n.last[i] = b.Schema
 		}
 		if b.Rows != nil {
+			if n.detach != nil && n.detach[i] {
+				b.Rows = slices.Clone(b.Rows)
+				for index := range b.Rows {
+					b.Rows[index].Row = b.Rows[index].Row.Clone()
+				}
+			}
 			ins[i] = b.Rows
 		}
 	}

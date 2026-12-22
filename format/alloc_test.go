@@ -9,9 +9,8 @@ import (
 
 // Allocation ceilings for the dynamic row readers.
 //
-// A decoder's floor is one allocation per row: a row.Row is an immutable
-// byte string, so building one allocates it. Everything above that floor is
-// the decoder's own overhead, and these tests hold it down.
+// A row.Row is an immutable byte string. JSON rows share blocks of an
+// arena, while CSV rows each have their own allocation.
 //
 // Each ceiling is a slope, not a total: the readers pay a fixed cost per
 // file (the header, the type sample, the name cache) that a total would
@@ -140,17 +139,17 @@ func csvShape(shape string) func(rows int) []byte {
 	}
 }
 
-// TestJSONRowsAllocationsPerRow holds JSON Lines decoding at its floor of
-// one allocation per row, whatever the shape of the row.
+// Small rows should share arena blocks even when the fields change order.
+// The arena allocates large rows individually.
 func TestJSONRowsAllocationsPerRow(t *testing.T) {
 	for _, shape := range []struct {
 		name    string
 		ceiling float64
 	}{
-		{"narrow", 1.10},
-		{"wide", 1.10},
+		{"narrow", 0.10},
+		{"wide", 0.20},
 		{"long strings", 2.10}, // the value does not fit the builder's first slab
-		{"shuffled fields", 1.10},
+		{"shuffled fields", 0.10},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			perRow := allocationsPerRow(t, 2000, 8000, jsonShape(shape.name), readEveryJSONRow)

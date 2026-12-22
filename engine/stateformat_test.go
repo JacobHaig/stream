@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"strings"
@@ -28,6 +29,15 @@ func cdcAndCounts(lake *lake) *dyn.Pipeline {
 }
 
 var cdcAndCountsTables = []string{"events", "users", "history", "per_name", "latest"}
+
+// people returns count events of people with ids from 100 on.
+func people(count int) []string {
+	events := make([]string, count)
+	for index := range events {
+		events[index] = fmt.Sprintf(`{"id":%d,"name":"person-%d","seq":1}`, 100+index, index)
+	}
+	return events
+}
 
 // readKey returns the bytes of an object.
 func readKey(t *testing.T, bucket storage.Bucket, key string) []byte {
@@ -106,7 +116,9 @@ func TestUnreadableStateAsksForAFullRefresh(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			lake := newLake(t)
-			lake.drop(`{"id":1,"name":"ada","seq":1}`, `{"id":2,"name":"bob","seq":1}`)
+			// Enough people that the AUTO CDC tables keep deltas: a state
+			// small enough to ride in the manifest is written in full.
+			lake.drop(append(people(1000), `{"id":1,"name":"ada","seq":1}`, `{"id":2,"name":"bob","seq":1}`)...)
 			lake.mustRun(cdcAndCounts(lake))
 			lake.drop(`{"id":1,"name":"bob","seq":2}`)
 			lake.mustRun(cdcAndCounts(lake))
@@ -167,38 +179,61 @@ func TestUnreadableStateAsksForAFullRefresh(t *testing.T) {
 	}
 }
 
+// usersSnapshot returns the full snapshot of the AUTO CDC table users of
+// the pipeline kept, from the manifest or its file; with content set, it
+// replaces it first.
+func usersSnapshot(t *testing.T, lake *lake, content []byte) []byte {
+	t.Helper()
+	find := func(manifest *stateManifest) (*nodeRef, int) {
+		for index := range manifest.Nodes {
+			if node := &manifest.Nodes[index]; node.Table == "users" && len(node.Files) == 1 {
+				return &node.Files[0], node.ID
+			}
+		}
+		t.Fatal("no users node with a full snapshot alone")
+		return nil, 0
+	}
+	bucket := ckptBucket(t, lake.ckpt, "kept")
+	file, id := find(latestManifest(t, lake.ckpt, "kept"))
+	if file.Data == nil {
+		key := nodeKey(file.Epoch, id)
+		if content != nil {
+			if err := bucket.Put(t.Context(), key, bytes.NewReader(content)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return readKey(t, bucket, key)
+	}
+	if content != nil { // a small snapshot rides in the manifest
+		editCommit(t, lake, "kept", func(manifest *stateManifest) {
+			inline, _ := find(manifest)
+			inline.Data = content
+		})
+		return content
+	}
+	return file.Data
+}
+
 // TestRefusedStateIsLeftForItsOwnBuild: once the build that can read the
 // state is back, it goes on from where it was, with no refresh.
 func TestRefusedStateIsLeftForItsOwnBuild(t *testing.T) {
 	lake := newLake(t)
 	lake.drop(`{"id":1,"name":"ada","seq":1}`, `{"id":2,"name":"bob","seq":1}`)
 	lake.mustRun(cdcAndCounts(lake))
-	bucket := ckptBucket(t, lake.ckpt, "kept")
-	var key string
-	latest := latestManifest(t, lake.ckpt, "kept")
-	for _, node := range latest.Nodes {
-		if node.Table == "users" && len(node.Files) == 1 {
-			key = nodeKey(node.Files[0].Epoch, node.ID)
-		}
-	}
-	own := readKey(t, bucket, key)
+	own := usersSnapshot(t, lake, nil)
 	other := bytes.Clone(own)
 	other[1] = 99
-	if err := bucket.Put(t.Context(), key, bytes.NewReader(other)); err != nil {
-		t.Fatal(err)
-	}
+	usersSnapshot(t, lake, other)
 	lake.drop(`{"id":2,"name":"cleo","seq":2}`)
 	for range 2 {
 		if _, err := lake.run(cdcAndCounts(lake)); !errors.Is(err, dataflow.ErrStateFormat) {
 			t.Fatalf("the run over another build's state gave %v, want ErrStateFormat", err)
 		}
 	}
-	if now := readKey(t, bucket, key); !bytes.Equal(now, other) {
-		t.Fatal("the refused run rewrote the state file")
+	if now := usersSnapshot(t, lake, nil); !bytes.Equal(now, other) {
+		t.Fatal("the refused run rewrote the state")
 	}
-	if err := bucket.Put(t.Context(), key, bytes.NewReader(own)); err != nil {
-		t.Fatal(err)
-	}
+	usersSnapshot(t, lake, own)
 	engine := lake.mustRun(cdcAndCounts(lake))
 	for name, decision := range decisions(t, engine, "kept") {
 		if decision != DecisionUnchanged {

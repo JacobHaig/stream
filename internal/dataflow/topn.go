@@ -2,18 +2,16 @@ package dataflow
 
 import (
 	"context"
-	"fmt"
-	"slices"
+	"sort"
 
 	"github.com/uhstray-io/stream/row"
 	"github.com/uhstray-io/stream/zset"
 )
 
-// TopNNode uses DISTINCT's keyed bags, expiry and full and delta snapshots.
-// The bag is sorted at every epoch boundary, including after restore. There
-// is no representative or saved ranking.
+// TopNNode retains all candidates on retractable inputs. An insert-only
+// input can forget rows once they fall below the cutoff.
 type TopNNode struct {
-	*DistinctNode[row.Row, row.Row]
+	*orderedNode
 	limit int
 	width int
 	peers func(row.Row, row.Row) bool
@@ -23,10 +21,7 @@ type TopNNode struct {
 // NewTopN appends a one-based number after width columns. order must break
 // all ties between different rows. limit must be positive.
 func NewTopN(input NodeID, key func(row.Row) row.Row, order func(row.Row, row.Row) int, limit, width int) *TopNNode {
-	groups := NewDistinct(input, key)
-	groups.label = "top n"
-	groups.order = order
-	return &TopNNode{DistinctNode: groups, limit: limit, width: width}
+	return &TopNNode{orderedNode: newOrdered(input, key, order, "top n"), limit: limit, width: width}
 }
 
 // A better row retracts earlier ranks even when the input only inserts.
@@ -36,46 +31,16 @@ func (node *TopNNode) split([]splitInput) (splitMode, bool) { return splitWaits,
 // keys. Ordinary ranks count all preceding copies, including duplicates.
 func (node *TopNNode) WithTies(peers func(row.Row, row.Row) bool, dense bool) *TopNNode {
 	node.peers, node.dense = peers, dense
+	node.densePeers = nil
+	if dense {
+		node.densePeers = &denseGroups{peers, int64(node.limit)}
+	}
 	return node
 }
 
 type rankedRow struct {
 	value        row.Row
 	rank, weight int64
-}
-
-// prefix expands copies only for row_number. For rank and dense_rank
-// each distinct row remains a single weighted entry, even at the cutoff.
-func (node *TopNNode) prefix(rows []zset.Change[row.Row]) []rankedRow {
-	var out []rankedRow
-	var rank, preceding int64
-	for _, change := range rows {
-		if change.Weight <= 0 {
-			continue
-		}
-		if node.peers == nil {
-			for range min(change.Weight, int64(node.limit-len(out))) {
-				out = append(out, rankedRow{change.Row, int64(len(out) + 1), 1})
-			}
-			if len(out) == node.limit {
-				break
-			}
-			continue
-		}
-		if len(out) == 0 || !node.peers(out[len(out)-1].value, change.Row) {
-			if node.dense {
-				rank++
-			} else {
-				rank = preceding + 1
-			}
-			if rank > int64(node.limit) {
-				break
-			}
-		}
-		out = append(out, rankedRow{change.Row, rank, change.Weight})
-		preceding += change.Weight
-	}
-	return out
 }
 
 // changes matches row_number entries by position and peers by row.
@@ -120,114 +85,152 @@ func (node *TopNNode) changes(out zset.Batch[row.Row], old, next []rankedRow) zs
 	return out
 }
 
-// insert keeps even a large batch bounded. Once a copy falls out of the
-// first N it can never return on an insert-only input.
-func (node *TopNNode) insert(group *bag[row.Row], change zset.Change[row.Row]) {
-	group.pos = nil // restore may have built an index that ordered inserts invalidate
-	index, found := slices.BinarySearchFunc(group.rows, change.Row, func(entry zset.Change[row.Row], value row.Row) int { return node.order(entry.Row, value) })
-	if index == node.limit {
-		return
+// boundary counts copies and groups before value, optionally including
+// its peers. Only the final partial block needs a search within a leaf.
+func (node *TopNNode) boundary(tree *orderTree, value row.Row, inclusive bool) (before, groups int64) {
+	if tree == nil {
+		return 0, 0
 	}
-	change.Weight = min(change.Weight, int64(node.limit))
-	if found {
-		group.rows[index].Weight += change.Weight
-	} else {
-		change.Row = change.Row.Clone()
-		group.rows = slices.Insert(group.rows, index, change)
-	}
-	group.total += change.Weight
-	for group.total > int64(node.limit) {
-		last := len(group.rows) - 1
-		remove := min(group.rows[last].Weight, group.total-int64(node.limit))
-		group.rows[last].Weight -= remove
-		group.total -= remove
-		if group.rows[last].Weight == 0 {
-			group.rows = slices.Delete(group.rows, last, last+1)
+	precedes := func(candidate row.Row) bool {
+		if node.peers != nil && node.peers(candidate, value) {
+			return inclusive
 		}
+		return node.order(candidate, value) < 0
 	}
+	var previous *zset.Change[row.Row]
+	for tree.rows == nil {
+		left := tree.left
+		if !precedes(left.last.Row) {
+			tree = left
+			continue
+		}
+		before += left.total
+		if node.dense {
+			groups += left.groups
+			if previous != nil && node.peers(previous.Row, left.first.Row) {
+				groups--
+			}
+			previous = left.last
+		}
+		tree = tree.right
+	}
+	index := sort.Search(len(tree.rows), func(index int) bool { return !precedes(tree.rows[index].Row) })
+	before += runWeight(tree.rows[:index])
+	if !node.dense {
+		return before, before
+	}
+	groups += node.densePeers.count(tree.rows[:index])
+	if index > 0 && previous != nil && node.peers(previous.Row, tree.first.Row) {
+		groups--
+	}
+	return before, groups
 }
 
-// Step reranks just the partitions touched by the batch. A retracting
-// input needs every live candidate because deleting the winners can
-// promote any remaining row.
+// suffix visits only affected ranks up to the cutoff, expanding copies
+// for row_number and keeping whole runs for rank and dense_rank.
+func (node *TopNNode) suffix(tree *orderTree, before, rank int64) ([]rankedRow, int64) {
+	var out []rankedRow
+	limit := int64(node.limit)
+	if rank >= limit {
+		return nil, before
+	}
+	var cursor orderCursor
+	cursor.seek(tree, before)
+	for cursor.current != nil {
+		entry := cursor.current
+		if node.peers == nil {
+			for range min(entry.Weight, limit-before) {
+				before++
+				out = append(out, rankedRow{entry.Row, before, 1})
+			}
+			if before == limit {
+				break
+			}
+		} else {
+			if len(out) == 0 || !node.peers(out[len(out)-1].value, entry.Row) {
+				if node.dense {
+					rank++
+				} else {
+					rank = before + 1
+				}
+				if rank > limit {
+					break
+				}
+			}
+			out = append(out, rankedRow{entry.Row, rank, entry.Weight})
+			before += entry.Weight
+		}
+		cursor.advance(cursor.remaining)
+	}
+	return out, before
+}
+
+func (node *TopNNode) update(tree *orderTree, delta zset.Batch[row.Row], out zset.Batch[row.Row]) (*orderTree, zset.Batch[row.Row]) {
+	if len(delta) == 0 {
+		return tree, out
+	}
+	before, rank := node.boundary(tree, delta[0].Row, false)
+	if rank >= int64(node.limit) {
+		if !node.onlyInserts {
+			tree = node.merge(tree, delta)
+		}
+		return tree, out
+	}
+	nextBefore, nextRank := before, rank
+	if node.peers != nil && node.peers(delta[0].Row, delta[len(delta)-1].Row) {
+		// Only a change in the number of preceding copies (or distinct
+		// groups for dense_rank) can renumber any later row.
+		after, _ := node.boundary(tree, delta[0].Row, true)
+		nextBefore = after
+		for _, change := range delta {
+			nextBefore += change.Weight
+			value := row.Concat(change.Row, node.width, row.Make(row.Int(rank+1)))
+			out = append(out, zset.Change[row.Row]{Row: value, Weight: change.Weight})
+		}
+		if node.dense {
+			if after > before {
+				rank++
+			}
+			if nextBefore > before {
+				nextRank++
+			}
+		} else {
+			rank, nextRank = after, nextBefore
+		}
+		if rank == nextRank {
+			return node.merge(tree, delta), out
+		}
+		before = after
+	}
+	old, _ := node.suffix(tree, before, rank)
+	tree = node.merge(tree, delta)
+	next, keep := node.suffix(tree, nextBefore, nextRank)
+	out = node.changes(out, old, next)
+	if node.onlyInserts {
+		tree = node.trim(tree, keep)
+	}
+	return tree, out
+}
+
 func (node *TopNNode) Step(_ context.Context, inputs []any) (any, error) {
 	batch, err := batchOf[row.Row](inputs[0])
 	if err != nil {
 		return nil, err
 	}
-	node.counts.begin()
-	node.expiry.dropped = 0
-	if node.dirty == nil {
-		node.dirty = map[row.Row]struct{}{}
-	}
-	var groups []orderedChanges
-	var previous map[row.Row][]rankedRow
+	var bound int64
 	if node.onlyInserts && node.peers == nil {
-		// Keep this path bounded by N even during a large first load.
-		previous = map[row.Row][]rankedRow{}
-		for _, change := range batch {
-			if change.Weight == 0 {
-				continue
-			}
-			if change.Weight < 0 {
-				return nil, fmt.Errorf("top n: a row was removed from an input that only inserts")
-			}
-			key := node.key(change.Row)
-			group := node.state[key]
-			if group == nil {
-				group = &distinctGroup[row.Row]{}
-				node.state[key] = group
-			}
-			if _, seen := previous[key]; !seen {
-				previous[key] = node.prefix(group.rows.rows)
-				groups = append(groups, orderedChanges{key: key})
-				node.dirty[key] = struct{}{}
-			}
-			node.insert(&group.rows, change)
-		}
-	} else {
-		if node.onlyInserts {
-			for _, change := range batch {
-				if change.Weight < 0 {
-					return nil, fmt.Errorf("top n: a row was removed from an input that only inserts")
-				}
-			}
-		}
-		groups = partitionChanges(batch, node.DistinctNode)
+		bound = int64(node.limit)
+	}
+	groups, err := node.partitionChanges(batch, bound)
+	if err != nil {
+		return nil, err
 	}
 	var out zset.Batch[row.Row]
 	for _, updates := range groups {
-		key := updates.key
-		group := node.state[key]
-		old := previous[key]
-		if previous == nil {
-			old = node.prefix(group.rows.rows)
-			updates.merge(&group.rows, node.order)
-		}
-		next := node.prefix(group.rows.rows)
-		out = node.changes(out, old, next)
-		if node.onlyInserts && node.peers != nil && len(next) < len(group.rows.rows) {
-			// A discarded order group can never move up on an insert-only input.
-			for _, change := range group.rows.rows[len(next):] {
-				group.rows.total -= change.Weight
-			}
-			group.rows.rows = slices.Clone(group.rows.rows[:len(next)])
-		}
-		if len(next) == 0 {
-			delete(node.state, key)
-			if len(old) > 0 {
-				node.counts.dropped()
-			}
-		} else {
-			node.counts.changed()
-			node.touch(group)
-		}
+		tree := node.trees[updates.key]
+		tree, out = node.update(tree, updates.delta, out)
+		node.save(updates.key, tree)
 	}
-	for _, key := range dropExpired(node.state, &node.expiry) {
-		node.dirty[key] = struct{}{}
-	}
-	for _, key := range node.dropUntouched() {
-		node.dirty[key] = struct{}{}
-	}
+	node.expire()
 	return out, nil
 }

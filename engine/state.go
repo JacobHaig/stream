@@ -24,7 +24,9 @@ import (
 // node was last written); the others keep their earlier files. A manifest,
 // state/<epoch>.json, lists for every stateful node the files that rebuild
 // it: a full snapshot followed by deltas, in order. Node files are
-// state/nodes/<epoch>-<node>.bin, by the epoch that wrote them.
+// state/nodes/<epoch>-<node>.bin, by the epoch that wrote them. A small
+// piece, delta or full snapshot, rides in the manifest instead of a file
+// (see maxInlineDelta and maxInlineFull).
 //
 // Crash safety: an epoch writes its node files, then its manifest, then its
 // commit record. A crash before the manifest leaves files no manifest
@@ -57,7 +59,55 @@ const (
 	// bound, not the single delta.
 	maxInlineDelta = 4 << 10
 	maxInlineChain = 16 << 10
+
+	// A full snapshot of at most maxInlineFull bytes rides in the manifest
+	// as well, so a node whose whole state is that small costs no file of
+	// its own. Such a node is written in full every time it changes, with
+	// no deltas: its state in the manifest is never larger than a chain of
+	// inline deltas would be, and restoring it reads one piece.
+	maxInlineFull = maxInlineChain
+
+	// A runner keeps at most keptDeltaBuffers buffers of deltas for its
+	// next epoch, each of at most maxKeptDelta bytes.
+	keptDeltaBuffers = 4
+	maxKeptDelta     = 1 << 20
 )
+
+// bufferList keeps a few buffers from one epoch to the next, so that a
+// running pipeline does not allocate a buffer for each delta it writes. A
+// sync.Pool does not fit: a buffer put back once an epoch sits in the
+// private slot of one processor, where the next epoch's goroutines, on
+// other processors, do not find it.
+type bufferList struct {
+	mu   sync.Mutex
+	free []*bytes.Buffer
+}
+
+// take returns an empty buffer.
+func (list *bufferList) take() *bytes.Buffer {
+	list.mu.Lock()
+	defer list.mu.Unlock()
+	if last := len(list.free) - 1; last >= 0 {
+		buffer := list.free[last]
+		list.free = list.free[:last]
+		return buffer
+	}
+	return new(bytes.Buffer)
+}
+
+// give keeps buffer for a later take, unless the list is full or the
+// buffer is larger than is worth keeping.
+func (list *bufferList) give(buffer *bytes.Buffer) {
+	if buffer.Cap() > maxKeptDelta {
+		return
+	}
+	buffer.Reset()
+	list.mu.Lock()
+	defer list.mu.Unlock()
+	if len(list.free) < keptDeltaBuffers {
+		list.free = append(list.free, buffer)
+	}
+}
 
 // stateManifest is state/<epoch>.json.
 type stateManifest struct {
@@ -257,8 +307,11 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 
 // saveNode writes the state of node id after epoch and returns the node's
 // files: chain (the files of its last state, if any) with a delta added,
-// or a new full snapshot. A full snapshot is encoded straight into its
-// file, so it is never held in memory as a whole.
+// or a new full snapshot. A node whose last full snapshot was small is
+// written in full (see maxInlineFull). A small delta or full snapshot
+// rides in the manifest instead of a file. A larger full snapshot is
+// encoded straight into its file, so it is never held in memory as a
+// whole.
 //
 // The files are deferred writes in a sync group, as the manifest is (see
 // writeManifest). An error encoding the state is permanent; an error
@@ -266,54 +319,100 @@ func (r *runner) saveState(ctx context.Context, epoch uint64) (*stateManifest, e
 func (r *runner) saveNode(ctx context.Context, epoch uint64, id dataflow.NodeID, chain []nodeRef) ([]nodeRef, error) {
 	ctx = storage.Defer(ctx)
 	key := nodeKey(epoch, int(id))
-	if len(chain) > 0 && r.g.CanDelta(id) && len(chain) <= maxDeltas {
-		var buf bytes.Buffer
-		if err := guard("snapshot", func() error { return r.g.SnapshotNode(id, &buf, true) }); err != nil {
-			return nil, permanent(err)
-		}
-		// Keep a chain no larger than its full snapshot (or a small
-		// floor), so restoring reads at most about twice the state.
-		full, deltas := nodeManifest{Files: chain}.size()
-		if size := buf.Len(); deltas+size <= max(full, minFullForDeltas) {
-			ref := nodeRef{Epoch: epoch, Size: size, Delta: true}
-			if size <= maxInlineDelta && inlineBytes(chain)+size <= maxInlineChain {
-				ref.Data = bytes.Clone(buf.Bytes())
-			} else if err := r.ckpt.b.Put(ctx, key, bytes.NewReader(buf.Bytes())); err != nil {
-				return nil, fmt.Errorf("write state of epoch %d: %w", epoch, err)
-			}
-			return append(slices.Clone(chain), ref), nil
+	if len(chain) > 0 && chain[0].Size > maxInlineFull && r.g.CanDelta(id) && len(chain) <= maxDeltas {
+		files, saved, err := r.saveDelta(ctx, epoch, id, key, chain)
+		if err != nil || saved {
+			return files, err
 		}
 	}
-	pr, pw := io.Pipe()
-	put := make(chan error, 1)
-	go func() {
-		err := r.ckpt.b.Put(ctx, key, pr)
-		pr.CloseWithError(err) // a Put that stopped early fails the encoding too
-		put <- err
-	}()
-	cw := &countWriter{w: pw}
-	serr := guard("snapshot", func() error { return r.g.SnapshotNode(id, cw, false) })
-	pw.CloseWithError(serr)
-	werr := <-put
+	return r.saveFull(ctx, epoch, id, key)
+}
+
+// saveDelta adds a delta of node id to chain. saved is false when the
+// chain would outgrow its full snapshot, so the node is better written in
+// full.
+func (r *runner) saveDelta(ctx context.Context, epoch uint64, id dataflow.NodeID, key string, chain []nodeRef) (files []nodeRef, saved bool, err error) {
+	buf := r.deltaBuffers.take()
+	defer r.deltaBuffers.give(buf)
+	if err := guard("snapshot", func() error { return r.g.SnapshotNode(id, buf, true) }); err != nil {
+		return nil, false, permanent(err)
+	}
+	// Keep a chain no larger than its full snapshot (or a small floor), so
+	// restoring reads at most about twice the state.
+	full, deltas := nodeManifest{Files: chain}.size()
+	size := buf.Len()
+	if deltas+size > max(full, minFullForDeltas) {
+		return nil, false, nil
+	}
+	ref := nodeRef{Epoch: epoch, Size: size, Delta: true}
+	if size <= maxInlineDelta && inlineBytes(chain)+size <= maxInlineChain {
+		ref.Data = bytes.Clone(buf.Bytes())
+	} else if err := r.ckpt.b.Put(ctx, key, bytes.NewReader(buf.Bytes())); err != nil {
+		return nil, false, fmt.Errorf("write state of epoch %d: %w", epoch, err)
+	}
+	return append(slices.Clone(chain), ref), true, nil
+}
+
+// saveFull writes a full snapshot of node id: in the manifest when it is
+// at most maxInlineFull bytes, in its file otherwise.
+func (r *runner) saveFull(ctx context.Context, epoch uint64, id dataflow.NodeID, key string) ([]nodeRef, error) {
+	sink := &snapshotSink{put: func(content io.Reader) error { return r.ckpt.b.Put(ctx, key, content) }}
+	serr := guard("snapshot", func() error { return r.g.SnapshotNode(id, sink, false) })
+	if sink.pipe == nil { // the whole snapshot is in memory
+		if serr != nil {
+			return nil, permanent(serr)
+		}
+		if len(sink.head) > 0 {
+			return []nodeRef{{Epoch: epoch, Size: len(sink.head), Data: sink.head}}, nil
+		}
+		// An empty snapshot cannot ride in the manifest: no data there
+		// means a file.
+		if err := sink.put(bytes.NewReader(nil)); err != nil {
+			return nil, fmt.Errorf("write state of epoch %d: %w", epoch, err)
+		}
+		return []nodeRef{{Epoch: epoch}}, nil
+	}
+	sink.pipe.CloseWithError(serr)
+	werr := <-sink.done
 	switch {
 	case serr != nil && (werr == nil || errors.Is(werr, serr)):
 		return nil, permanent(serr) // the encoding failed, and so the write
 	case werr != nil:
 		return nil, fmt.Errorf("write state of epoch %d: %w", epoch, werr)
 	}
-	return []nodeRef{{Epoch: epoch, Size: int(cw.n)}}, nil
+	return []nodeRef{{Epoch: epoch, Size: int(sink.written)}}, nil
 }
 
-// countWriter counts the bytes written through it.
-type countWriter struct {
-	w io.Writer
-	n int64
+// snapshotSink takes a full snapshot as it is encoded. It keeps the first
+// maxInlineFull bytes in memory; once the snapshot grows past them, it
+// starts the write of the file and streams everything into it.
+type snapshotSink struct {
+	put     func(io.Reader) error
+	head    []byte
+	pipe    *io.PipeWriter // set once the file is being written
+	done    chan error     // the result of put, once pipe is set
+	written int64
 }
 
-func (c *countWriter) Write(p []byte) (int, error) {
-	n, err := c.w.Write(p)
-	c.n += int64(n)
-	return n, err
+func (sink *snapshotSink) Write(content []byte) (int, error) {
+	if sink.pipe == nil {
+		if len(sink.head)+len(content) <= maxInlineFull {
+			sink.head = append(sink.head, content...)
+			sink.written += int64(len(content))
+			return len(content), nil
+		}
+		reader, writer := io.Pipe()
+		head := sink.head
+		sink.pipe, sink.head, sink.done = writer, nil, make(chan error, 1)
+		go func() {
+			err := sink.put(io.MultiReader(bytes.NewReader(head), reader))
+			reader.CloseWithError(err) // a Put that stopped early fails the encoding too
+			sink.done <- err
+		}()
+	}
+	count, err := sink.pipe.Write(content)
+	sink.written += int64(count)
+	return count, err
 }
 
 // loadState restores g from the state of a committed epoch. It returns the
