@@ -65,7 +65,7 @@ func (creds *credential) authorize(req *http.Request, now time.Time) {
 	req.Header.Set("Authorization", "SharedKey "+creds.account+":"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
 }
 
-// stringToSign builds the Shared Key string of a request with no body. See
+// stringToSign builds the Shared Key string of a request. See
 // https://learn.microsoft.com/rest/api/storageservices/authorize-with-shared-key
 func stringToSign(account string, req *http.Request) string {
 	var text strings.Builder

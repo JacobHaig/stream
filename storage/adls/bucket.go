@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"iter"
 	"math"
 	"net/http"
@@ -138,15 +137,21 @@ func (bucket *Bucket) List(ctx context.Context, prefix string) iter.Seq2[storage
 
 func (bucket *Bucket) list(ctx context.Context, prefix string) ([]storage.ObjectInfo, error) {
 	query := url.Values{"resource": {"filesystem"}, "recursive": {"true"}}
+	token := "continuation"
+	fetch := bucket.listPage
 	// The service filters by directory and not by prefix, so ask for the
 	// innermost directory that covers the prefix.
 	if end := strings.LastIndexByte(prefix, '/'); end > 0 {
 		query.Set("directory", prefix[:end])
 	}
+	if bucket.client.blob {
+		query = url.Values{"restype": {"container"}, "comp": {"list"}, "prefix": {prefix}}
+		token, fetch = "marker", bucket.blobPage
+	}
 	var infos []storage.ObjectInfo
 	for {
-		page, next, err := bucket.listPage(ctx, query)
-		if errors.Is(err, storage.ErrNotExist) && !query.Has("continuation") {
+		page, next, err := fetch(ctx, query)
+		if errors.Is(err, storage.ErrNotExist) && !bucket.client.blob && !query.Has(token) {
 			return nil, nil // the directory does not exist, so nothing is in it
 		}
 		if err != nil {
@@ -160,10 +165,10 @@ func (bucket *Bucket) list(ctx context.Context, prefix string) ([]storage.Object
 		if next == "" {
 			break
 		}
-		if next == query.Get("continuation") {
+		if next == query.Get(token) {
 			return nil, fmt.Errorf("adls: List %s: malformed response: the same continuation token came back", bucket.container)
 		}
-		query.Set("continuation", next)
+		query.Set(token, next)
 	}
 	slices.SortFunc(infos, func(left, right storage.ObjectInfo) int { return strings.Compare(left.Key, right.Key) })
 	// A file that moves while the pages are read can be on two of them.
@@ -222,14 +227,3 @@ func (value *scalar) UnmarshalJSON(data []byte) error {
 	*value = scalar(strings.Trim(string(data), `"`))
 	return nil
 }
-
-// Put implements storage.Bucket by refusing.
-func (bucket *Bucket) Put(context.Context, string, io.Reader) error { return refuseWrite() }
-
-// PutIfAbsent implements storage.Bucket by refusing.
-func (bucket *Bucket) PutIfAbsent(context.Context, string, io.Reader) error { return refuseWrite() }
-
-// Delete implements storage.Bucket by refusing.
-func (bucket *Bucket) Delete(context.Context, string) error { return refuseWrite() }
-
-func refuseWrite() error { return fmt.Errorf("adls: the store is read-only: %w", fs.ErrPermission) }

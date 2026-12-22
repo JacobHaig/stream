@@ -1,6 +1,7 @@
 package delta_test
 
 import (
+	"context"
 	"maps"
 	"math"
 	"path/filepath"
@@ -99,15 +100,20 @@ func copySchema(t *testing.T, copied string) *row.Schema {
 // distinct row with the number of times it is there.
 func copyContents(t *testing.T, copied string) map[row.Row]int64 {
 	t.Helper()
+	return copyContentsFrom(t, t.Context(), copied)
+}
+
+func copyContentsFrom(t *testing.T, ctx context.Context, copied string) map[row.Row]int64 {
+	t.Helper()
 	src, err := delta.New("copy", copied, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	latest, err := src.Latest(t.Context(), nil)
+	latest, err := src.Latest(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch, err := src.Read(t.Context(), nil, latest)
+	batch, err := src.Read(ctx, nil, latest)
 	if err != nil {
 		t.Fatal(err)
 	}

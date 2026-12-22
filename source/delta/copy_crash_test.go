@@ -240,6 +240,11 @@ func saveImage(t *testing.T, folder, copied string, schema *row.Schema, accept .
 			t.Fatal(err)
 		}
 	}
+	saveExpected(t, folder, schema, accept...)
+}
+
+func saveExpected(t *testing.T, folder string, schema *row.Schema, accept ...zset.Batch[row.Row]) {
+	t.Helper()
 	type column struct {
 		Name string `json:"name"`
 		Type string `json:"type"`
