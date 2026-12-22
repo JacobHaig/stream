@@ -25,11 +25,29 @@ type Pipeline struct {
 // nodeDef records how to build one node of the graph.
 type nodeDef struct {
 	// build returns a new node. Build calls it once per graph, so every
-	// graph gets fresh operator state.
-	build func() dataflow.Node
+	// graph gets fresh operator state, in the order of the definitions;
+	// graph holds what the nodes of the graph share.
+	build func(graph *graphBuild) dataflow.Node
 	// retracts says why the node's output can contain negative weights; ""
 	// means the output is append-only.
 	retracts string
+}
+
+// graphBuild is what the nodes of one graph share while Build makes them:
+// the watermark on the sequence of each AUTO CDC table that declares one,
+// which its watermark node moves and its stage reads.
+type graphBuild struct {
+	marks map[string]*dataflow.Watermark
+}
+
+// watermark returns the watermark of a table in this graph.
+func (graph *graphBuild) watermark(table string) *dataflow.Watermark {
+	mark := graph.marks[table]
+	if mark == nil {
+		mark = &dataflow.Watermark{}
+		graph.marks[table] = mark
+	}
+	return mark
 }
 
 // PipelineOption configures a Pipeline.
@@ -95,8 +113,9 @@ func (p *Pipeline) Build() (*dataflow.Graph, error) {
 		return nil, fmt.Errorf("stream: pipeline %q: %w", p.name, errors.Join(errs...))
 	}
 	g := dataflow.NewGraph(p.name, p.parallelism)
+	graph := &graphBuild{marks: map[string]*dataflow.Watermark{}}
 	for i, d := range p.defs {
-		if id := g.Add(d.build()); int(id) != i {
+		if id := g.Add(d.build(graph)); int(id) != i {
 			panic("stream: node IDs out of order")
 		}
 	}

@@ -44,7 +44,7 @@ func watermarkedCases() []watermarkedCase {
 		{
 			name: "scd1",
 			build: func(floor func() (int64, bool)) Stage[row.Row, row.Row] {
-				return BoundedSCD1Stage(firstCol, mergeSeq, mergeDeletes, floor)
+				return BoundedSCD1Stage(firstCol, mergeSeq, mergeDeletes, nil, floor)
 			},
 			unbounded: func() Stage[row.Row, row.Row] { return SCD1Stage(firstCol, mergeSeq, mergeDeletes, nil) },
 			line:      mergeCurrent,

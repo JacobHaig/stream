@@ -44,6 +44,11 @@ import (
 //     lists the keys a watermark on the sequence took out (ADR-0056). That
 //     stage refuses an earlier version; cdcMerge reads 5 and 6, the stages
 //     that keep one row per key 4 to 6, and every other stage 1 to 6.
+//
+// The gob state of the AUTO CDC stages (the tables of a typed pipeline,
+// whose rows have no binary codec) has a version of its own, cdcGobVersion
+// (see cdc.go). Version 7 of it says whether a watermark on the sequence
+// bounded the state (ADR-0061); the layouts before it are refused.
 const (
 	stateMagic      = 0xB1
 	stateVersion    = 6

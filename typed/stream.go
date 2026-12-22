@@ -47,7 +47,7 @@ func (s Stream[T]) Filter(keep func(T) bool) Stream[T] {
 	need(p, keep != nil, "Filter", "the function")
 	in := s.id
 	return newStream[T](p, nodeDef{
-		build:    func() dataflow.Node { return dataflow.NewFilter(in, keep) },
+		build:    func(*graphBuild) dataflow.Node { return dataflow.NewFilter(in, keep) },
 		retracts: p.retracts(in),
 	})
 }
@@ -58,7 +58,7 @@ func (s Stream[T]) Map[U comparable](f func(T) U) Stream[U] {
 	need(p, f != nil, "Map", "the function")
 	in := s.id
 	return newStream[U](p, nodeDef{
-		build:    func() dataflow.Node { return dataflow.NewMap(in, f) },
+		build:    func(*graphBuild) dataflow.Node { return dataflow.NewMap(in, f) },
 		retracts: p.retracts(in),
 	})
 }
@@ -69,7 +69,7 @@ func (s Stream[T]) FlatMap[U comparable](f func(T) []U) Stream[U] {
 	need(p, f != nil, "FlatMap", "the function")
 	in := s.id
 	return newStream[U](p, nodeDef{
-		build:    func() dataflow.Node { return dataflow.NewFlatMap(in, f) },
+		build:    func(*graphBuild) dataflow.Node { return dataflow.NewFlatMap(in, f) },
 		retracts: p.retracts(in),
 	})
 }
@@ -87,7 +87,7 @@ func (s Stream[T]) Union(others ...Stream[T]) Stream[T] {
 		}
 	}
 	return newStream[T](p, nodeDef{
-		build:    func() dataflow.Node { return dataflow.NewUnion[T](ids...) },
+		build:    func(*graphBuild) dataflow.Node { return dataflow.NewUnion[T](ids...) },
 		retracts: retracts,
 	})
 }
@@ -100,7 +100,7 @@ func (s Stream[T]) DistinctBy[K comparable](key func(T) K) Stream[T] {
 	need(p, key != nil, "DistinctBy", "the key function")
 	in := s.id
 	return newStream[T](p, nodeDef{
-		build:    func() dataflow.Node { return dataflow.NewDistinct(in, key) },
+		build:    func(*graphBuild) dataflow.Node { return dataflow.NewDistinct(in, key) },
 		retracts: p.retracts(in),
 	})
 }
@@ -135,7 +135,7 @@ func semiJoin[T, U, K comparable](s Stream[T], other Stream[U], lk func(T) K, rk
 	}
 	l, r := s.id, other.id
 	return newStream[T](p, nodeDef{
-		build:    func() dataflow.Node { return dataflow.NewSemiJoin(anti, l, r, lk, rk) },
+		build:    func(*graphBuild) dataflow.Node { return dataflow.NewSemiJoin(anti, l, r, lk, rk) },
 		retracts: retracts,
 	})
 }

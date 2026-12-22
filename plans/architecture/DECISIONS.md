@@ -78,6 +78,7 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 | [ADR-0051](2026/2026-12.md#adr-0051--bound-the-events-of-an-auto-cdc-table-with-merge-rules-by-a-watermark-on-its-sequence) | An SCD type 1 AUTO CDC table with merge rules may declare a watermark on its `SEQUENCE BY` column; late events are dropped or quarantined, and the merge stage folds each key's events below the watermark into one row (state version 5) | Proposed | 2026-12 |
 | [ADR-0054](2026/2026-12.md#adr-0054--checkpoint-stable-kafka-offsets-and-count-visible-rows) | Kafka reads committed records and tracks stable offsets plus the visible row count to detect compaction on replay | Proposed | 2026-12 |
 | [ADR-0056](2026/2026-12.md#adr-0056--bound-plain-scd-type-1-scd-type-2-and-integer-sequenced-auto-cdc-tables-by-a-watermark-on-the-sequence) | Every AUTO CDC table may declare a watermark on its `SEQUENCE BY` column, an integer one too (`seq - 1000`); plain SCD type 1 drops tombstones below it, SCD type 2 keeps only each key's open version below it and the events since, and a sweep visits only the keys due (SCD type 2 state version 6) | Proposed | 2026-12 |
+| [ADR-0061](2026/2026-12.md#adr-0061--let-typed-auto-cdc-tables-declare-a-sequence-watermark-and-let-a-sequence-watermark-and-a-state-ttl-bound-one-table-together) | Typed AUTO CDC tables take `typed.SequenceWatermark(delay)` with the SQL semantics, and their gob state (layout 7) says whether a watermark bounded it; a sequence watermark and `pipelines.state.ttl` bound a plain SCD type 1 table together, a tombstone going at the first of the two; a step that changes state with no rows is saved | Proposed | 2026-12 |
 
 ### Dependencies
 
@@ -140,4 +141,4 @@ Find a decision three ways: **by domain** (the tables below), **by date** (the y
 
 | Year | Decisions | Index |
 |------|-----------|-------|
-| 2026 | 53 | [2026/INDEX.md](2026/INDEX.md) |
+| 2026 | 54 | [2026/INDEX.md](2026/INDEX.md) |

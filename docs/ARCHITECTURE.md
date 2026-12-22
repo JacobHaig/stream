@@ -539,6 +539,13 @@ back as above. The merge stage folds each key's events below the
 watermark into one row, keeps the events above it, and takes out a key
 deleted below it (`internal/dataflow/cdcbound.go`). Its state (binary
 version 5) holds that row per key, and refuses an earlier version.
+ADR-0056 extends the watermark to every AUTO CDC table. ADR-0061 gives it
+to the typed API (`typed.SequenceWatermark`), whose gob state (layout 7,
+`cdcGobVersion`) says whether a watermark bounded it, and lets a plain
+SCD type 1 table have the watermark and a time to live: a tombstone goes
+at the first of the two. A node whose step changed its state with no
+rows in or out (a time to live that passed) is marked changed, so the
+engine saves it (`Graph.movedState`).
 
 SUM, AVG, VAR and STDDEV put a format mark before their saved groups: one
 for exact sums, another when they keep a decimal sum (`plan/agg.go`). An

@@ -48,7 +48,9 @@ func join[L, R, K, O comparable](mode dataflow.JoinMode, op string, left Stream[
 	}
 	l, r := left.id, right.id
 	return newStream[O](p, nodeDef{
-		build:    func() dataflow.Node { return dataflow.NewJoin(mode, l, r, lk, rk, pair, leftOnly, rightOnly) },
+		build: func(*graphBuild) dataflow.Node {
+			return dataflow.NewJoin(mode, l, r, lk, rk, pair, leftOnly, rightOnly)
+		},
 		retracts: retracts,
 	})
 }
@@ -65,7 +67,7 @@ func LookupJoin[L, R, K comparable](left Stream[L], right Stream[R], lk func(L) 
 	l, r := left.id, right.id
 	pair := func(l L, r R) Pair[L, R] { return Pair[L, R]{Left: l, Right: r} }
 	return newStream[Pair[L, R]](p, nodeDef{
-		build:    func() dataflow.Node { return dataflow.NewLookupJoin(l, r, lk, rk, pair) },
+		build:    func(*graphBuild) dataflow.Node { return dataflow.NewLookupJoin(l, r, lk, rk, pair) },
 		retracts: p.retracts(l),
 	})
 }

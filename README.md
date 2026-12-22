@@ -431,6 +431,10 @@ gives every column with no rule the rule `COALESCE(source.c, target.c)`.
 In Go, use `stream.OnUpdate("best", "GREATEST(target.best, source.score)")`
 and `stream.IgnoreNullUpdates()`. The typed API takes one function for
 the whole row: `typed.OnUpdate(func(target, source Player) Player { ... })`.
+A watermark on the sequence (`WATERMARK FOR seq AS seq - 1000` in SQL,
+`typed.SequenceWatermark(1000)` in the typed API, in the units of
+`SequenceBy`) drops late events and bounds what the table keeps
+(ADR-0051, ADR-0056, ADR-0061).
 
 What a rule means:
 
@@ -861,7 +865,10 @@ A time to live changes results on purpose, as in Spark's
 - an AUTO CDC table forgets a deleted key after the time to live. An
   update older than the delete that comes after that is taken as a new
   row. Rows that are not deleted are the table itself and never expire.
-  A table that keeps history (SCD type 2) refuses the property.
+  A table that keeps history (SCD type 2) refuses the property. With a
+  `WATERMARK FOR` on its `SEQUENCE BY` column as well, the watermark
+  drops late events first, and a deleted key goes when either bound
+  passes it, whichever comes first (ADR-0061).
 
 `stream validate` shows it, for example `distinct SELECT DISTINCT over
 clicks: keeps every distinct row of its input (bounded by a time to live of

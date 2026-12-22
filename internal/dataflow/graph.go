@@ -340,6 +340,7 @@ func (g *Graph) step(ctx context.Context, n Node, res *Result, sources map[NodeI
 	if counter, ok := n.(LateCounter); ok {
 		st.Late = counter.LateRows()
 	}
+	g.movedState(n, st.State)
 	res.stats[n.ID()] = st
 	return out, nil
 }

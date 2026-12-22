@@ -91,7 +91,7 @@ func aggregate[T, K comparable, A any, R comparable](g Grouped[T, K], op string,
 	need(p, ok, op, "the argument")
 	in, key := g.s.id, g.key
 	return newStream[KV[K, R]](p, nodeDef{
-		build: func() dataflow.Node {
+		build: func(*graphBuild) dataflow.Node {
 			return dataflow.NewGroup(in, key, agg, func(k K, r R) KV[K, R] { return KV[K, R]{Key: k, Value: r} })
 		},
 		retracts: op + " updates its results",

@@ -157,6 +157,7 @@ func (stage *scd1[T, K]) dropTombstones() {
 			switch {
 			case !touch.known:
 				touches[key] = lastTouch{at: now, known: true}
+				stage.counts.changed() // so the state is saved, as a Step with no events changed it
 				stage.dirty.add(key, stage.len())
 			case stage.ttl.passed(touch.at, now):
 				hash := stage.hash(key)

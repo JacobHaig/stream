@@ -127,9 +127,14 @@ func StateOf(table *Table) []State {
 		}
 		if table.Watermark != nil {
 			// A tombstone below the watermark turns away only events that
-			// can no longer come, so it is dropped (ADR-0056).
-			out = append(out, State{Operator: "auto cdc", Detail: cdcDetail(table.CDC),
-				Keeps: "the current row of each key, and the deleted keys whose delete is at or above the watermark"})
+			// can no longer come, so it is dropped (ADR-0056). With a
+			// time to live as well, it goes at the first of the two
+			// (ADR-0061).
+			keeps := "the current row of each key, and the deleted keys whose delete is at or above the watermark"
+			if _, ttl, _ := StateTTL(table.Properties); ttl {
+				keeps += " and that a change touched within the time to live"
+			}
+			out = append(out, State{Operator: "auto cdc", Detail: cdcDetail(table.CDC), Keeps: keeps})
 			break
 		}
 		out = append(out, State{Operator: "auto cdc", Detail: cdcDetail(table.CDC),

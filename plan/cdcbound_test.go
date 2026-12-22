@@ -304,14 +304,11 @@ func TestSequenceWatermarkErrors(t *testing.T) {
 	changes := sequenceKinds[0].source()
 	other := &memSource{name: "changes", schema: schema("id int, ts timestamp, at timestamp, n int, best int, first string, op string")}
 	orderFree := mergeRuleSets["order-free"]
-	plain := mergeRuleSets["plain"]
 	sequencedBy := func(column string, mark *Watermark) *Table {
 		table := usersTable(other, orderFree, mark)
 		table.CDC.Sequence = C(column)
 		return table
 	}
-	withTTL := usersTable(changes, plain, &Watermark{Column: "ts"})
-	withTTL.Properties = map[string]string{StateTTLProperty: "1 hour"}
 	counted := &memSource{name: "changes", schema: schema("id int, n int")}
 	streaming := &Table{Name: "counted", Kind: StreamingTable, Query: Scan{Source: counted}, Watermark: &Watermark{Column: "n", Lag: 5}}
 	cases := []struct {
@@ -323,7 +320,6 @@ func TestSequenceWatermarkErrors(t *testing.T) {
 		{usersTable(changes, orderFree, &Watermark{Column: "ts", Lag: 5}), "the column is TIMESTAMP, so its delay is an interval"},
 		{sequencedBy("n", &Watermark{Column: "n", Lag: -1}), "the delay is negative"},
 		{streaming, "only the SEQUENCE BY column of an AUTO CDC table may be an integer"},
-		{withTTL, "remove pipelines.state.ttl"},
 	}
 	for _, testCase := range cases {
 		_, err := Compile(context.Background(), pipe(testCase.table))
@@ -430,5 +426,163 @@ func TestSequenceWatermarkInPieces(t *testing.T) {
 	}
 	if got := split.rows("users"); !slices.Equal(got, want) {
 		t.Fatalf("in pieces users = %v, want, as in one Step, %v", got, want)
+	}
+}
+
+// feedUsers is the pipeline of cdcFeedPipeline: a feed with a watermark on
+// the time it received each change, and an AUTO CDC table of users
+// sequenced by an integer version, with a time to live for its deleted
+// keys when ttl is not "", and a watermark on the version lag behind when
+// lag is not 0 (ADR-0061).
+func feedUsers(source *memSource, ttl string, lag int64) *Pipeline {
+	pipeline := cdcFeedPipeline(source)
+	users := pipeline.Tables[1]
+	users.Properties = nil
+	if ttl != "" {
+		users.Properties = map[string]string{StateTTLProperty: ttl}
+	}
+	if lag > 0 {
+		users.Watermark = &Watermark{Column: "version", Lag: lag}
+	}
+	return pipeline
+}
+
+// randomFeed returns epochs of changes to a few users: each epoch was
+// received a random number of minutes after the one before, and its
+// versions move forward, with ones out of order, late ones and deletes.
+// Each epoch also has a heartbeat with no version, which no AUTO CDC
+// table takes in, so that the feed's watermark moves every epoch.
+func randomFeed(random *rand.Rand) [][]row.Row {
+	keys := 1 + random.Int64N(4)
+	epochs := make([][]row.Row, 1+random.IntN(14))
+	minutes, version := 0, int64(10)
+	for epoch := range epochs {
+		minutes += random.IntN(40)
+		version += random.Int64N(3)
+		received := row.Timestamp(watermarkStart.Add(time.Duration(minutes) * time.Minute))
+		epochs[epoch] = append(epochs[epoch], row.Make(received, row.Int(-1), row.Null(), row.String("U"), row.String("heartbeat")))
+		for range random.IntN(7) {
+			changed := version - random.Int64N(8)
+			if random.IntN(5) == 0 {
+				changed = version - 8 - random.Int64N(10) // late, most of the time
+			}
+			operation := row.String("U")
+			if random.IntN(4) == 0 {
+				operation = row.String("D")
+			}
+			name := row.String(fmt.Sprintf("n%d", random.IntN(5)))
+			epochs[epoch] = append(epochs[epoch], row.Make(received, row.Int(random.Int64N(keys)), row.Int(changed), operation, name))
+		}
+	}
+	return epochs
+}
+
+// admittedByVersion returns each epoch's changes that a watermark on the
+// version lag behind admits, worked out apart from the graph, with the
+// heartbeats.
+func admittedByVersion(epochs [][]row.Row, lag int64) [][]row.Row {
+	var mark int64
+	known := false
+	out := make([][]row.Row, len(epochs))
+	for index, epoch := range epochs {
+		newest, seen := int64(0), false
+		for _, change := range epoch {
+			if change.Get(2).IsNull() {
+				out[index] = append(out[index], change)
+				continue
+			}
+			version := change.Get(2).Int()
+			if known && version < mark {
+				continue
+			}
+			out[index] = append(out[index], change)
+			if !seen || version > newest {
+				newest, seen = version, true
+			}
+		}
+		if seen && (!known || newest-lag > mark) {
+			mark, known = newest-lag, true
+		}
+	}
+	return out
+}
+
+// TestSequenceWatermarkWithTTLMatchesTTLOnly is the brute-force test of a
+// watermark on the sequence and pipelines.state.ttl on one table, through
+// a compiled pipeline (ADR-0061). The time to live is measured on the
+// feed's watermark; the watermark on the integer version is no clock for
+// it. Over random epochs of changes with late ones, saved after every
+// epoch and restored into a new graph now and then, the table equals,
+// after every epoch, the same table with only the time to live fed the
+// changes the watermark admits, epoch by epoch. Over the rounds the time
+// to live must change the table against the one with only the watermark.
+func TestSequenceWatermarkWithTTLMatchesTTLOnly(t *testing.T) {
+	source := &memSource{name: "changes", schema: schema("received timestamp, id int, version int, op string, name string")}
+	random := rand.New(rand.NewPCG(71, 73))
+	ttlMattered := 0
+	for round := range 400 {
+		lag := 1 + random.Int64N(10)
+		ttl := fmt.Sprintf("%d minutes", 10+random.IntN(50))
+		both := compileT(t, feedUsers(source, ttl, lag))
+		run := newRunner(t, both)
+		ttlOnly := newRunner(t, compileT(t, feedUsers(source, ttl, 0)))
+		markOnly := newRunner(t, compileT(t, feedUsers(source, "", lag)))
+		epochs := randomFeed(random)
+		admittedEpochs := admittedByVersion(epochs, lag)
+		var saver snapshotter
+		for index, epoch := range epochs {
+			run.mustStep(map[string]Batch{"changes": ins(source.schema, epoch...)})
+			ttlOnly.mustStep(map[string]Batch{"changes": ins(source.schema, admittedEpochs[index]...)})
+			markOnly.mustStep(map[string]Batch{"changes": ins(source.schema, epoch...)})
+			got := run.rows("users")
+			if want := ttlOnly.rows("users"); !slices.Equal(got, want) {
+				t.Fatalf("round %d epoch %d, lag %d, %s:\n got %v\nwant %v\nepochs %v", round, index, lag, ttl, got, want, epochs)
+			}
+			if !slices.Equal(got, markOnly.rows("users")) {
+				ttlMattered++
+			}
+			saver.save(t, run.g)
+			if random.IntN(3) == 0 {
+				restarted := newRunner(t, both)
+				saver.restore(t, restarted.g)
+				restarted.state = run.state
+				run = restarted
+			}
+		}
+	}
+	if ttlMattered == 0 {
+		t.Fatal("the time to live never changed the table: the test does not show it")
+	}
+	t.Logf("the time to live changed the table in %d epochs", ttlMattered)
+}
+
+// TestSequenceWatermarkWithTTL checks the plan of a table with both
+// bounds: the state lint names both, and the time to live is measured on
+// event time only. A TIMESTAMP sequence's watermark is the table's own
+// clock; an integer one is not, so the table needs another (ADR-0061).
+func TestSequenceWatermarkWithTTL(t *testing.T) {
+	kind := sequenceKinds[0]
+	timed := usersTable(kind.source(), mergeRuleSets["plain"], kind.mark(2))
+	timed.Properties = map[string]string{StateTTLProperty: "1 hour"}
+	states := compileT(t, pipe(timed)).Tables()[0].State
+	if len(states) != 1 || states[0].BoundBy != "users.ts" || !strings.Contains(states[0].TTL, "on the watermark of users.ts") ||
+		!strings.Contains(states[0].Keeps, "within the time to live") || states[0].GrowsWithInput {
+		t.Errorf("the state lint says %+v, want the watermark and the time to live", states)
+	}
+	source := &memSource{name: "changes", schema: schema("received timestamp, id int, version int, op string, name string")}
+	feed := compileT(t, feedUsers(source, "1 hour", 5)).Table("users").State
+	if len(feed) != 1 || feed[0].BoundBy != "users.version" || !strings.Contains(feed[0].TTL, "on the watermark of feed.received") ||
+		strings.Contains(feed[0].TTL, "version") {
+		t.Errorf("the state lint says %+v, want the time to live on feed.received only", feed)
+	}
+	integer := usersTable(sequenceKinds[2].source(), mergeRuleSets["plain"], sequenceKinds[2].mark(2))
+	integer.Properties = map[string]string{StateTTLProperty: "1 hour"}
+	if _, err := Compile(t.Context(), pipe(integer)); err == nil || !strings.Contains(err.Error(), "the watermark on the integer sequence") {
+		t.Errorf("a time to live with only an integer watermark: %v, want it refused", err)
+	}
+	merged := usersTable(kind.source(), mergeRuleSets["ignore nulls"], kind.mark(2))
+	merged.Properties = map[string]string{StateTTLProperty: "1 hour"}
+	if _, err := Compile(t.Context(), pipe(merged)); err == nil || !strings.Contains(err.Error(), "not supported with merge rules") {
+		t.Errorf("a time to live with merge rules and a watermark: %v, want it refused", err)
 	}
 }
