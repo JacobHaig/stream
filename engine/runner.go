@@ -177,16 +177,19 @@ type runner struct {
 	// stateCommit is how long the last saveState took to write each node
 	// it wrote, by node.
 	stateCommit map[dataflow.NodeID]time.Duration
-	clock       *stageClock        // the steps of the current attempt
-	keptRes     *dataflow.Result   // a partial recompute: the kept tables' run over the epoch's new data
-	updateFirst uint64             // the first epoch the current update committed
-	skipped     bool               // the last plan found no new data
-	syncGroup   *storage.SyncGroup // the writes of the epoch being written, settled at its commit; see group
-	ingestion   map[string]*ingeststats.Counts
-	reads       map[string]*sourceRead // what the current epoch read from each source
-	proc        *processReader         // runtime/metrics, read once at each end of an epoch
-	procStart   processSample          // the reading at the start of the current epoch
-	maint       *maintainer            // table maintenance, off the commit path; nil when no table is managed
+	// deltaBuffers keeps the buffers saveState encodes deltas into from
+	// one epoch to the next.
+	deltaBuffers bufferList
+	clock        *stageClock        // the steps of the current attempt
+	keptRes      *dataflow.Result   // a partial recompute: the kept tables' run over the epoch's new data
+	updateFirst  uint64             // the first epoch the current update committed
+	skipped      bool               // the last plan found no new data
+	syncGroup    *storage.SyncGroup // the writes of the epoch being written, settled at its commit; see group
+	ingestion    map[string]*ingeststats.Counts
+	reads        map[string]*sourceRead // what the current epoch read from each source
+	proc         *processReader         // runtime/metrics, read once at each end of an epoch
+	procStart    processSample          // the reading at the start of the current epoch
+	maint        *maintainer            // table maintenance, off the commit path; nil when no table is managed
 	// maintTimes keeps when each table was last maintained, and last
 	// dropped its old history, across the maintainers of a run's updates.
 	maintTimes maintenanceTimes
